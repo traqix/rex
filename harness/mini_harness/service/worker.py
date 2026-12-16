@@ -26,6 +26,7 @@ from ..agent import Agent, build_system_prompt
 from ..config import Config
 from ..llm import OpenRouterLLM
 from ..shell import Shell
+from ..team import AgentSpec, Team
 from ..tools import ToolBox
 from ..workspace import Workspace
 from .protocol import (
@@ -127,6 +128,7 @@ class FakeLLM:
             "",
         )
         tag = hashlib.sha1(system_text.encode("utf-8")).hexdigest()[:8]
+        first_line = last_user.splitlines()[0] if last_user else ""
 
         used_tool = any(m.get("role") == "tool" for m in messages[last_index:])
 
@@ -148,7 +150,7 @@ class FakeLLM:
 
         return {
             "role": "assistant",
-            "content": f"echo: {last_user} | sys:{tag}",
+            "content": f"echo: {first_line} | sys:{tag}",
         }
 
 
@@ -193,7 +195,110 @@ class Runner:
     def allowed_tools(self):
         return getattr(self.plugin, "TOOLS", None)
 
+    # ------------------------------------------------------------------
+    # Equipe (multi-agente + canal)
+    # ------------------------------------------------------------------
+
+    def team_specs(self) -> tuple[AgentSpec, ...] | None:
+        """Lê `TEAM` do plugin. None = atendimento por um agente só."""
+        raw = getattr(self.plugin, "TEAM", None)
+
+        if not raw:
+            return None
+
+        specs: list[AgentSpec] = []
+
+        for item in raw:
+            if isinstance(item, AgentSpec):
+                specs.append(item)
+            elif isinstance(item, dict):
+                specs.append(AgentSpec(**item))
+            elif isinstance(item, (list, tuple)) and len(item) >= 2:
+                specs.append(
+                    AgentSpec(
+                        name=str(item[0]),
+                        role=str(item[1]),
+                        instructions=str(item[2]) if len(item) > 2 else "",
+                    )
+                )
+            else:
+                raise PluginError(
+                    f"Entrada inválida em TEAM: {item!r} "
+                    "(use AgentSpec, dict ou (nome, papel[, instruções]))"
+                )
+
+        return tuple(specs)
+
+    def _team_llm(self, spec: AgentSpec):
+        builder = getattr(self.plugin, "build_team_llm", None)
+
+        if callable(builder):
+            return builder(self.config, spec)
+
+        return self.llm
+
+    def _handle_team(
+        self, job: dict[str, Any], specs: tuple[AgentSpec, ...]
+    ) -> dict[str, Any]:
+        auto = bool((job.get("options") or {}).get("auto", False))
+        events: list[dict[str, Any]] = []
+
+        def on_tool_result(who: str, tool: str, result: str) -> None:
+            events.append(
+                {
+                    "type": "tool",
+                    "agent": who,
+                    "name": tool,
+                    "result": str(result)[:1000],
+                }
+            )
+
+        team = Team(
+            specs,
+            workspace=self.workspace_root,
+            llm_factory=self._team_llm,
+            approver=lambda command, dangerous: auto and not dangerous,
+            max_rounds=int(getattr(self.plugin, "MAX_ROUNDS", 6) or 6),
+            agent_max_turns=self.config.max_turns,
+            max_tokens=self.config.max_tokens,
+            on_tool_result=on_tool_result,
+        )
+
+        result = team.run(job.get("message") or "")
+
+        events.extend(message.as_event() for message in result.messages)
+
+        reply_lines = [
+            f"[{name}] {run_result.final_message}"
+            for name, run_result in result.results.items()
+            if run_result.final_message
+        ]
+        reply = "\n".join(reply_lines) or "(sem resposta dos agentes)"
+
+        # Parar em max_rounds é fim normal do limite, não falha de turno:
+        # a conversa já rendeu respostas e deve aparecer no chat/histórico.
+        ok = result.completed or bool(reply_lines)
+
+        return {
+            "type": MSG_RESULT,
+            "id": job.get("id"),
+            "ok": ok,
+            "reply": (
+                f"(equipe: rodadas={result.rounds}, "
+                f"parada={result.stopped_reason})\n{reply}"
+            ),
+            "events": events,
+            "stopped_reason": result.stopped_reason,
+            "error": None if ok else result.stopped_reason,
+            "worker_pid": os.getpid(),
+        }
+
     def handle(self, job: dict[str, Any]) -> dict[str, Any]:
+        specs = self.team_specs()
+
+        if specs:
+            return self._handle_team(job, specs)
+
         events: list[dict[str, Any]] = []
         auto = bool((job.get("options") or {}).get("auto", False))
 

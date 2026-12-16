@@ -20,3 +20,17 @@ TOOLS = None
 
 # Modelo específico deste plugin (None = usa MODEL do .env).
 MODEL = None
+
+# ---------------------------------------------------------------------
+# Equipe (multi-agente + canal)
+# ---------------------------------------------------------------------
+# None  -> um único agente atende cada mensagem.
+# Tupla -> a tarefa é executada por uma equipe que conversa pelo canal:
+#   TEAM = (
+#       ("dev", "desenvolvedor", "Implemente e rode os testes."),
+#       ("revisor", "revisor", "Revise e aponte problemas pelo canal."),
+#   )
+TEAM = None
+
+# Máximo de rodadas da equipe quando TEAM está definido.
+MAX_ROUNDS = 6

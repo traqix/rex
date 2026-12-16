@@ -21,7 +21,9 @@ from .cli import EXIT_COMMANDS, configure_console
 DEFAULT_URL = "http://127.0.0.1:8765"
 
 # Códigos em que vale a pena tentar de novo (worker trocando, sobrecarga...).
-RETRY_STATUS = frozenset({409, 425, 429, 502, 503, 504})
+# 502/409 ficam de fora: são respostas semânticas do serviço (turno falhou,
+# reload recusado) e repetir só faria o cliente esperar à toa.
+RETRY_STATUS = frozenset({425, 429, 503, 504})
 
 
 class ServiceError(RuntimeError):
@@ -259,7 +261,21 @@ def chat_repl(
             result = client.send(session_id, text, auto=auto)
 
             for event in result.get("events") or []:
-                out(f"  · ferramenta {event.get('name')}: {str(event.get('result'))[:200]}")
+                kind = event.get("type")
+
+                if kind == "channel":
+                    para = ", ".join(event.get("recipients") or [])
+                    out(
+                        f"  ↳ canal: {event.get('sender')} -> {para}: "
+                        f"{event.get('content')}"
+                    )
+                else:
+                    agente = event.get("agent")
+                    prefixo = f"{agente} · " if agente else ""
+                    out(
+                        f"  · ferramenta {prefixo}{event.get('name')}: "
+                        f"{str(event.get('result'))[:200]}"
+                    )
 
             out("\n" + (result.get("reply") or "(resposta vazia)"))
 

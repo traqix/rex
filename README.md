@@ -1,0 +1,492 @@
+# MINI-HARNESS
+
+Harness de agente de programação para terminal (Windows / PowerShell).
+
+O projeto tem três formas de uso, todas sobre o mesmo núcleo:
+
+| Modo | Entrypoint | O que é |
+|---|---|---|
+| Agente único | `harness/agent.py` | um agente no terminal, com confirmação de comandos |
+| Serviço + chat | `harness/service.py` + `harness/client.py` | serviço HTTP em background que sobrevive a **hot reload** do worker; o chat é só um cliente |
+| Equipe | `harness/team.py` ou `TEAM` no plugin | vários agentes que conversam entre si por um **canal** (todos ou subconjunto) |
+
+> `mini_code.py` (na raiz) e `harness/mini_code.py` são a versão original de arquivo único. Ficam apenas como referência — não são usados pelo harness novo.
+
+---
+
+## Índice
+
+1. [Requisitos](#requisitos)
+2. [Configuração (.env)](#configuração-env)
+3. [Estrutura do projeto](#estrutura-do-projeto)
+4. [Início rápido](#início-rápido)
+5. [Modo 1 — agente único no terminal](#modo-1--agente-único-no-terminal)
+6. [Modo 2 — serviço em background + chat (hot reload)](#modo-2--serviço-em-background--chat-hot-reload)
+7. [Modo 3 — multi-agente + canal](#modo-3--multi-agente--canal)
+8. [Ferramentas do agente](#ferramentas-do-agente)
+9. [Como funciona o hot reload](#como-funciona-o-hot-reload)
+10. [API HTTP do serviço](#api-http-do-serviço)
+11. [Segurança e autorização de comandos](#segurança-e-autorização-de-comandos)
+12. [Testes](#testes)
+13. [Logs e diagnóstico](#logs-e-diagnóstico)
+14. [Problemas comuns](#problemas-comuns)
+15. [Limitações conhecidas](#limitações-conhecidas)
+16. [Referência rápida](#referência-rápida)
+
+---
+
+## Requisitos
+
+- Python 3.13 (validado com 3.13.14)
+- `powershell.exe` disponível (a ferramenta `run_command` usa `-NoLogo -NoProfile -NonInteractive -Command`)
+- `git` instalado — opcional, mas é o que permite `git status`, `git commit` etc. pelo agente (validado com git 2.53.0.windows.3)
+
+Instalação das dependências:
+
+```powershell
+pip install fastapi pydantic openai python-dotenv uvicorn pytest httpx
+```
+
+Onde cada uma é usada:
+
+| Pacote | Para quê |
+|---|---|
+| `openai` | cliente do OpenRouter (API compatível com OpenAI) |
+| `python-dotenv` | leitura do `.env` (`dotenv_values`) |
+| `fastapi` + `pydantic` | API HTTP do serviço |
+| `uvicorn` | servidor que roda a API |
+| `pytest` | testes |
+| `httpx` | exigido pelo `TestClient` do FastAPI nos testes |
+
+---
+
+## Configuração (.env)
+
+O arquivo padrão é `harness/.env`. Precedência: **variáveis de ambiente > arquivo `.env` > padrões internos**.
+
+```env
+OPENROUTER_API_KEY=sk-or-v1-...
+MODEL=deepseek/deepseek-v4.1-flash-1214
+```
+
+| Variável | Padrão | Função |
+|---|---|---|
+| `OPENROUTER_API_KEY` | — (**obrigatória**, exceto com `--llm fake`) | credencial do OpenRouter |
+| `MODEL` | `deepseek/deepseek-v4.1-flash-1214` | modelo enviado ao OpenRouter |
+| `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1` | endpoint do provedor |
+| `HARNESS_TIMEOUT` | `120.0` | timeout HTTP da chamada ao modelo (s) |
+| `HARNESS_MAX_RETRIES` | `2` | tentativas HTTP do cliente OpenAI |
+| `HARNESS_MAX_TURNS` | `30` | máximo de iterações por mensagem |
+| `HARNESS_MAX_TOKENS` | `8000` | `max_tokens` da resposta |
+| `HARNESS_MAX_READ_BYTES` | `500000` | limite de leitura de arquivo |
+| `HARNESS_MAX_WRITE_BYTES` | `500000` | limite de escrita/edição de arquivo |
+| `HARNESS_COMMAND_TIMEOUT` | `120` | timeout de cada comando PowerShell (s) |
+
+`.gitignore` (raiz) ignora `.env`, `.mini-harness/` e os `__pycache__/` do projeto.
+
+---
+
+## Estrutura do projeto
+
+```
+MINI-HARNESS/
+├─ .env                      (não versionado)
+├─ .gitignore
+├─ mini_code.py              original de arquivo único (referência)
+├─ README.md
+└─ harness/
+   ├─ agent.py               entrypoint: agente único no terminal
+   ├─ service.py             entrypoint: serviço em background (HTTP + supervisor)
+   ├─ client.py              entrypoint: chat cliente do serviço
+   ├─ team.py                entrypoint: equipe multi-agente no terminal
+   ├─ mini_code.py           cópia de referência do original
+   ├─ pytest.ini             pythonpath=., testpaths=tests
+   ├─ plugins/
+   │  └─ agent_plugin.py     parte "quente": EXTRA_PROMPT, TOOLS, MODEL, TEAM, MAX_ROUNDS
+   ├─ mini_harness/
+   │  ├─ config.py           Config.load (env > .env > padrão), validação, overrides
+   │  ├─ workspace.py        operações de arquivo confinadas ao projeto
+   │  ├─ shell.py            PowerShell + política de comandos perigosos
+   │  ├─ tools.py            especificações (formato OpenAI) + ToolBox
+   │  ├─ llm.py              OpenRouterLLM + normalização da mensagem
+   │  ├─ agent.py            loop do agente (histórico, tool_calls, limites)
+   │  ├─ cli.py              argparse, logging, aprovação, REPL, console UTF-8
+   │  ├─ bus.py              Canal/Message entre agentes
+   │  ├─ team.py             AgentSpec, Team (rodadas), TeamResult
+   │  ├─ client.py           cliente HTTP do serviço + chat de terminal
+   │  └─ service/
+   │     ├─ protocol.py      mensagens JSON-lines supervisor <-> worker
+   │     ├─ worker.py        worker (subprocesso), Runner, FakeLLM, serve()
+   │     ├─ manager.py       WorkerManager, WorkerProcess, Watcher, scan_paths
+   │     └─ server.py        FastAPI: sessões, mensagens, status, reload
+   ├─ tests/
+   │  ├─ test_mini_harness.py   67 testes
+   │  ├─ test_service.py        40 testes
+   │  └─ test_team.py           29 testes
+   └─ .mini-harness/         logs em tempo de execução (ignorado)
+```
+
+---
+
+## Início rápido
+
+```powershell
+cd C:\Users\Vaio\Downloads\MINI-HARNESS\harness
+
+# Terminal 1 — serviço em background
+python service.py
+
+# Terminal 2 — chat
+python client.py
+```
+
+Sem chave de API (ou sem gastar créditos), use o worker simulado:
+
+```powershell
+python service.py --llm fake
+```
+
+```powershell
+# equipe no terminal, sem serviço
+python team.py "liste os arquivos do workspace" --agents dev,revisor
+```
+
+---
+
+## Modo 1 — agente único no terminal
+
+```powershell
+cd C:\Users\Vaio\Downloads\MINI-HARNESS\harness
+python agent.py                                  # confirma cada comando
+python agent.py --auto                           # libera comandos comuns
+python agent.py --workspace .. --model <modelo> --max-turns 20
+```
+
+- Workspace padrão: **diretório atual** (`Path.cwd()`).
+- Log: `<workspace>/.mini-harness/logs/agent.log` (rotativo, 5 MB × 3 backups).
+- Comandos locais no prompt:
+
+| Comando | Efeito |
+|---|---|
+| `/exit` (ou `/quit`, `sair`, `exit`) | encerra |
+| `/clear` | limpa o histórico (mantém o prompt de sistema) |
+| `/logs` | mostra o caminho do log |
+| `/help` | ajuda |
+
+Fluxo de uma mensagem: o agente chama o modelo → se vierem `tool_calls`, executa cada ferramenta e devolve o resultado → repete até o modelo responder só texto (ou `max_turns`). Erros de ferramenta não derrubam o loop: voltam como texto para o modelo se recuperar.
+
+---
+
+## Modo 2 — serviço em background + chat (hot reload)
+
+```
+cliente (client.py)  --HTTP-->  SERVIÇO (service.py, nunca reinicia)
+                                   ├─ sessões + histórico (memória do serviço)
+                                   ├─ vigia de arquivos (debounce)
+                                   └─ worker (subprocesso, descartável)
+                                        └─ mini_harness + plugins/
+```
+
+### Subir o serviço
+
+```powershell
+cd C:\Users\Vaio\Downloads\MINI-HARNESS\harness
+python service.py                            # 127.0.0.1:8765, vigia ligado
+python service.py --port 9000 --host 0.0.0.0
+python service.py --llm fake                 # worker simulado, sem rede/API key
+python service.py --no-watch                 # sem hot reload automático
+python service.py --plugin .caminho\plugin.py --workspace .. --debounce 1.5 --interval 0.25 --log-level info
+```
+
+| Opção | Padrão | Função |
+|---|---|---|
+| `--host` / `--port` | `127.0.0.1` / `8765` | endereço do HTTP |
+| `--workspace` | pasta pai do `harness` | workspace dos agentes |
+| `--plugin` | `plugins/agent_plugin.py` | comportamento carregado pelo worker |
+| `--llm` | `openrouter` | `fake` = `FakeLLM` (sem rede, sem chave) |
+| `--debounce` | `0.75` | segundos de estabilidade antes de recarregar |
+| `--interval` | `0.25` | intervalo entre varreduras do vigia |
+| `--no-watch` | — | desliga o hot reload automático |
+| `--log-level` | `warning` | log do uvicorn |
+
+### Conversar (chat cliente)
+
+```powershell
+python client.py                       # http://127.0.0.1:8765
+python client.py --url http://127.0.0.1:9000 --auto --wait 300
+```
+
+| Opção | Padrão | Função |
+|---|---|---|
+| `--url` | `http://127.0.0.1:8765` | endereço do serviço |
+| `--auto` | desligado | deixa o serviço executar comandos comuns |
+| `--wait` | `120` | segundos que o cliente espera o serviço responder |
+
+Comandos locais no prompt do cliente:
+
+| Comando | Efeito |
+|---|---|
+| `/exit` | encerra |
+| `/status` | estado do serviço e do worker (`pid`, `reloads`, `uptime`) |
+| `/reload` | pede hot reload do worker agora (`POST /reload`) |
+| `/history` | histórico da sessão |
+| `/clear` | limpa o histórico da sessão |
+| `/help` | ajuda |
+
+A sessão é criada pelo cliente ao abrir (`POST /sessions`) e vive **no serviço** — não no worker. Por isso trocar o worker durante um reload não perde conversa.
+
+### Como o worker é tratado
+
+- **Sem estado**: o serviço envia o histórico junto de cada job; o worker monta um `Agent` novo por mensagem.
+- **Descartável**: um worker novo é iniciado, precisa responder `ready` + `ping`, e só então substitui o antigo.
+- **Retry transparente**: se o worker morrer no meio, o `WorkerManager` sobe outro e repete o job uma vez. O cliente repete em `503/504/425/429` (e em conexão recusada), avisando `[cliente] serviço ocupado/reiniciando... aguardando...`.
+
+---
+
+## Modo 3 — multi-agente + canal
+
+Dois caminhos, o mesmo núcleo (`bus.py` + `team.py`):
+
+### a) Pelo plugin (dentro do serviço ou do agente)
+
+Edite `harness/plugins/agent_plugin.py`:
+
+```python
+TEAM = (
+    ("dev", "desenvolvedor", "Implemente e rode os testes."),
+    ("revisor", "revisor de código", "Revise e aponte problemas pelo canal."),
+)
+MAX_ROUNDS = 6
+```
+
+- `TEAM = None` → um único agente atende (padrão).
+- `TEAM` aceita tuplas `(nome, papel[, instruções])`, `dict` ou `AgentSpec`.
+- Opcional: `def build_team_llm(config, spec): ...` para dar um LLM por agente; sem isso todos usam o mesmo cliente.
+- Salvou o arquivo → o serviço (com o vigia ligado) sobe um worker novo e as próximas mensagens já usam a equipe.
+
+### b) Direto no terminal
+
+```powershell
+cd C:\Users\Vaio\Downloads\MINI-HARNESS\harness
+python team.py "revise a pasta plugins" --agents dev,qa,revisor --max-rounds 8 --auto
+```
+
+`--agents` usa o catálogo padrão (`dev`, `revisor`); nomes novos viram `agente <nome>`.
+
+### Como a conversa funciona
+
+1. **Rodada 1** — todos os agentes recebem a tarefa. Quem rodou antes e já mandou mensagem é entregue ao colega seguinte **no mesmo turno** (a mensagem entra no *prompt*).
+2. **Rodadas seguintes** — só entra em cena quem tem mensagem não lida.
+3. Termina quando ninguém tem pendência (`parada=completed`) ou em `max_rounds` (`parada=max_rounds`, que **não** é tratado como erro de turno).
+
+Ferramentas do canal (habilitadas só para quem está em equipe):
+
+```
+send_message(to=["qa"], content="terminei, pode testar?")     # um só
+send_message(to=["qa","revisor"], content="dois de uma vez")  # subconjunto
+send_message(to=["*"], content="avisem a todos")               # todos, menos o remetente
+read_messages()                                                # não lidas para mim
+```
+
+Semântica do `Channel`:
+
+- `"*"` é resolvido **no envio**: vira a lista explícita dos outros participantes (o remetente não recebe a própria mensagem).
+- Cada participante tem cursor de leitura próprio: o que `qa` leu continua disponível para `revisor`.
+- Regras que geram erro (voltam como texto para o modelo): participante desconhecido, mensagem vazia, lista de destinatários vazia, remetente não registrado, ninguém além do remetente no canal.
+- No serviço, o resultado do turno inclui eventos `{"type": "channel", ...}` e `{"type": "tool", "agent": ...}`; o cliente imprime:
+
+```
+  ↳ canal: dev -> revisor: dev: mensagem 1
+  · ferramenta revisor · send_message: Mensagem #4 enviada para: dev
+```
+
+---
+
+## Ferramentas do agente
+
+| Ferramenta | Argumentos | Observações |
+|---|---|---|
+| `list_files` | `path` | ignora `.git`, `__pycache__`, `node_modules`, `.venv`, `venv`, `.mini-harness` |
+| `create_directory` | `path` | cria aninhados; recusa se o destino existir e não for diretório |
+| `read_file` | `path` | UTF-8; limite `max_read_bytes` |
+| `write_file` | `path`, `content` | limite `max_write_bytes`; cria pastas |
+| `edit_file` | `path`, `old_text`, `new_text` | `old_text` precisa ser **único**; 0 ou 2+ ocorrências = erro |
+| `run_command` | `command` | PowerShell no workspace, com autorização prévia |
+| `send_message` | `to`, `content` | só em equipe (canal) |
+| `read_messages` | — | só em equipe (canal) |
+
+Qualquer erro previsto (fora do workspace, arquivo ausente, JSON inválido, argumento errado) volta como **texto** no resultado da ferramenta.
+
+---
+
+## Como funciona o hot reload
+
+O **serviço** (HTTP + sessões) nunca reinicia. Quem troca de versão é o **worker**.
+
+1. `Watcher` varre as pastas vigiadas a cada `--interval` segundos (`plugins/` e `mini_harness/`; extensões `.py .json .toml .ini .txt .md .yaml .yml`; pastas `__pycache__`, `.git`, `.mini-harness`, `.pytest_cache` ignoradas).
+2. Ele só dispara quando o instantâneo **estabiliza**: o mesmo resultado em duas varreduras seguidas e por pelo menos `--debounce` segundos. Mudanças em cascata reiniciam a janela — o reload não acontece "a cada salvamento".
+3. O instantâneo é `(mtime_ns, tamanho, digest blake2b)` — gravações rápidas de mesmo tamanho/mtime não passam despercebidas.
+4. `WorkerManager.reload()` sobe um worker novo e exige `ready` + `ping`. Só então troca e fecha o antigo.
+5. Se o código novo estiver quebrado (erro de sintaxe, plugin inválido, falta de chave), o worker **antigo continua atendendo** e o erro aparece em `last_error` (`/status`):
+
+```
+[service] hot reload OK: worker pid=27896 em 0.55s
+[service] hot reload FALHOU (worker antigo mantido): worker encerrou (exit code 1) ... stderr: ERRO: Plugin inválido (plugin.py): SyntaxError: ...
+```
+
+Detalhes que já custaram bug e estão cobertos por teste:
+
+- o plugin é lido e compilado **do fonte** (`compile`/`exec`), sem cache de módulo e sem `.pyc` — senão o mesmo arquivo com mtime/tamanho iguais entregaria código velho;
+- o worker força UTF-8 em stdin/stdout/stderr (`configure_stdio`), e o supervisor espera o processo sair + drena o stderr antes de montar a mensagem de erro (evita mojibake e `exit code None`);
+- reload manual: `/reload` no cliente ou `POST /reload` (retorna `409` quando o reload é recusado, sem derrubar nada).
+
+O que **não** é recarregado: o processo do serviço (código de `server.py`/`manager.py` em execução continua o mesmo até você reiniciar o serviço). Mudanças em `mini_harness/` afetam o worker (novo processo), não o supervisor.
+
+---
+
+## API HTTP do serviço
+
+| Método | Rota | Resposta |
+|---|---|---|
+| `GET` | `/health` | `{"status": "ok" \| "degraded", "worker": {...}}` |
+| `GET` | `/status` | `alive`, `pid`, `worker_started_at`, `service_uptime`, `reloads`, `last_reload_at`, `last_error`, `plugin`, `model` |
+| `POST` | `/reload` | `200 {"reloaded": true, "pid": ..., "duration": ...}` ou `409` com `detail` do erro |
+| `POST` | `/sessions` | `201 {"session_id": "..."}` |
+| `GET` | `/sessions` | `{"sessions": [...]}` |
+| `GET` | `/sessions/{id}` | `{"session_id", "history": [{"role", "content"}...]}` ou `404` |
+| `DELETE` | `/sessions/{id}/history` | limpa o histórico (`200`) ou `404` |
+| `POST` | `/sessions/{id}/messages` | corpo `{"message": "...", "auto": false}` → `{"session_id", "reply", "events", "worker_pid"}` |
+
+Códigos de erro de `/messages`: `404` sessão inexistente, `422` mensagem vazia, `503` worker indisponível, `502` turno não concluído.
+
+Exemplos em PowerShell:
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8765/health
+
+$s = Invoke-RestMethod -Method Post http://127.0.0.1:8765/sessions -ContentType 'application/json' -Body '{}'
+$sid = $s.session_id
+
+Invoke-RestMethod -Method Post "http://127.0.0.1:8765/sessions/$sid/messages" `
+  -ContentType 'application/json' -Body (@{ message = 'liste os arquivos'; auto = $false } | ConvertTo-Json)
+
+Invoke-RestMethod -Method Post http://127.0.0.1:8765/reload
+Invoke-RestMethod http://127.0.0.1:8765/status
+```
+
+Protocolo interno supervisor ↔ worker (JSON-lines em stdin/stdout): `ready`, `ping`, `pong`, `job`, `result`, `error`, `shutdown`, `bye`.
+
+---
+
+## Segurança e autorização de comandos
+
+- **Confinamento**: `Workspace.resolve()` bloqueia qualquer caminho que resolva fora do workspace (`Acesso fora do workspace bloqueado: ...`).
+- **Limites** de leitura/escrita/edição (`500_000` bytes por padrão) e timeout por comando.
+- **Comandos perigosos** nunca são liberados automaticamente; sempre pedem confirmação (ou são bloqueados no serviço):
+
+```
+Remove-Item, Remove-ItemProperty, Clear-Content, Format-Volume, Format-Partition,
+Clear-Disk, Initialize-Disk, Set-ExecutionPolicy, Restart-Computer, Stop-Computer,
+shutdown, diskpart, reg delete/add, del/erase/rmdir, rd, git clean, git reset --hard,
+git push --force/-f, git branch -D, git checkout -- / git checkout .,
+Invoke-Expression/iex, Start-Process, curl|wget | iex/powershell
+```
+
+- **Prompt de aprovação** (modo agente único): `--auto` libera comandos comuns e **sempre** pergunta nos perigosos; sem `--auto`, pergunta em todos.
+- **No serviço não existe terminal para perguntar**: comandos perigosos ficam sempre bloqueados e os comuns só passam quando o cliente manda `auto=true` (`client.py --auto`).
+- O shell roda com `GIT_TERMINAL_PROMPT=0`, `GIT_PAGER=cat`, `GIT_EDITOR=true`, `PAGER=cat` para não travar esperando entrada do usuário.
+- `git commit` e afins são comandos normais (não perigosos): funcionam com autorização — há teste real criando repositório, commitando e lendo `git log` pelo `ToolBox`.
+- A API HTTP escuta em `127.0.0.1` por padrão e **não tem autenticação**; não exponha em rede aberta sem colocar algo na frente.
+
+---
+
+## Testes
+
+```powershell
+cd C:\Users\Vaio\Downloads\MINI-HARNESS\harness
+python -m pytest -q          # 136 testes
+python -m pytest -q tests\test_team.py
+```
+
+| Arquivo | Testes | Cobre |
+|---|---|---|
+| `tests/test_mini_harness.py` | 67 | workspace, toolbox, shell/política, agente, config, adaptador LLM, CLI/REPL |
+| `tests/test_service.py` | 40 | protocolo, worker em memória, plugin, `WorkerManager` real (subprocesso), watcher/debounce, API via `TestClient`, hot reload fim a fim, cliente/retry |
+| `tests/test_team.py` | 29 | canal (todos/subconjunto/cursor/erros), ferramentas de canal, orquestração de equipe, integração com worker/serviço |
+
+O que é simulado e o que é real:
+
+- **Simulado**: o modelo (nunca chama a rede) — `ScriptedLLM` nos testes de unidade e `FakeLLM` (`--llm fake`) no worker. `FakeLLM` responde `echo: <1ª linha da mensagem> | sys:<hash do prompt de sistema>`; o hash permite observar mudança de plugin/prompt. Mensagem começando com `tool:` faz o `FakeLLM` chamar `list_files` antes de responder.
+- **Real**: subprocessos do worker (`python -m mini_harness.service.worker`), PowerShell (`Write-Output 'ola-mundo'`), `git init/config/add/commit/log`, HTTP via `TestClient` e o entrypoint `agent.py --help`.
+
+---
+
+## Logs e diagnóstico
+
+| Onde | Conteúdo |
+|---|---|
+| `<workspace>/.mini-harness/logs/agent.log` | log do agente único (rotativo: 5 MB × 3) |
+| stdout do `service.py` | `[service] worker pid=... modelo=... plugin=...`, `hot reload OK/FALHOU`, `[service] ouvindo em ...` |
+| `GET /status` (ou `/status` no chat) | `alive`, `pid`, `reloads`, `last_reload_at`, `last_error`, `service_uptime`, `plugin`, `model` |
+| `stderr` do worker | usado nas mensagens de falha de reload (`stderr: ...`) |
+
+O console é forçado para UTF-8 (`configure_console()`), então acentuação aparece correta mesmo em console legado; o `service.py` também liga `line_buffering` para os logs aparecerem na hora quando o stdout é redirecionado para arquivo.
+
+---
+
+## Problemas comuns
+
+| Sintoma | Causa / solução |
+|---|---|
+| `ERRO: OPENROUTER_API_KEY não encontrada` | falta a chave em `harness/.env` (ou no ambiente). Para testar sem rede: `--llm fake` |
+| `ERRO: não consegui falar com o serviço ...` | o serviço não está rodando (ou em outra porta): suba `python service.py` ou use `--url` correto |
+| `[cliente] serviço ocupado/reiniciando... aguardando...` | worker sendo trocado ou fora do ar — o cliente espera até `--wait` |
+| `HTTP 503` | worker indisponível: veja `last_error` em `/status` |
+| `HTTP 502` | turno não concluído (ex.: `max_turns` estourado). O cliente **não** repete 502: é resposta semântica |
+| `HTTP 409` no reload | código novo inválido; o worker antigo foi mantido e o erro está em `detail.error` |
+| Hot reload não dispara | o vigia só olha `plugins/` e `mini_harness/`, com as extensões listadas, e exige o arquivo estável por `--debounce` s. Fora disso use `/reload` |
+| `worker encerrou (exit code 1) ... SyntaxError` | plugin/núcleo com erro; o serviço continua servindo com a versão anterior |
+| Porta ocupada | troque `--port` no serviço e `--url` no cliente |
+| `ModuleNotFoundError: mini_harness` | rode os scripts de dentro da pasta `harness` (eles ajustam o `sys.path`) |
+| Acentos trocados no terminal | corrigido por `configure_console()` (UTF-8 + code page 65001). Se persistir, rode `chcp 65001` antes |
+
+---
+
+## Limitações conhecidas
+
+- **Canal por tarefa**: o canal (e as mensagens entre agentes) vive dentro de uma execução de `Team`; entre uma mensagem e outra do chat ele recomeça. O histórico da sessão guarda pergunta e resposta final (+ eventos), não o turno a turno dos agentes.
+- **Worker sem estado**: sessões e histórico ficam na memória do serviço — reiniciar o serviço perde as sessões.
+- **Sem streaming**: a resposta chega inteira ao fim do turno.
+- **Sem autenticação** na API HTTP (pensada para `127.0.0.1`).
+- **Sem persistência** de sessões/canal em disco.
+- **Reload não afeta o supervisor**: mudanças em `service/server.py` e `service/manager.py` exigem reiniciar o `service.py`.
+- **`TestClient`/uvicorn**: `uvicorn` e `httpx` são necessários para subir o serviço e para os testes de API.
+
+---
+
+## Referência rápida
+
+```powershell
+cd C:\Users\Vaio\Downloads\MINI-HARNESS\harness
+
+# --- iniciar ---
+python agent.py                                  # agente único (cwd = workspace)
+python service.py                                # serviço + hot reload em 127.0.0.1:8765
+python service.py --llm fake                     # idem, worker simulado (sem chave)
+python client.py --auto                          # chat ligado ao serviço
+python team.py "tarefa" --agents dev,revisor     # equipe direto no terminal
+
+# --- testes ---
+python -m pytest -q                              # 136 testes
+
+# --- endpoints ---
+# GET  /health   GET /status   POST /reload
+# POST /sessions   GET /sessions/{id}   DELETE /sessions/{id}/history
+# POST /sessions/{id}/messages   {"message": "...", "auto": false}
+```
+
+Arquivos que você edita no dia a dia:
+
+- `harness/plugins/agent_plugin.py` — comportamento do agente/equipe (hot reload pega sozinho)
+- `harness/.env` — chave e modelo
+- `harness/mini_harness/` — núcleo (reload pega no worker; exige reiniciar o serviço para mudanças no supervisor)

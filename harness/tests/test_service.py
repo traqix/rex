@@ -628,6 +628,13 @@ def test_service_client_espera_servico_voltar():
     assert any("aguardando" in aviso for aviso in avisos)
 
 
+def test_retry_nao_inclui_erros_semanticos():
+    from mini_harness.client import RETRY_STATUS
+
+    assert 503 in RETRY_STATUS and 504 in RETRY_STATUS
+    assert 502 not in RETRY_STATUS and 409 not in RETRY_STATUS
+
+
 def test_service_client_nao_repete_erro_nao_recuperavel():
     attempts: list[str] = []
 
