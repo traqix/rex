@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from mini_harness.bus import ALL, Channel, ChannelError, Message
-from mini_harness.service.worker import Runner
+from mini_harness.service.worker import PluginError, Runner
 from mini_harness.shell import Shell
 from mini_harness.team import (
     DEFAULT_TEAM,
@@ -19,6 +19,7 @@ from mini_harness.team import (
     AgentSpec,
     Team,
     team_system_prompt,
+    trim_history,
 )
 from mini_harness.tools import BUS_TOOL_NAMES, TOOL_NAMES, ToolBox
 from mini_harness.workspace import Workspace
@@ -172,6 +173,56 @@ def test_canal_transcript_legivel():
         "#1 dev -> qa: oi",
         "#2 qa -> dev: olá",
     ]
+
+
+def test_estado_serializado_preserva_historico_e_cursores():
+    canal = Channel(["dev", "qa", "revisor"])
+    canal.send("dev", [ALL], "para todos")
+    canal.drain("qa")
+
+    novo = Channel.from_state(canal.to_state())
+
+    assert novo.participants == ("dev", "qa", "revisor")
+    assert novo.last_id == 1
+    assert novo.history()[0].content == "para todos"
+    assert novo.inbox("qa") == []                 # cursor preservado
+    assert [m.id for m in novo.inbox("revisor")] == [1]
+
+    # ids continuam de onde pararam
+    assert novo.send("revisor", ["dev"], "depois do reload").id == 2
+
+
+def test_from_state_tolerante_e_nao_inunda_participante_novo():
+    estado = {
+        "participants": ["dev", "qa"],
+        "cursors": {"dev": 1},
+        "messages": [
+            {
+                "id": 1,
+                "sender": "dev",
+                "recipients": ["qa"],
+                "content": "oi",
+                "created_at": 1.0,
+            },
+            {"id": "lixo", "sender": "x"},  # malformada: ignorada
+        ],
+    }
+
+    canal = Channel.from_state(estado)
+
+    assert [m.id for m in canal.history()] == [1]
+    assert canal.cursor("dev") == 1
+    assert canal.cursor("qa") == 1   # sem cursor salvo: começa do fim
+    assert canal.inbox("qa") == []   # não é inundado com histórico antigo
+
+    canal.register("revisor", start_after=canal.last_id)
+    assert canal.inbox("revisor") == []
+
+
+def test_from_state_vazio_devolve_canal_vazio():
+    assert Channel.from_state(None).participants == ()
+    assert Channel.from_state({}).last_id == 0
+    assert Channel.from_state({"participants": ["dev"]}).cursor("dev") == 0
 
 
 def test_mensagem_vira_evento_consumivel_pelo_cliente():
@@ -459,10 +510,129 @@ def test_equipe_recusa_tarefa_vazia(tmp_path):
         equipe.run("   ")
 
 
+def test_equipe_sem_limite_de_rodadas_por_padrao(tmp_path):
+    dev = ScriptedLLM(
+        says("", tool_call("d1", "send_message", {"to": ["qa"], "content": "comecei"})),
+        says("implementei"),
+        says("recebi e encerrei"),
+    )
+    qa = ScriptedLLM(
+        says("", tool_call("q1", "send_message", {"to": ["dev"], "content": "testado"})),
+        says("testes ok"),
+    )
+
+    equipe = make_team(
+        tmp_path,
+        {"dev": dev, "qa": qa},
+        specs=(AgentSpec("dev", "dev"), AgentSpec("qa", "qa")),
+    )
+
+    result = equipe.run("tarefa longa")
+
+    assert equipe.max_rounds is None
+    assert result.completed is True
+    assert result.stopped_reason == STOP_COMPLETED
+    assert result.rounds == 2
+    assert result.results["dev"].final_message == "recebi e encerrei"
+
+
 def test_catalogo_padrao_tem_dev_e_revisor():
     names = [spec.name for spec in DEFAULT_TEAM]
 
     assert names == ["dev", "revisor"]
+
+
+def test_trim_history_filtra_roles_e_limita_tamanho():
+    itens = [
+        {"role": "system", "content": "prompt"},
+        {"role": "user", "content": "   "},
+        {"role": "tool", "content": "resultado"},
+        {"role": "assistant", "content": None},
+        {"role": "user", "content": "oi"},
+        {"role": "assistant", "content": "olá"},
+        "lixo",
+    ]
+
+    assert trim_history(itens) == [
+        {"role": "user", "content": "oi"},
+        {"role": "assistant", "content": "olá"},
+    ]
+    assert trim_history(itens, 1) == [{"role": "assistant", "content": "olá"}]
+
+
+def test_equipe_replaya_e_devolve_memoria_por_agente(tmp_path):
+    dev = ScriptedLLM(says("resposta nova do dev"))
+    qa = ScriptedLLM(says("resposta nova do qa"))
+
+    equipe = make_team(
+        tmp_path,
+        {"dev": dev, "qa": qa},
+        specs=(AgentSpec("dev", "dev"), AgentSpec("qa", "qa")),
+        histories={
+            "dev": [
+                {"role": "user", "content": "pergunta antiga"},
+                {"role": "assistant", "content": "resposta antiga"},
+            ],
+            "qa": [{"role": "system", "content": "nao deve entrar"}],
+        },
+    )
+
+    result = equipe.run("nova tarefa")
+
+    usuarios_dev = [
+        m["content"] for m in dev.calls[0]["messages"] if m["role"] == "user"
+    ]
+    assert usuarios_dev[0] == "pergunta antiga"
+    assert "nova tarefa" in usuarios_dev[-1]
+
+    assert result.histories["dev"][0] == {"role": "user", "content": "pergunta antiga"}
+    assert result.histories["dev"][1] == {
+        "role": "assistant",
+        "content": "resposta antiga",
+    }
+    assert result.histories["dev"][-1] == {
+        "role": "assistant",
+        "content": "resposta nova do dev",
+    }
+    assert "TAREFA (do usuário)" in result.histories["dev"][-2]["content"]
+
+    assert all(
+        item["role"] in ("user", "assistant") for item in result.histories["qa"]
+    )
+    assert "nao deve entrar" not in str(result.histories["qa"])
+
+
+def test_memoria_do_agente_e_limitada(tmp_path):
+    antigos = [
+        {
+            "role": "user" if indice % 2 == 0 else "assistant",
+            "content": f"m{indice}",
+        }
+        for indice in range(60)
+    ]
+    dev = ScriptedLLM(says("ok"))
+
+    equipe = make_team(
+        tmp_path,
+        {"dev": dev, "qa": ScriptedLLM(says("ok"))},
+        specs=(AgentSpec("dev", "dev"), AgentSpec("qa", "qa")),
+        histories={"dev": antigos},
+        history_limit=5,
+    )
+
+    result = equipe.run("tarefa")
+
+    assert len(result.histories["dev"]) == 5
+
+    conteudos = [m["content"] for m in dev.calls[0]["messages"]]
+    assert [c for c in conteudos if c.startswith("m")] == [
+        "m55",
+        "m56",
+        "m57",
+        "m58",
+        "m59",
+    ]
+    assert "TAREFA (do usuário)" in conteudos[-1]
 
 
 # ----------------------------------------------------------------------
@@ -553,8 +723,6 @@ def test_worker_rejeita_team_invalido(tmp_path):
         fake_llm=True,
     )
 
-    from mini_harness.service.worker import PluginError
-
     with pytest.raises(PluginError, match="TEAM"):
         runner.team_specs()
 
@@ -643,6 +811,81 @@ def test_worker_equipe_usa_canal_e_reporta_eventos(tmp_path, monkeypatch):
     assert "começo pelo módulo" in user_texts(qa.calls[0])
 
 
+def test_worker_max_rounds_ausente_ou_zero_e_sem_limite(tmp_path):
+    for valor in ("", "MAX_ROUNDS = None\n", "MAX_ROUNDS = 0\n", "MAX_ROUNDS = -3\n", "MAX_ROUNDS = ''\n"):
+        plugin = tmp_path / "plugin.py"
+        plugin.write_text(f"{valor}TEAM = (('dev', 'd'), ('qa', 'q'))\n", encoding="utf-8")
+
+        runner = Runner(
+            workspace=tmp_path,
+            config=_config(tmp_path),
+            plugin_path=plugin,
+            fake_llm=True,
+        )
+
+        assert runner.max_rounds() is None, valor
+
+
+def test_worker_max_rounds_invalido_e_reportado(tmp_path):
+    plugin = tmp_path / "plugin.py"
+    plugin.write_text(
+        "TEAM = (('dev', 'd'), ('qa', 'q'))\nMAX_ROUNDS = 'muitas'\n",
+        encoding="utf-8",
+    )
+
+    runner = Runner(
+        workspace=tmp_path,
+        config=_config(tmp_path),
+        plugin_path=plugin,
+        fake_llm=True,
+    )
+
+    with pytest.raises(PluginError, match="MAX_ROUNDS"):
+        runner.max_rounds()
+
+
+def test_worker_equipe_sem_limite_conversa_ate_terminar(tmp_path, monkeypatch):
+    dev = ScriptedLLM(
+        says("", tool_call("d1", "send_message", {"to": ["qa"], "content": "comecei"})),
+        says("implementei"),
+        says("recebi e encerrei"),
+    )
+    qa = ScriptedLLM(
+        says("", tool_call("q1", "send_message", {"to": ["dev"], "content": "testado"})),
+        says("testes ok"),
+    )
+
+    registry = types.ModuleType("_team_test_registry4")
+    registry.factory = lambda name: {"dev": dev, "qa": qa}[name]
+    monkeypatch.setitem(sys.modules, "_team_test_registry4", registry)
+
+    plugin = tmp_path / "plugin.py"
+    plugin.write_text(
+        "import sys\n"
+        "TEAM = (('dev', 'desenvolvedor'), ('qa', 'testador'))\n"  # sem MAX_ROUNDS
+        "def build_team_llm(config, spec):\n"
+        "    return sys.modules['_team_test_registry4'].factory(spec.name)\n",
+        encoding="utf-8",
+    )
+
+    runner = Runner(
+        workspace=tmp_path,
+        config=_config(tmp_path),
+        plugin_path=plugin,
+        fake_llm=True,
+    )
+
+    result = runner.handle(
+        {"id": "sem-limite", "message": "trabalhem", "history": [], "options": {}}
+    )
+
+    assert result["ok"] is True
+    assert result["stopped_reason"] == "completed"
+    assert "rodadas=2" in result["reply"]
+    assert "[dev] recebi e encerrei" in result["reply"]
+    assert "[qa] testes ok" in result["reply"]
+
+
 def test_worker_equipe_que_para_em_max_rounds_nao_e_falha(tmp_path, monkeypatch):
     dev = ScriptedLLM(
         says("", tool_call("d1", "send_message", {"to": ["qa"], "content": "oi qa"})),
@@ -685,6 +928,74 @@ def test_worker_equipe_que_para_em_max_rounds_nao_e_falha(tmp_path, monkeypatch)
     assert "[dev] dev pronto" in result["reply"]
     assert "[qa] qa pronto" in result["reply"]
     assert len([e for e in result["events"] if e["type"] == "channel"]) == 2
+
+
+def test_worker_mantem_canal_e_memoria_entre_jobs(tmp_path, monkeypatch):
+    dev = ScriptedLLM(
+        says("", tool_call("d1", "send_message", {"to": ["qa"], "content": "d primeira"})),
+        says("dev job1"),
+        says("", tool_call("d2", "send_message", {"to": ["qa"], "content": "d segunda"})),
+        says("dev job2"),
+    )
+    qa = ScriptedLLM(
+        says("", tool_call("q1", "send_message", {"to": ["dev"], "content": "q primeira"})),
+        says("qa job1"),
+        says("qa job2"),
+    )
+
+    registry = types.ModuleType("_team_test_registry3")
+    registry.factory = lambda name: {"dev": dev, "qa": qa}[name]
+    monkeypatch.setitem(sys.modules, "_team_test_registry3", registry)
+
+    plugin = tmp_path / "plugin.py"
+    plugin.write_text(
+        "import sys\n"
+        "TEAM = (('dev', 'desenvolvedor'), ('qa', 'testador'))\n"
+        "MAX_ROUNDS = 1\n"
+        "def build_team_llm(config, spec):\n"
+        "    return sys.modules['_team_test_registry3'].factory(spec.name)\n",
+        encoding="utf-8",
+    )
+
+    runner = Runner(
+        workspace=tmp_path,
+        config=_config(tmp_path),
+        plugin_path=plugin,
+        fake_llm=True,
+    )
+
+    job1 = runner.handle(
+        {"id": "a", "message": "primeira mensagem", "history": [], "options": {}}
+    )
+
+    assert job1["ok"] is True
+    assert job1["stopped_reason"] == "max_rounds"
+    assert [m["id"] for m in job1["channel_state"]["messages"]] == [1, 2]
+    assert job1["channel_state"]["cursors"] == {"dev": 0, "qa": 1}
+    assert job1["histories"]["dev"][-1] == {"role": "assistant", "content": "dev job1"}
+
+    job2 = runner.handle(
+        {
+            "id": "b",
+            "message": "segunda mensagem",
+            "history": [],
+            "channel_state": job1["channel_state"],
+            "histories": job1["histories"],
+            "options": {},
+        }
+    )
+
+    assert job2["ok"] is True
+    assert job2["stopped_reason"] == "completed"
+    assert [m["id"] for m in job2["channel_state"]["messages"]] == [1, 2, 3]
+
+    # a pendência do job 1 ("q primeira") foi entregue ao dev no job 2
+    dev_job2 = user_texts(dev.calls[2])
+    assert "q primeira" in dev_job2
+    assert "segunda mensagem" in dev_job2
+
+    # e a memória do dev do job 1 foi reaproveitada
+    assert "dev job1" in [m.get("content") for m in dev.calls[2]["messages"]]
 
 
 def _config(tmp_path: Path):

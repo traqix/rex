@@ -5,9 +5,10 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+from dataclasses import replace
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Callable, Optional, TextIO
+from typing import Callable, Optional
 
 from .agent import Agent, STOP_LLM_ERROR, STOP_MAX_TURNS, build_system_prompt
 from .config import Config, ConfigError, HARNESS_DIR
@@ -58,7 +59,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-turns",
         type=int,
         default=None,
-        help="Máximo de iterações por mensagem.",
+        help=(
+            "Máximo de iterações por mensagem; 0 = sem limite "
+            "(padrão: sem limite, ou HARNESS_MAX_TURNS do .env)."
+        ),
     )
 
     return parser
@@ -265,7 +269,10 @@ def repl(
         result = agent.run(text)
 
         if result.stopped_reason == STOP_MAX_TURNS:
-            out("\nLimite de iterações atingido.")
+            out(
+                "\nLimite de iterações atingido "
+                "(use --max-turns 0 para rodar sem limite)."
+            )
         elif result.stopped_reason == STOP_LLM_ERROR:
             out("\n" + result.final_message)
 
@@ -316,9 +323,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERRO: {exc}")
         return 1
 
+    if args.max_turns is not None:
+        # 0 (ou negativo) = sem limite; precisa de replace porque
+        # with_overrides ignora None.
+        config = replace(
+            config, max_turns=args.max_turns if args.max_turns > 0 else None
+        )
+
     config = config.with_overrides(
         model=args.model,
-        max_turns=args.max_turns,
         auto_approve=args.auto,
     )
 

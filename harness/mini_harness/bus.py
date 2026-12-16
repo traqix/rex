@@ -56,7 +56,12 @@ class Channel:
     # Participantes
     # ------------------------------------------------------------------
 
-    def register(self, name: str) -> None:
+    def register(self, name: str, *, start_after: int = 0) -> None:
+        """Registra um participante.
+
+        `start_after` define o cursor inicial: use `last_id` para um recém-
+        chegado não ser inundado com o histórico antigo do canal.
+        """
         name = (name or "").strip()
 
         if not name:
@@ -66,11 +71,16 @@ class Channel:
             raise ChannelError(f"Participante já registrado: {name}")
 
         self._participants.append(name)
-        self._cursors[name] = 0
+        self._cursors[name] = max(0, int(start_after))
 
     @property
     def participants(self) -> tuple[str, ...]:
         return tuple(self._participants)
+
+    @property
+    def last_id(self) -> int:
+        """Id da última mensagem do canal (0 se vazio)."""
+        return self._messages[-1].id if self._messages else 0
 
     def __contains__(self, name: str) -> bool:
         return name in self._participants
@@ -126,7 +136,7 @@ class Channel:
         targets = self.resolve_recipients(sender, recipients)
 
         message = Message(
-            id=len(self._messages) + 1,
+            id=self.last_id + 1,
             sender=sender,
             recipients=targets,
             content=content,
@@ -150,6 +160,12 @@ class Channel:
             for message in self._messages
             if message.id > cursor and name in message.recipients
         ]
+
+    def cursor(self, name: str) -> int:
+        """Cursor de leitura atual de `name` (última mensagem já entregue)."""
+        if name not in self._participants:
+            raise ChannelError(f"Participante desconhecido: {name}")
+        return self._cursors[name]
 
     def drain(self, name: str) -> list[Message]:
         """Entrega as mensagens não lidas e avança o cursor de `name`."""
@@ -175,3 +191,85 @@ class Channel:
             return "(canal vazio)"
 
         return "\n".join(message.line() for message in self._messages)
+
+    # ------------------------------------------------------------------
+    # Persistência (o serviço guarda o estado; o worker é descartável)
+    # ------------------------------------------------------------------
+
+    def to_state(self) -> dict:
+        """Estado serializável: participantes, cursores e mensagens."""
+        return {
+            "participants": list(self._participants),
+            "cursors": dict(self._cursors),
+            "messages": [
+                {
+                    "id": message.id,
+                    "sender": message.sender,
+                    "recipients": list(message.recipients),
+                    "content": message.content,
+                    "created_at": message.created_at,
+                }
+                for message in self._messages
+            ],
+        }
+
+    @classmethod
+    def from_state(cls, state: dict | None) -> "Channel":
+        """Reconstrói o canal a partir de um estado salvo.
+
+        Tolerante a estado parcial/legado: ignora mensagens malformadas,
+        registra quem só aparece como remetente/destinatário e, para quem
+        não tem cursor salvo, começa do fim (não inunda com histórico).
+        """
+        canal = cls()
+
+        if not state:
+            return canal
+
+        for name in state.get("participants") or []:
+            name = str(name).strip()
+
+            if name and name not in canal:
+                canal.register(name)
+
+        last = 0
+
+        for raw in state.get("messages") or []:
+            try:
+                message = Message(
+                    id=int(raw["id"]),
+                    sender=str(raw["sender"]),
+                    recipients=tuple(str(item) for item in raw.get("recipients") or ()),
+                    content=str(raw.get("content") or ""),
+                    created_at=float(raw.get("created_at") or 0.0),
+                )
+            except (KeyError, TypeError, ValueError):
+                continue
+
+            if message.id <= last:
+                continue
+
+            canal._messages.append(message)
+            last = message.id
+
+        # Quem só apareceu nas mensagens (ex.: remetente antigo) entra agora,
+        # já posicionado no fim do histórico.
+        for message in canal._messages:
+            for name in (message.sender, *message.recipients):
+                if name not in canal:
+                    canal.register(name, start_after=last)
+
+        saved_cursors = state.get("cursors") or {}
+
+        for name in canal.participants:
+            if name in saved_cursors:
+                try:
+                    canal._cursors[name] = max(0, int(saved_cursors[name]))
+                    continue
+                except (TypeError, ValueError):
+                    pass
+
+            # Sem cursor salvo: começa do fim (não inunda com histórico).
+            canal._cursors[name] = last
+
+        return canal

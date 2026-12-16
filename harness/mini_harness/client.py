@@ -144,6 +144,10 @@ class ServiceClient:
     def clear_history(self, session_id: str) -> None:
         self._call(f"/sessions/{session_id}/history", method="DELETE")
 
+    def channel(self, session_id: str) -> dict[str, Any]:
+        """Estado do canal da equipe (mensagens + cursores) da sessão."""
+        return self._call(f"/sessions/{session_id}/channel")
+
     def reload(self) -> dict[str, Any]:
         return self._call("/reload", {}, method="POST")
 
@@ -202,7 +206,8 @@ def chat_repl(
     out("  /status  - estado do serviço e do worker")
     out("  /reload  - pedir hot reload do worker")
     out("  /history - mostrar histórico da sessão")
-    out("  /clear   - limpar histórico da sessão")
+    out("  /channel - mostrar o canal da equipe (mensagens entre agentes)")
+    out("  /clear   - limpar histórico, canal e memória dos agentes")
     out("  /help    - esta ajuda")
 
     while True:
@@ -225,7 +230,8 @@ def chat_repl(
 
         if command == "/help":
             out(
-                "Comandos locais: /exit, /status, /reload, /history, /clear, /help"
+                "Comandos locais: /exit, /status, /reload, /history, /channel, "
+                "/clear, /help"
             )
             continue
 
@@ -253,9 +259,25 @@ def chat_repl(
 
                 continue
 
+            if command == "/channel":
+                canal = client.channel(session_id)
+                mensagens = canal.get("messages") or []
+
+                if not mensagens:
+                    out("(canal vazio)")
+                else:
+                    for item in mensagens:
+                        para = ", ".join(item.get("recipients") or [])
+                        out(
+                            f"#{item.get('id')} {item.get('sender')} -> {para}: "
+                            f"{item.get('content')}"
+                        )
+
+                continue
+
             if command == "/clear":
                 client.clear_history(session_id)
-                out("Histórico limpo.")
+                out("Histórico limpo (chat, canal e memória dos agentes).")
                 continue
 
             result = client.send(session_id, text, auto=auto)

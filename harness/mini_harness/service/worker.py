@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import IO, Any
 
 from ..agent import Agent, build_system_prompt
+from ..bus import Channel
 from ..config import Config
 from ..llm import OpenRouterLLM
 from ..shell import Shell
@@ -237,6 +238,20 @@ class Runner:
 
         return self.llm
 
+    def max_rounds(self) -> int | None:
+        """`MAX_ROUNDS` do plugin. Ausente, None ou <= 0 = sem limite."""
+        raw = getattr(self.plugin, "MAX_ROUNDS", None)
+
+        if raw is None or raw == "":
+            return None
+
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            raise PluginError(f"MAX_ROUNDS inválido no plugin: {raw!r}") from None
+
+        return value if value > 0 else None
+
     def _handle_team(
         self, job: dict[str, Any], specs: tuple[AgentSpec, ...]
     ) -> dict[str, Any]:
@@ -253,20 +268,38 @@ class Runner:
                 }
             )
 
+        # Canal persistente: o serviço guarda o estado e o devolve a cada job.
+        channel_state = job.get("channel_state")
+        channel = (
+            Channel.from_state(channel_state)
+            if channel_state
+            else Channel([spec.name for spec in specs])
+        )
+
         team = Team(
             specs,
             workspace=self.workspace_root,
             llm_factory=self._team_llm,
             approver=lambda command, dangerous: auto and not dangerous,
-            max_rounds=int(getattr(self.plugin, "MAX_ROUNDS", 6) or 6),
+            max_rounds=self.max_rounds(),
             agent_max_turns=self.config.max_turns,
             max_tokens=self.config.max_tokens,
             on_tool_result=on_tool_result,
+            bus=channel,
+            histories=job.get("histories") or {},
         )
+
+        previous_last_id = channel.last_id
 
         result = team.run(job.get("message") or "")
 
-        events.extend(message.as_event() for message in result.messages)
+        # Eventos = só o que é novo neste turno. O transcript completo do
+        # canal fica em `channel_state` (visível em GET /sessions/{id}/channel).
+        events.extend(
+            message.as_event()
+            for message in result.messages
+            if message.id > previous_last_id
+        )
 
         reply_lines = [
             f"[{name}] {run_result.final_message}"
@@ -289,6 +322,8 @@ class Runner:
             ),
             "events": events,
             "stopped_reason": result.stopped_reason,
+            "channel_state": channel.to_state(),
+            "histories": result.histories,
             "error": None if ok else result.stopped_reason,
             "worker_pid": os.getpid(),
         }

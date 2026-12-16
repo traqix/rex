@@ -513,6 +513,76 @@ def test_agente_recusa_mensagem_vazia(tmp_path):
         agent.run("   ")
 
 
+def test_agente_sem_limite_de_iteracoes_por_padrao(tmp_path):
+    respostas = [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [tool_call(f"c{indice}", "list_files", {"path": "."})],
+        }
+        for indice in range(45)
+    ]
+    respostas.append({"role": "assistant", "content": "terminei"})
+
+    agent, llm = make_agent(tmp_path, *respostas)
+
+    result = agent.run("liste muitas vezes")
+
+    assert agent.max_turns is None
+    assert result.completed is True
+    assert result.turns == 46           # passou de 30: não há limite
+    assert len(llm.calls) == 46
+    assert result.tool_calls == ["list_files"] * 45
+
+
+def test_agente_com_limite_explicito_ainda_para(tmp_path):
+    repetido = {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [tool_call("c1", "list_files", {"path": "."})],
+    }
+    agent, _ = make_agent(tmp_path, repetido, repetido, max_turns=1)
+
+    result = agent.run("liste")
+
+    assert result.stopped_reason == STOP_MAX_TURNS
+    assert result.turns == 1
+    assert agent.max_turns == 1
+
+
+def test_parser_aceita_max_turns_zero_e_valor(tmp_path):
+    parser = build_parser()
+
+    assert parser.parse_args([]).max_turns is None
+    assert parser.parse_args(["--max-turns", "0"]).max_turns == 0
+    assert parser.parse_args(["--max-turns", "5"]).max_turns == 5
+
+
+def test_main_max_turns_zero_remove_limite(tmp_path, monkeypatch):
+    env = tmp_path / ".env"
+    env.write_text(
+        "OPENROUTER_API_KEY=chave\nMODEL=modelo\nHARNESS_MAX_TURNS=9\n",
+        encoding="utf-8",
+    )
+
+    capturado = {}
+
+    def fake_repl(agent, **kwargs):
+        capturado["agent"] = agent
+        return 0
+
+    monkeypatch.setattr(cli, "repl", fake_repl)
+
+    assert cli.main(["--workspace", str(tmp_path), "--max-turns", "0"]) == 0
+    assert capturado["agent"].max_turns is None
+
+    assert cli.main(["--workspace", str(tmp_path), "--max-turns", "3"]) == 0
+    assert capturado["agent"].max_turns == 3
+
+    assert cli.main(["--workspace", str(tmp_path)]) == 0
+    assert capturado["agent"].max_turns == 9  # valor do .env
+
+
 def test_reset_mantem_apenas_prompt_de_sistema(tmp_path):
     agent, _ = make_agent(tmp_path, {"role": "assistant", "content": "ok"})
 
@@ -582,6 +652,25 @@ def test_config_ambiente_tem_precedencia_sobre_arquivo(tmp_path):
 
     assert config.api_key == "do-ambiente"
     assert config.model == "modelo-do-ambiente"
+
+
+def test_config_max_turns_sem_limite_por_padrao(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("OPENROUTER_API_KEY=x\n", encoding="utf-8")
+
+    assert Config.load(workspace=tmp_path, env_file=env, environ={}).max_turns is None
+
+    for valor in ("0", "sem limite", "ilimitado", "unlimited", "none"):
+        env.write_text(
+            f"OPENROUTER_API_KEY=x\nHARNESS_MAX_TURNS={valor}\n", encoding="utf-8"
+        )
+        config = Config.load(workspace=tmp_path, env_file=env, environ={})
+        assert config.max_turns is None, valor
+
+    env.write_text(
+        "OPENROUTER_API_KEY=x\nHARNESS_MAX_TURNS=7\n", encoding="utf-8"
+    )
+    assert Config.load(workspace=tmp_path, env_file=env, environ={}).max_turns == 7
 
 
 def test_config_exige_api_key(tmp_path):

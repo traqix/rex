@@ -33,4 +33,5 @@ MODEL = None
 TEAM = None
 
 # Máximo de rodadas da equipe quando TEAM está definido.
-MAX_ROUNDS = 6
+# None (ou 0) = sem limite: a equipe conversa até ninguém ter pendência.
+MAX_ROUNDS = None

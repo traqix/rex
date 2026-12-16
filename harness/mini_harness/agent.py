@@ -91,7 +91,7 @@ class Agent:
         toolbox: ToolBox,
         system_prompt: str,
         *,
-        max_turns: int = 30,
+        max_turns: int | None = None,
         max_tokens: int = 8000,
         on_assistant: Optional[OnAssistant] = None,
         on_tool_result: Optional[OnToolResult] = None,
@@ -100,7 +100,9 @@ class Agent:
         self.llm = llm
         self.toolbox = toolbox
         self.system_prompt = system_prompt
-        self.max_turns = int(max_turns)
+
+        # `None` (padrão) = sem limite de iterações. Um inteiro positivo limita.
+        self.max_turns = int(max_turns) if max_turns and int(max_turns) > 0 else None
         self.max_tokens = int(max_tokens)
         self.on_assistant = on_assistant
         self.on_tool_result = on_tool_result
@@ -134,8 +136,19 @@ class Agent:
 
         executed: list[str] = []
         last_text = ""
+        turn = 0
 
-        for turn in range(1, self.max_turns + 1):
+        while True:
+            if self.max_turns is not None and turn >= self.max_turns:
+                return RunResult(
+                    turns=turn,
+                    final_message=last_text,
+                    stopped_reason=STOP_MAX_TURNS,
+                    tool_calls=executed,
+                )
+
+            turn += 1
+
             try:
                 message = self.llm.complete(
                     self.messages, self.toolbox.specs(), self.max_tokens
@@ -188,13 +201,6 @@ class Agent:
                         "content": str(result),
                     }
                 )
-
-        return RunResult(
-            turns=self.max_turns,
-            final_message=last_text,
-            stopped_reason=STOP_MAX_TURNS,
-            tool_calls=executed,
-        )
 
     # ------------------------------------------------------------------
     # Normalização

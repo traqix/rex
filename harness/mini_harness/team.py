@@ -2,7 +2,11 @@
 
 Modelo de execução: rodadas. Na primeira, todos os agentes recebem a tarefa.
 Nas seguintes, só entra em cena quem tem mensagem não lida no canal. A equipe
-termina quando ninguém tem mais nada pendente (ou em `max_rounds`).
+termina quando ninguém tem mais nada pendente — ou em `max_rounds`, se um
+limite for definido (por padrão não há limite).
+
+Cada agente guarda a própria memória entre turnos do chat (`histories`), e o
+canal sobrevive entre turnos via `Channel.to_state()`/`from_state()`.
 """
 
 from __future__ import annotations
@@ -19,6 +23,33 @@ from .workspace import Workspace
 
 STOP_COMPLETED = "completed"
 STOP_MAX_ROUNDS = "max_rounds"
+
+# Quantas mensagens (user/assistant) da memória de cada agente são mantidas
+# entre uma mensagem do chat e outra.
+MAX_AGENT_HISTORY = 40
+
+
+def trim_history(
+    messages: Sequence[dict[str, Any]], limit: int = MAX_AGENT_HISTORY
+) -> list[dict[str, str]]:
+    """Normaliza e limita a memória de um agente.
+
+    Mantém apenas `user`/`assistant` com conteúdo textual — o resto
+    (system, tool, chamadas de ferramenta) é reconstruído a cada turno.
+    """
+    clean: list[dict[str, str]] = []
+
+    for item in messages:
+        if not isinstance(item, dict):
+            continue
+
+        role = item.get("role")
+        content = item.get("content")
+
+        if role in ("user", "assistant") and isinstance(content, str) and content.strip():
+            clean.append({"role": role, "content": content})
+
+    return clean[-max(1, int(limit)) :]
 
 
 @dataclass(frozen=True)
@@ -74,6 +105,7 @@ class TeamResult:
     stopped_reason: str
     messages: list[Message] = field(default_factory=list)
     results: dict[str, RunResult] = field(default_factory=dict)
+    histories: dict[str, list[dict[str, str]]] = field(default_factory=dict)
 
     @property
     def completed(self) -> bool:
@@ -97,11 +129,13 @@ class Team:
         llm_factory: Callable[[AgentSpec], Any],
         approver: Optional[Callable[[str, bool], bool]] = None,
         out: Optional[Callable[[str], None]] = None,
-        max_rounds: int = 6,
-        agent_max_turns: int = 8,
+        max_rounds: Optional[int] = None,
+        agent_max_turns: Optional[int] = None,
         max_tokens: int = 8000,
         bus: Optional[Channel] = None,
         on_tool_result: Optional[Callable[[str, str, str], None]] = None,
+        histories: Optional[dict[str, list[dict[str, str]]]] = None,
+        history_limit: int = MAX_AGENT_HISTORY,
     ) -> None:
         self.specs = tuple(specs)
 
@@ -122,11 +156,17 @@ class Team:
 
         for name in names:
             if name not in self.bus:
-                self.bus.register(name)
+                # Quem entra depois (ex.: equipe mudou no plugin) não deve
+                # receber de repente todo o histórico antigo do canal.
+                self.bus.register(name, start_after=self.bus.last_id)
 
-        self.max_rounds = max(1, int(max_rounds))
+        # None (padrão) = sem limite de rodadas; inteiro positivo limita.
+        self.max_rounds = (
+            int(max_rounds) if max_rounds and int(max_rounds) > 0 else None
+        )
         self.out = out
         self._tool_cb = on_tool_result
+        self.history_limit = max(1, int(history_limit))
 
         self.agents: dict[str, Agent] = {}
 
@@ -138,7 +178,7 @@ class Team:
                 agent_name=spec.name,
             )
 
-            self.agents[spec.name] = Agent(
+            agent = Agent(
                 llm_factory(spec),
                 toolbox,
                 team_system_prompt(self.workspace.root, spec, names),
@@ -147,6 +187,14 @@ class Team:
                 on_assistant=self._printer(spec.name),
                 on_tool_result=self._tool_reporter(spec.name),
             )
+
+            # Memória vinda de turnos anteriores (chat) deste mesmo agente.
+            for item in trim_history(
+                (histories or {}).get(spec.name, []), self.history_limit
+            ):
+                agent.messages.append(dict(item))
+
+            self.agents[spec.name] = agent
 
     # ------------------------------------------------------------------
     # Callbacks
@@ -213,10 +261,13 @@ class Team:
         executed: list[str] = []
         results: dict[str, RunResult] = {}
         stopped = STOP_MAX_ROUNDS
-        rounds = 0
+        round_no = 0
 
-        for round_no in range(1, self.max_rounds + 1):
-            rounds = round_no
+        while True:
+            if self.max_rounds is not None and round_no >= self.max_rounds:
+                break
+
+            round_no += 1
             acted = False
 
             for spec in self.specs:
@@ -239,10 +290,20 @@ class Team:
                 stopped = STOP_COMPLETED
                 break
 
+        rounds = round_no
+
+        histories = {
+            spec.name: trim_history(
+                self.agents[spec.name].messages[1:], self.history_limit
+            )
+            for spec in self.specs
+        }
+
         return TeamResult(
             task=task,
             rounds=rounds,
             stopped_reason=stopped,
             messages=self.bus.history(),
             results=results,
+            histories=histories,
         )

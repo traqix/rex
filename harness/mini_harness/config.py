@@ -21,6 +21,28 @@ class ConfigError(RuntimeError):
     """Configuração ausente ou inválida."""
 
 
+_UNLIMITED_WORDS = frozenset(
+    {"", "0", "none", "null", "unlimited", "ilimitado", "sem limite", "inf", "-1"}
+)
+
+
+def _as_limit(source: Mapping[str, str], name: str) -> int | None:
+    """Lê um limite opcional: ausente/0/"sem limite" = None (ilimitado)."""
+    raw = source.get(name)
+
+    if raw is None or str(raw).strip().lower() in _UNLIMITED_WORDS:
+        return None
+
+    try:
+        value = int(str(raw).strip())
+    except ValueError:
+        raise ConfigError(
+            f"{name} deve ser um inteiro (0 = sem limite); recebido: {raw!r}"
+        ) from None
+
+    return value if value > 0 else None
+
+
 def _as_int(source: Mapping[str, str], name: str, default: int) -> int:
     raw = source.get(name)
     if raw is None or not str(raw).strip():
@@ -61,7 +83,7 @@ class Config:
     base_url: str = DEFAULT_BASE_URL
     timeout: float = 120.0
     max_retries: int = 2
-    max_turns: int = 30
+    max_turns: int | None = None  # None = sem limite de iterações
     max_tokens: int = 8000
     max_read_bytes: int = 500_000
     max_write_bytes: int = 500_000
@@ -120,7 +142,7 @@ class Config:
             base_url=(values.get("OPENROUTER_BASE_URL") or DEFAULT_BASE_URL).strip(),
             timeout=_as_float(values, "HARNESS_TIMEOUT", 120.0),
             max_retries=_as_int(values, "HARNESS_MAX_RETRIES", 2),
-            max_turns=_as_int(values, "HARNESS_MAX_TURNS", 30),
+            max_turns=_as_limit(values, "HARNESS_MAX_TURNS"),
             max_tokens=_as_int(values, "HARNESS_MAX_TOKENS", 8000),
             max_read_bytes=_as_int(values, "HARNESS_MAX_READ_BYTES", 500_000),
             max_write_bytes=_as_int(values, "HARNESS_MAX_WRITE_BYTES", 500_000),

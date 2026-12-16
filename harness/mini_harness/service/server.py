@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import copy
 import sys
 import threading
 import time
 import uuid
+from dataclasses import dataclass, field
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, status
@@ -19,23 +21,38 @@ class MessageIn(BaseModel):
     auto: bool = False
 
 
-class SessionStore:
-    """Histórico de conversa por sessão.
+@dataclass
+class SessionState:
+    """Estado completo de uma sessão (vive no serviço).
 
-    Vive no serviço (não no worker), por isso sobrevive a qualquer reload.
+    - history: conversa visível no chat (pares user/assistant);
+    - channel: estado do canal da equipe (mensagens + cursores);
+    - agent_histories: memória de cada agente entre mensagens do chat.
+    """
+
+    session_id: str
+    created_at: float = field(default_factory=time.time)
+    history: list[dict[str, str]] = field(default_factory=list)
+    channel: dict[str, Any] | None = None
+    agent_histories: dict[str, list[dict[str, str]]] = field(default_factory=dict)
+
+
+class SessionStore:
+    """Sessões do chat. Vive no serviço (não no worker).
+
+    Como o estado fica aqui, o worker pode ser trocado a qualquer momento
+    (hot reload) sem perder conversa, canal nem memória dos agentes.
     """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._sessions: dict[str, list[dict[str, str]]] = {}
-        self._created: dict[str, float] = {}
+        self._sessions: dict[str, SessionState] = {}
 
     def create(self, session_id: str | None = None) -> str:
         sid = session_id or uuid.uuid4().hex[:12]
 
         with self._lock:
-            self._sessions[sid] = []
-            self._created[sid] = time.time()
+            self._sessions[sid] = SessionState(session_id=sid)
 
         return sid
 
@@ -49,20 +66,84 @@ class SessionStore:
 
     def history(self, session_id: str) -> list[dict[str, str]] | None:
         with self._lock:
-            history = self._sessions.get(session_id)
-            return list(history) if history is not None else None
+            session = self._sessions.get(session_id)
+
+            if session is None:
+                return None
+
+            return [dict(item) for item in session.history]
 
     def append(self, session_id: str, role: str, content: str) -> None:
         with self._lock:
-            if session_id not in self._sessions:
+            session = self._sessions.get(session_id)
+
+            if session is None:
                 raise KeyError(session_id)
-            self._sessions[session_id].append({"role": role, "content": content})
+
+            session.history.append({"role": role, "content": content})
+
+    def state(self, session_id: str) -> SessionState | None:
+        """Instantâneo da sessão para montar um job (não muta o guardado)."""
+        with self._lock:
+            session = self._sessions.get(session_id)
+
+            if session is None:
+                return None
+
+            return SessionState(
+                session_id=session.session_id,
+                created_at=session.created_at,
+                history=[dict(item) for item in session.history],
+                channel=copy.deepcopy(session.channel),
+                agent_histories={
+                    name: [dict(item) for item in items]
+                    for name, items in session.agent_histories.items()
+                },
+            )
+
+    def save_agent_state(
+        self,
+        session_id: str,
+        channel_state: dict[str, Any] | None,
+        histories: dict[str, list[dict[str, str]]] | None,
+    ) -> None:
+        """Guarda o canal e a memória dos agentes devolvidos pelo worker."""
+        with self._lock:
+            session = self._sessions.get(session_id)
+
+            if session is None:
+                return
+
+            if channel_state is not None:
+                session.channel = copy.deepcopy(channel_state)
+
+            if histories is not None:
+                session.agent_histories = {
+                    str(name): [dict(item) for item in items]
+                    for name, items in histories.items()
+                }
+
+    def channel(self, session_id: str) -> dict[str, Any] | None:
+        """Estado do canal da sessão (None se a sessão não existe)."""
+        with self._lock:
+            session = self._sessions.get(session_id)
+
+            if session is None:
+                return None
+
+            return copy.deepcopy(session.channel)
 
     def clear(self, session_id: str) -> bool:
+        """Limpa chat, canal e memória dos agentes de uma sessão."""
         with self._lock:
-            if session_id not in self._sessions:
+            session = self._sessions.get(session_id)
+
+            if session is None:
                 return False
-            self._sessions[session_id] = []
+
+            session.history = []
+            session.channel = None
+            session.agent_histories = {}
             return True
 
 
@@ -123,6 +204,25 @@ def create_app(manager: Any, *, sessions: SessionStore | None = None) -> FastAPI
 
         return {"session_id": session_id, "history": history}
 
+    @app.get("/sessions/{session_id}/channel")
+    def session_channel(session_id: str) -> dict[str, Any]:
+        channel = store.channel(session_id)
+
+        if channel is None and not store.exists(session_id):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Sessão não encontrada: {session_id}",
+            )
+
+        channel = channel or {}
+
+        return {
+            "session_id": session_id,
+            "participants": channel.get("participants", []),
+            "cursors": channel.get("cursors", {}),
+            "messages": channel.get("messages", []),
+        }
+
     @app.delete("/sessions/{session_id}/history")
     def clear_history(session_id: str) -> dict[str, Any]:
         if not store.clear(session_id):
@@ -135,9 +235,9 @@ def create_app(manager: Any, *, sessions: SessionStore | None = None) -> FastAPI
 
     @app.post("/sessions/{session_id}/messages")
     def send_message(session_id: str, payload: MessageIn) -> dict[str, Any]:
-        history = store.history(session_id)
+        state = store.state(session_id)
 
-        if history is None:
+        if state is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Sessão não encontrada: {session_id}",
@@ -151,11 +251,15 @@ def create_app(manager: Any, *, sessions: SessionStore | None = None) -> FastAPI
                 detail="message não pode ser vazio.",
             )
 
+        # O job leva o estado da sessão: o worker é sem estado, então é o
+        # serviço quem garante a continuidade (canal + memória dos agentes).
         job = {
             "type": MSG_JOB,
             "id": uuid.uuid4().hex,
             "message": text,
-            "history": history,
+            "history": state.history,
+            "channel_state": state.channel,
+            "histories": state.agent_histories,
             "options": {"auto": payload.auto},
         }
 
@@ -176,6 +280,11 @@ def create_app(manager: Any, *, sessions: SessionStore | None = None) -> FastAPI
         reply = result.get("reply") or ""
         store.append(session_id, "user", text)
         store.append(session_id, "assistant", reply)
+        store.save_agent_state(
+            session_id,
+            result.get("channel_state"),
+            result.get("histories"),
+        )
 
         worker = manager.status()
 
@@ -183,6 +292,7 @@ def create_app(manager: Any, *, sessions: SessionStore | None = None) -> FastAPI
             "session_id": session_id,
             "reply": reply,
             "events": result.get("events", []),
+            "stopped_reason": result.get("stopped_reason"),
             "worker_pid": worker.get("pid"),
         }
 

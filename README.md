@@ -76,7 +76,7 @@ MODEL=deepseek/deepseek-v4.1-flash-1214
 | `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1` | endpoint do provedor |
 | `HARNESS_TIMEOUT` | `120.0` | timeout HTTP da chamada ao modelo (s) |
 | `HARNESS_MAX_RETRIES` | `2` | tentativas HTTP do cliente OpenAI |
-| `HARNESS_MAX_TURNS` | `30` | máximo de iterações por mensagem |
+| `HARNESS_MAX_TURNS` | *(vazio = **sem limite**)* | máximo de iterações por mensagem; `0`/`ilimitado`/`sem limite`/vazio = sem limite |
 | `HARNESS_MAX_TOKENS` | `8000` | `max_tokens` da resposta |
 | `HARNESS_MAX_READ_BYTES` | `500000` | limite de leitura de arquivo |
 | `HARNESS_MAX_WRITE_BYTES` | `500000` | limite de escrita/edição de arquivo |
@@ -120,9 +120,9 @@ MINI-HARNESS/
    │     ├─ manager.py       WorkerManager, WorkerProcess, Watcher, scan_paths
    │     └─ server.py        FastAPI: sessões, mensagens, status, reload
    ├─ tests/
-   │  ├─ test_mini_harness.py   67 testes
-   │  ├─ test_service.py        40 testes
-   │  └─ test_team.py           29 testes
+   │  ├─ test_mini_harness.py   72 testes
+   │  ├─ test_service.py        45 testes
+   │  └─ test_team.py           40 testes
    └─ .mini-harness/         logs em tempo de execução (ignorado)
 ```
 
@@ -160,9 +160,11 @@ cd C:\Users\Vaio\Downloads\MINI-HARNESS\harness
 python agent.py                                  # confirma cada comando
 python agent.py --auto                           # libera comandos comuns
 python agent.py --workspace .. --model <modelo> --max-turns 20
+python agent.py --auto --max-turns 0             # sem limite de iterações
 ```
 
 - Workspace padrão: **diretório atual** (`Path.cwd()`).
+- **Sem limite de iterações por padrão**: o agente roda até o modelo responder sem chamar ferramenta. Para impor um teto, use `--max-turns N` (ou `HARNESS_MAX_TURNS=N` no `.env`); `--max-turns 0` remove o limite.
 - Log: `<workspace>/.mini-harness/logs/agent.log` (rotativo, 5 MB × 3 backups).
 - Comandos locais no prompt:
 
@@ -229,15 +231,16 @@ Comandos locais no prompt do cliente:
 | `/exit` | encerra |
 | `/status` | estado do serviço e do worker (`pid`, `reloads`, `uptime`) |
 | `/reload` | pede hot reload do worker agora (`POST /reload`) |
-| `/history` | histórico da sessão |
-| `/clear` | limpa o histórico da sessão |
+| `/history` | histórico da sessão (chat) |
+| `/channel` | transcript do canal da equipe (mensagens entre agentes) |
+| `/clear` | limpa chat, canal e memória dos agentes |
 | `/help` | ajuda |
 
 A sessão é criada pelo cliente ao abrir (`POST /sessions`) e vive **no serviço** — não no worker. Por isso trocar o worker durante um reload não perde conversa.
 
 ### Como o worker é tratado
 
-- **Sem estado**: o serviço envia o histórico junto de cada job; o worker monta um `Agent` novo por mensagem.
+- **Sem estado**: o worker não guarda nada. O serviço envia junto de cada job o histórico do chat, o **estado do canal** (`channel_state`) e a **memória de cada agente** (`histories`), e salva de volta o que o worker devolve. É isso que faz a conversa continuar entre mensagens do chat e sobreviver ao hot reload.
 - **Descartável**: um worker novo é iniciado, precisa responder `ready` + `ping`, e só então substitui o antigo.
 - **Retry transparente**: se o worker morrer no meio, o `WorkerManager` sobe outro e repete o job uma vez. O cliente repete em `503/504/425/429` (e em conexão recusada), avisando `[cliente] serviço ocupado/reiniciando... aguardando...`.
 
@@ -256,10 +259,11 @@ TEAM = (
     ("dev", "desenvolvedor", "Implemente e rode os testes."),
     ("revisor", "revisor de código", "Revise e aponte problemas pelo canal."),
 )
-MAX_ROUNDS = 6
+MAX_ROUNDS = None   # None/0 = sem limite (padrão)
 ```
 
 - `TEAM = None` → um único agente atende (padrão).
+- `MAX_ROUNDS` — teto de rodadas; ausente, `None` ou `0` = **sem limite**: a equipe conversa até ninguém ter pendência.
 - `TEAM` aceita tuplas `(nome, papel[, instruções])`, `dict` ou `AgentSpec`.
 - Opcional: `def build_team_llm(config, spec): ...` para dar um LLM por agente; sem isso todos usam o mesmo cliente.
 - Salvou o arquivo → o serviço (com o vigia ligado) sobe um worker novo e as próximas mensagens já usam a equipe.
@@ -268,16 +272,18 @@ MAX_ROUNDS = 6
 
 ```powershell
 cd C:\Users\Vaio\Downloads\MINI-HARNESS\harness
-python team.py "revise a pasta plugins" --agents dev,qa,revisor --max-rounds 8 --auto
+python team.py "revise a pasta plugins" --agents dev,qa,revisor --auto
+python team.py "tarefa maior" --agents dev,qa --max-rounds 4     # com teto de rodadas
 ```
 
-`--agents` usa o catálogo padrão (`dev`, `revisor`); nomes novos viram `agente <nome>`.
+`--agents` usa o catálogo padrão (`dev`, `revisor`); nomes novos viram `agente <nome>`. `--max-rounds 0` (padrão) = **sem limite de rodadas**; um inteiro positivo impõe teto. O teto de iterações de cada agente vem de `HARNESS_MAX_TURNS` (vazio/`0` = sem limite, padrão).
 
 ### Como a conversa funciona
 
 1. **Rodada 1** — todos os agentes recebem a tarefa. Quem rodou antes e já mandou mensagem é entregue ao colega seguinte **no mesmo turno** (a mensagem entra no *prompt*).
 2. **Rodadas seguintes** — só entra em cena quem tem mensagem não lida.
-3. Termina quando ninguém tem pendência (`parada=completed`) ou em `max_rounds` (`parada=max_rounds`, que **não** é tratado como erro de turno).
+3. Termina quando ninguém tem pendência (`parada=completed`). Só aparece `parada=max_rounds` se um teto for definido (plugin `MAX_ROUNDS` ou `--max-rounds`), e mesmo assim **não** é tratado como erro de turno.
+4. **Canal e memória são persistentes**: o estado do canal (mensagens + cursores por participante) e a memória de cada agente (últimas 40 mensagens `user`/`assistant`) vivem no **serviço**, como as sessões. Na próxima mensagem do chat a equipe continua de onde parou — inclusive pendências que sobraram de um turno interrompido — e nada disso se perde num hot reload do worker.
 
 Ferramentas do canal (habilitadas só para quem está em equipe):
 
@@ -293,7 +299,7 @@ Semântica do `Channel`:
 - `"*"` é resolvido **no envio**: vira a lista explícita dos outros participantes (o remetente não recebe a própria mensagem).
 - Cada participante tem cursor de leitura próprio: o que `qa` leu continua disponível para `revisor`.
 - Regras que geram erro (voltam como texto para o modelo): participante desconhecido, mensagem vazia, lista de destinatários vazia, remetente não registrado, ninguém além do remetente no canal.
-- No serviço, o resultado do turno inclui eventos `{"type": "channel", ...}` e `{"type": "tool", "agent": ...}`; o cliente imprime:
+- No serviço, o resultado do turno inclui eventos `{"type": "channel", ...}` (somente as mensagens **novas** daquele turno) e `{"type": "tool", "agent": ...}`. O transcript completo fica em `GET /sessions/{id}/channel` e no comando `/channel` do cliente. O cliente imprime:
 
 ```
   ↳ canal: dev -> revisor: dev: mensagem 1
@@ -354,8 +360,9 @@ O que **não** é recarregado: o processo do serviço (código de `server.py`/`m
 | `POST` | `/sessions` | `201 {"session_id": "..."}` |
 | `GET` | `/sessions` | `{"sessions": [...]}` |
 | `GET` | `/sessions/{id}` | `{"session_id", "history": [{"role", "content"}...]}` ou `404` |
-| `DELETE` | `/sessions/{id}/history` | limpa o histórico (`200`) ou `404` |
-| `POST` | `/sessions/{id}/messages` | corpo `{"message": "...", "auto": false}` → `{"session_id", "reply", "events", "worker_pid"}` |
+| `GET` | `/sessions/{id}/channel` | `{"session_id", "participants", "cursors", "messages"}` — canal persistente da equipe |
+| `DELETE` | `/sessions/{id}/history` | limpa chat, canal e memória dos agentes (`200`) ou `404` |
+| `POST` | `/sessions/{id}/messages` | corpo `{"message": "...", "auto": false}` → `{"session_id", "reply", "events", "stopped_reason", "worker_pid"}` |
 
 Códigos de erro de `/messages`: `404` sessão inexistente, `422` mensagem vazia, `503` worker indisponível, `502` turno não concluído.
 
@@ -404,15 +411,15 @@ Invoke-Expression/iex, Start-Process, curl|wget | iex/powershell
 
 ```powershell
 cd C:\Users\Vaio\Downloads\MINI-HARNESS\harness
-python -m pytest -q          # 136 testes
+python -m pytest -q          # 157 testes
 python -m pytest -q tests\test_team.py
 ```
 
 | Arquivo | Testes | Cobre |
 |---|---|---|
-| `tests/test_mini_harness.py` | 67 | workspace, toolbox, shell/política, agente, config, adaptador LLM, CLI/REPL |
-| `tests/test_service.py` | 40 | protocolo, worker em memória, plugin, `WorkerManager` real (subprocesso), watcher/debounce, API via `TestClient`, hot reload fim a fim, cliente/retry |
-| `tests/test_team.py` | 29 | canal (todos/subconjunto/cursor/erros), ferramentas de canal, orquestração de equipe, integração com worker/serviço |
+| `tests/test_mini_harness.py` | 72 | workspace, toolbox, shell/política, agente (inclusive **sem limite** de iterações), config, adaptador LLM, CLI/REPL |
+| `tests/test_service.py` | 45 | protocolo, worker em memória, plugin, `WorkerManager` real (subprocesso), watcher/debounce, API via `TestClient`, hot reload fim a fim, canal persistente entre mensagens + reload, cliente/retry |
+| `tests/test_team.py` | 40 | canal (todos/subconjunto/cursor/erros), serialização do canal, memória por agente, ferramentas de canal, orquestração de equipe, integração com worker/serviço |
 
 O que é simulado e o que é real:
 
@@ -442,7 +449,8 @@ O console é forçado para UTF-8 (`configure_console()`), então acentuação ap
 | `ERRO: não consegui falar com o serviço ...` | o serviço não está rodando (ou em outra porta): suba `python service.py` ou use `--url` correto |
 | `[cliente] serviço ocupado/reiniciando... aguardando...` | worker sendo trocado ou fora do ar — o cliente espera até `--wait` |
 | `HTTP 503` | worker indisponível: veja `last_error` em `/status` |
-| `HTTP 502` | turno não concluído (ex.: `max_turns` estourado). O cliente **não** repete 502: é resposta semântica |
+| `HTTP 502` | turno não concluído (ex.: `max_turns` estourado quando um teto foi definido). O cliente **não** repete 502: é resposta semântica |
+| Turno/equipe não termina | não há limite por padrão. Imponha teto: `--max-turns N` (agente), `--max-rounds N` / `MAX_ROUNDS = N` (equipe) ou `HARNESS_MAX_TURNS=N` no `.env` |
 | `HTTP 409` no reload | código novo inválido; o worker antigo foi mantido e o erro está em `detail.error` |
 | Hot reload não dispara | o vigia só olha `plugins/` e `mini_harness/`, com as extensões listadas, e exige o arquivo estável por `--debounce` s. Fora disso use `/reload` |
 | `worker encerrou (exit code 1) ... SyntaxError` | plugin/núcleo com erro; o serviço continua servindo com a versão anterior |
@@ -454,11 +462,12 @@ O console é forçado para UTF-8 (`configure_console()`), então acentuação ap
 
 ## Limitações conhecidas
 
-- **Canal por tarefa**: o canal (e as mensagens entre agentes) vive dentro de uma execução de `Team`; entre uma mensagem e outra do chat ele recomeça. O histórico da sessão guarda pergunta e resposta final (+ eventos), não o turno a turno dos agentes.
-- **Worker sem estado**: sessões e histórico ficam na memória do serviço — reiniciar o serviço perde as sessões.
+- **Sem limite por padrão**: iterações do agente (`max_turns`) e rodadas da equipe (`max_rounds`) são ilimitadas. Dois agentes que insistem em responder um ao outro podem não terminar nunca — defina `--max-turns`/`--max-rounds`/`MAX_ROUNDS`/`HARNESS_MAX_TURNS` quando quiser um teto.
+- **Canal e memória vivem no serviço (RAM)**: sobrevivem ao hot reload do worker, mas **não** a reiniciar o `service.py` — assim como as sessões, não há persistência em disco.
+- **Memória por agente é limitada a 40 mensagens** (`MAX_AGENT_HISTORY` em `team.py`), só `user`/`assistant`; chamadas de ferramenta não são reexecutadas nem guardadas.
+- **Worker sem estado**: sessões, canal e histórico ficam na memória do serviço.
 - **Sem streaming**: a resposta chega inteira ao fim do turno.
 - **Sem autenticação** na API HTTP (pensada para `127.0.0.1`).
-- **Sem persistência** de sessões/canal em disco.
 - **Reload não afeta o supervisor**: mudanças em `service/server.py` e `service/manager.py` exigem reiniciar o `service.py`.
 - **`TestClient`/uvicorn**: `uvicorn` e `httpx` são necessários para subir o serviço e para os testes de API.
 
@@ -469,19 +478,26 @@ O console é forçado para UTF-8 (`configure_console()`), então acentuação ap
 ```powershell
 cd C:\Users\Vaio\Downloads\MINI-HARNESS\harness
 
-# --- iniciar ---
+# --- iniciar (sem limite de iterações/rodadas por padrão) ---
 python agent.py                                  # agente único (cwd = workspace)
+python agent.py --auto --max-turns 0             # 0 = sem limite (padrão)
 python service.py                                # serviço + hot reload em 127.0.0.1:8765
 python service.py --llm fake                     # idem, worker simulado (sem chave)
 python client.py --auto                          # chat ligado ao serviço
 python team.py "tarefa" --agents dev,revisor     # equipe direto no terminal
+python team.py "tarefa" --max-rounds 4           # equipe com teto de rodadas
+
+# --- limites (opcionais; padrão = sem limite) ---
+# agente:  --max-turns N        (0 = sem limite)   |  .env: HARNESS_MAX_TURNS=N (0/vazio = sem limite)
+# equipe:  --max-rounds N       (0 = sem limite)   |  plugin: MAX_ROUNDS = N   (None/0 = sem limite)
 
 # --- testes ---
-python -m pytest -q                              # 136 testes
+python -m pytest -q                              # 157 testes
 
 # --- endpoints ---
 # GET  /health   GET /status   POST /reload
-# POST /sessions   GET /sessions/{id}   DELETE /sessions/{id}/history
+# POST /sessions   GET /sessions/{id}   GET /sessions/{id}/channel
+# DELETE /sessions/{id}/history          (limpa chat + canal + memória dos agentes)
 # POST /sessions/{id}/messages   {"message": "...", "auto": false}
 ```
 

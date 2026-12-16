@@ -40,7 +40,12 @@ def build_parser() -> argparse.ArgumentParser:
         default="dev,revisor",
         help="Nomes separados por vírgula (padrão: dev,revisor).",
     )
-    parser.add_argument("--max-rounds", type=int, default=6)
+    parser.add_argument(
+        "--max-rounds",
+        type=int,
+        default=0,
+        help="Máximo de rodadas da equipe; 0 = sem limite (padrão: sem limite).",
+    )
     return parser
 
 
@@ -100,7 +105,8 @@ def main(argv: list[str] | None = None) -> int:
             max_retries=config.max_retries,
         ),
         approver=make_approver(args.auto),
-        max_rounds=args.max_rounds,
+        max_rounds=args.max_rounds if args.max_rounds > 0 else None,
+        agent_max_turns=config.max_turns,
     )
 
     print("\n" + "=" * 60)

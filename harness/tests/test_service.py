@@ -402,6 +402,7 @@ class FakeManager:
     def __init__(self) -> None:
         self.jobs: list[dict] = []
         self.fail: str | None = None
+        self.emit_state = False
         self.reload_result = ReloadResult(True, pid=4242, duration=0.01)
 
     def call(self, payload, timeout=None):
@@ -410,13 +411,37 @@ class FakeManager:
         if self.fail:
             raise WorkerError(self.fail)
 
-        return {
+        result = {
             "type": MSG_RESULT,
             "id": payload.get("id"),
             "ok": True,
             "reply": f"eco: {payload['message']}",
             "events": [{"type": "tool", "name": "list_files", "result": "ok"}],
         }
+
+        if self.emit_state:
+            previous = (payload.get("channel_state") or {}).get("messages") or []
+            next_id = len(previous) + 1
+            result["channel_state"] = {
+                "participants": ["dev", "qa"],
+                "cursors": {"dev": next_id, "qa": next_id},
+                "messages": previous
+                + [
+                    {
+                        "id": next_id,
+                        "sender": "dev",
+                        "recipients": ["qa"],
+                        "content": f"msg {next_id} do dev",
+                        "created_at": 1.0,
+                    }
+                ],
+            }
+            result["histories"] = {
+                "dev": [{"role": "user", "content": payload["message"]}]
+            }
+            result["stopped_reason"] = "completed"
+
+        return result
 
     def reload(self):
         return self.reload_result
@@ -529,6 +554,87 @@ def test_api_clear_history():
     assert client.delete("/sessions/nao-existe/history").status_code == 404
 
 
+def test_api_canal_e_memoria_dos_agentes_vem_e_voltam():
+    manager = FakeManager()
+    manager.emit_state = True
+    client = TestClient(create_app(manager))
+    session_id = client.post("/sessions").json()["session_id"]
+
+    primeira = client.post(f"/sessions/{session_id}/messages", json={"message": "primeira"})
+    assert primeira.status_code == 200
+    assert primeira.json()["stopped_reason"] == "completed"
+
+    # primeira mensagem começa sem canal nem memória
+    assert manager.jobs[0]["channel_state"] is None
+    assert manager.jobs[0]["histories"] == {}
+
+    client.post(f"/sessions/{session_id}/messages", json={"message": "segunda"})
+
+    estado = manager.jobs[1]["channel_state"]
+    assert estado["participants"] == ["dev", "qa"]
+    assert [m["id"] for m in estado["messages"]] == [1]
+    assert manager.jobs[1]["histories"] == {
+        "dev": [{"role": "user", "content": "primeira"}]
+    }
+
+    canal = client.get(f"/sessions/{session_id}/channel").json()
+    assert [m["id"] for m in canal["messages"]] == [1, 2]
+    assert canal["messages"][1]["content"] == "msg 2 do dev"
+    assert canal["cursors"] == {"dev": 2, "qa": 2}
+
+
+def test_api_channel_vazio_e_sessao_inexistente():
+    client = TestClient(create_app(FakeManager()))
+    session_id = client.post("/sessions").json()["session_id"]
+
+    vazio = client.get(f"/sessions/{session_id}/channel").json()
+
+    assert vazio == {
+        "session_id": session_id,
+        "participants": [],
+        "cursors": {},
+        "messages": [],
+    }
+    assert client.get("/sessions/nao-existe/channel").status_code == 404
+
+
+def test_api_clear_history_limpa_canal_e_memorias():
+    manager = FakeManager()
+    manager.emit_state = True
+    client = TestClient(create_app(manager))
+    session_id = client.post("/sessions").json()["session_id"]
+
+    client.post(f"/sessions/{session_id}/messages", json={"message": "primeira"})
+    assert client.get(f"/sessions/{session_id}/channel").json()["messages"]
+
+    assert client.delete(f"/sessions/{session_id}/history").status_code == 200
+    assert client.get(f"/sessions/{session_id}/channel").json()["messages"] == []
+    assert client.get(f"/sessions/{session_id}").json()["history"] == []
+
+    client.post(f"/sessions/{session_id}/messages", json={"message": "recomeçando"})
+    assert manager.jobs[1]["channel_state"] is None
+    assert manager.jobs[1]["histories"] == {}
+
+
+def test_session_store_guarda_canal_e_memorias():
+    store = SessionStore()
+    sid = store.create("fixa")
+
+    store.save_agent_state(sid, {"participants": ["dev"], "messages": []}, {"dev": []})
+    assert store.channel(sid) == {"participants": ["dev"], "messages": []}
+
+    estado = store.state(sid)
+    estado.history.append({"role": "user", "content": "mutação local"})
+    assert store.history(sid) == []  # instantâneo não afeta o guardado
+
+    store.save_agent_state(sid, None, None)
+    assert store.channel(sid) == {"participants": ["dev"], "messages": []}
+
+    assert store.clear(sid) is True
+    assert store.channel(sid) is None
+    assert store.clear("nao-existe") is False
+
+
 def test_session_store_e_thread_safe_na_api():
     store = SessionStore()
     sid = store.create("fixa")
@@ -596,6 +702,99 @@ def test_e2e_hot_reload_mantem_sessao_e_aplica_codigo_novo(tmp_path):
         history = client.get(f"/sessions/{session_id}").json()["history"]
         assert history[0] == {"role": "user", "content": "oi"}
         assert len(history) == 4
+    finally:
+        manager.stop()
+
+
+TEAM_PLUGIN_SRC = '''
+import json
+
+TEAM = (("dev", "desenvolvedor"), ("qa", "testador"))
+MAX_ROUNDS = 1
+
+
+class Scripted:
+    """Cada agente manda uma mensagem ao colega e conclui (script fixo)."""
+
+    def __init__(self, name):
+        self.name = name
+        self.turn = 0
+
+    def complete(self, messages, tools, max_tokens=8000):
+        self.turn += 1
+
+        if self.turn % 2 == 1:
+            outro = "qa" if self.name == "dev" else "dev"
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": f"{self.name}-{self.turn}",
+                    "type": "function",
+                    "function": {
+                        "name": "send_message",
+                        "arguments": json.dumps(
+                            {"to": [outro], "content": f"{self.name} fala {self.turn}"}
+                        ),
+                    },
+                }],
+            }
+
+        return {
+            "role": "assistant",
+            "content": f"{self.name} concluiu {self.turn}",
+        }
+
+
+def build_team_llm(config, spec):
+    return Scripted(spec.name)
+'''
+
+
+def test_e2e_canal_persistente_entre_mensagens_e_reload(tmp_path):
+    plugin = tmp_path / "plugin.py"
+    plugin.write_text(TEAM_PLUGIN_SRC, encoding="utf-8")
+
+    manager = WorkerManager(
+        worker_argv(tmp_path, plugin), cwd=HARNESS_DIR, start_timeout=30
+    )
+    manager.start()
+
+    try:
+        client = TestClient(create_app(manager))
+        session_id = client.post("/sessions").json()["session_id"]
+
+        primeira = client.post(
+            f"/sessions/{session_id}/messages", json={"message": "comece"}
+        )
+        corpo1 = primeira.json()
+
+        assert primeira.status_code == 200
+        assert "parada=max_rounds" in corpo1["reply"]
+        assert [m["id"] for m in client.get(f"/sessions/{session_id}/channel").json()["messages"]] == [1, 2]
+
+        # reload do worker no meio: canal e memória vivem no serviço
+        assert client.post("/reload").json()["reloaded"] is True
+
+        segunda = client.post(
+            f"/sessions/{session_id}/messages", json={"message": "continue"}
+        )
+        corpo2 = segunda.json()
+
+        assert segunda.status_code == 200
+        assert corpo2["worker_pid"] != corpo1["worker_pid"]
+
+        canal = client.get(f"/sessions/{session_id}/channel").json()
+        assert [m["id"] for m in canal["messages"]] == [1, 2, 3, 4]
+        assert canal["messages"][2]["sender"] == "dev"
+
+        # o dev só consumiu a mensagem #2 (pendente do turno anterior) no 2º turno
+        assert canal["cursors"] == {"dev": 2, "qa": 3}
+
+        ids_do_turno = [
+            evento["id"] for evento in corpo2["events"] if evento["type"] == "channel"
+        ]
+        assert ids_do_turno == [3, 4]
     finally:
         manager.stop()
 
@@ -677,11 +876,26 @@ def test_chat_repl_conversa_e_comandos_locais():
         def history(self, session_id):
             return [{"role": "user", "content": "oi"}]
 
+        def channel(self, session_id):
+            return {
+                "session_id": session_id,
+                "participants": ["dev", "revisor"],
+                "cursors": {"dev": 1, "revisor": 1},
+                "messages": [
+                    {
+                        "id": 1,
+                        "sender": "dev",
+                        "recipients": ["revisor"],
+                        "content": "revise por favor",
+                    }
+                ],
+            }
+
         def clear_history(self, session_id):
             return None
 
     stub = StubClient()
-    entries = iter(["oi", "/status", "/reload", "/history", "/clear", "/exit"])
+    entries = iter(["oi", "/status", "/reload", "/history", "/channel", "/clear", "/exit"])
     printed: list[str] = []
 
     code = chat_repl(
@@ -697,6 +911,7 @@ def test_chat_repl_conversa_e_comandos_locais():
     assert any("worker=ativo pid=99 reloads=2" in line for line in printed)
     assert any("reload: novo worker pid=100" in line for line in printed)
     assert any("user: oi" in line for line in printed)
+    assert any("#1 dev -> revisor: revise por favor" in line for line in printed)
     assert any("Histórico limpo" in line for line in printed)
 
 
