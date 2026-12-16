@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import copy
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from .shell import Shell
 from .workspace import Workspace, WorkspaceError
@@ -80,9 +80,16 @@ TOOL_NAMES: tuple[str, ...] = tuple(spec["function"]["name"] for spec in TOOL_SP
 class ToolBox:
     """Liga as especificações das ferramentas ao workspace e ao shell."""
 
-    def __init__(self, workspace: Workspace, shell: Shell) -> None:
+    def __init__(
+        self,
+        workspace: Workspace,
+        shell: Shell,
+        *,
+        allowed: Iterable[str] | None = None,
+    ) -> None:
         self.workspace = workspace
         self.shell = shell
+        self.allowed = set(allowed) if allowed is not None else None
 
         self._handlers: dict[str, Callable[..., str]] = {
             "list_files": lambda path=".": workspace.list_files(path),
@@ -95,6 +102,13 @@ class ToolBox:
             "run_command": lambda command: shell.run(command).to_text(),
         }
 
+        if self.allowed is not None:
+            self._handlers = {
+                name: handler
+                for name, handler in self._handlers.items()
+                if name in self.allowed
+            }
+
     def _create_directory(self, path: str) -> str:
         folder = self.workspace.resolve(path)
 
@@ -106,7 +120,16 @@ class ToolBox:
 
     def specs(self) -> list[dict[str, Any]]:
         """Cópia das especificações, para o modelo não mutar as originais."""
-        return copy.deepcopy(list(TOOL_SPECS))
+        specs = copy.deepcopy(list(TOOL_SPECS))
+
+        if self.allowed is not None:
+            specs = [
+                spec
+                for spec in specs
+                if spec["function"]["name"] in self.allowed
+            ]
+
+        return specs
 
     def execute(self, name: str, arguments: dict[str, Any] | None = None) -> str:
         """Executa a ferramenta e devolve sempre uma string.
