@@ -1,1 +1,3 @@
 .env
+.mini-harness/
+harness/__pycache__/
