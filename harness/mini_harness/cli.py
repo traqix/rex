@@ -1,0 +1,347 @@
+"""Interface de terminal do harness."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+from typing import Callable, Optional, TextIO
+
+from .agent import Agent, STOP_LLM_ERROR, STOP_MAX_TURNS, build_system_prompt
+from .config import Config, ConfigError, HARNESS_DIR
+from .llm import LLM, OpenRouterLLM
+from .shell import Shell
+from .tools import ToolBox
+from .workspace import Workspace
+
+LOG_DIR_NAME = ".mini-harness"
+LOGGER_NAME = "mini-harness"
+
+EXIT_COMMANDS = ("/exit", "/quit", "sair", "exit")
+
+
+# ----------------------------------------------------------------------
+# Argumentos
+# ----------------------------------------------------------------------
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="agent",
+        description="Mini Harness: agente de programação no terminal.",
+    )
+
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--auto",
+        action="store_true",
+        help="Autoriza automaticamente comandos comuns.",
+    )
+    mode.add_argument(
+        "--ask",
+        action="store_true",
+        help="Pede autorização para cada comando (padrão).",
+    )
+
+    parser.add_argument(
+        "--workspace",
+        default=None,
+        help="Diretório de trabalho do agente (padrão: diretório atual).",
+    )
+    parser.add_argument(
+        "--model",
+        default=None,
+        help="Modelo OpenRouter (padrão: variável MODEL ou o padrão interno).",
+    )
+    parser.add_argument(
+        "--max-turns",
+        type=int,
+        default=None,
+        help="Máximo de iterações por mensagem.",
+    )
+
+    return parser
+
+
+# ----------------------------------------------------------------------
+# Logging
+# ----------------------------------------------------------------------
+
+def setup_logging(
+    workspace: Path,
+    *,
+    level: int = logging.INFO,
+    logger_name: str = LOGGER_NAME,
+) -> Path:
+    """Configura log em arquivo rotativo + console. Devolve o caminho do log."""
+    log_dir = Path(workspace) / LOG_DIR_NAME / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_path = log_dir / "agent.log"
+
+    formatter = logging.Formatter(
+        "%(asctime)s | %(levelname)-8s | %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
+
+    file_handler = RotatingFileHandler(
+        log_path, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8"
+    )
+    file_handler.setFormatter(formatter)
+    file_handler.setLevel(logging.DEBUG)
+
+    console_handler = logging.StreamHandler(sys.stdout)
+    console_handler.setFormatter(formatter)
+    console_handler.setLevel(level)
+
+    logger = logging.getLogger(logger_name)
+    logger.setLevel(logging.DEBUG)
+    logger.handlers.clear()
+    logger.addHandler(file_handler)
+    logger.addHandler(console_handler)
+    logger.propagate = False
+
+    return log_path
+
+
+# ----------------------------------------------------------------------
+# Autorização de comandos
+# ----------------------------------------------------------------------
+
+def make_approver(
+    auto: bool,
+    *,
+    ask: Callable[[str], str] = input,
+    out: Callable[[str], None] = print,
+) -> Callable[[str, bool], bool]:
+    """Cria o aprovador usado pelo `Shell`.
+
+    `auto` libera comandos comuns, mas nunca os classificados como
+    perigosos: nesses casos sempre pergunta.
+    """
+
+    def approve(command: str, dangerous: bool) -> bool:
+        out("\n" + "=" * 55)
+        out(" COMANDO SOLICITADO")
+        out("=" * 55)
+        out(command)
+        out("=" * 55)
+
+        if dangerous:
+            out("ATENÇÃO: comando classificado como perigoso.")
+
+        if auto and not dangerous:
+            out("[AUTO] Autorizado automaticamente.")
+            return True
+
+        answer = ask("Executar? [s/N]: ").strip().lower()
+        return answer in ("s", "sim", "y", "yes")
+
+    return approve
+
+
+# ----------------------------------------------------------------------
+# Montagem do agente
+# ----------------------------------------------------------------------
+
+def build_agent(
+    config: Config,
+    *,
+    llm: Optional[LLM] = None,
+    approver: Optional[Callable[[str, bool], bool]] = None,
+    out: Callable[[str], None] = print,
+    logger: Optional[logging.Logger] = None,
+) -> Agent:
+    """Monta workspace, shell, toolbox e agente a partir da configuração."""
+    workspace = Workspace(
+        config.workspace,
+        max_read_bytes=config.max_read_bytes,
+        max_write_bytes=config.max_write_bytes,
+    )
+
+    shell = Shell(
+        workspace,
+        timeout=config.command_timeout,
+        authorize=approver,
+    )
+
+    toolbox = ToolBox(workspace, shell)
+
+    if llm is None:
+        llm = OpenRouterLLM(
+            api_key=config.api_key,
+            model=config.model,
+            base_url=config.base_url,
+            timeout=config.timeout,
+            max_retries=config.max_retries,
+        )
+
+    def on_assistant(content: str) -> None:
+        out("\n" + content)
+
+    def on_tool_result(name: str, result: str) -> None:
+        if logger:
+            logger.info("TOOL RESULT: %s", name)
+            logger.debug("TOOL OUTPUT: %s", result)
+
+    def on_error(error: Exception) -> None:
+        if logger:
+            logger.error("LLM ERROR: %s", error)
+
+    return Agent(
+        llm,
+        toolbox,
+        build_system_prompt(config.workspace),
+        max_turns=config.max_turns,
+        max_tokens=config.max_tokens,
+        on_assistant=on_assistant,
+        on_tool_result=on_tool_result,
+        on_error=on_error,
+    )
+
+
+# ----------------------------------------------------------------------
+# Terminal
+# ----------------------------------------------------------------------
+
+def repl(
+    agent: Agent,
+    *,
+    model: str,
+    workspace: Path,
+    auto: bool,
+    log_path: Path | None = None,
+    read: Callable[[str], str] = input,
+    out: Callable[[str], None] = print,
+) -> int:
+    """Loop de conversa com o usuário. Devolve o código de saída."""
+    out("\n" + "=" * 60)
+    out(" MINI HARNESS")
+    out("=" * 60)
+    out(f"Modelo: {model}")
+    out(f"Workspace: {workspace}")
+    out(f"Modo: {'AUTO' if auto else 'CONFIRMAÇÃO'}")
+    if log_path:
+        out(f"Log: {log_path}")
+    out("=" * 60)
+    out("")
+    out("Comandos locais:")
+    out("  /exit  - sair")
+    out("  /clear - limpar histórico")
+    out("  /logs  - mostrar caminho do log")
+    out("  /help  - mostrar esta ajuda")
+
+    while True:
+        try:
+            entry = read("\nVocê > ")
+        except (EOFError, KeyboardInterrupt):
+            out("\nMini Harness encerrado.")
+            return 0
+
+        text = (entry or "").strip()
+
+        if not text:
+            continue
+
+        command = text.lower()
+
+        if command in EXIT_COMMANDS:
+            out("Mini Harness encerrado.")
+            return 0
+
+        if command == "/clear":
+            agent.reset()
+            out("Histórico limpo.")
+            continue
+
+        if command == "/logs":
+            out(str(log_path) if log_path else "Log não configurado.")
+            continue
+
+        if command == "/help":
+            out("Comandos locais: /exit, /clear, /logs, /help")
+            continue
+
+        result = agent.run(text)
+
+        if result.stopped_reason == STOP_MAX_TURNS:
+            out("\nLimite de iterações atingido.")
+        elif result.stopped_reason == STOP_LLM_ERROR:
+            out("\n" + result.final_message)
+
+
+def configure_console() -> None:
+    """Ajusta o console do Windows para UTF-8 (acentuação correta).
+
+    Sem isso, textos com acento saem com caracteres trocados quando o
+    console usa a página de código legada (cp850/cp1252).
+    """
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            ctypes.windll.kernel32.SetConsoleOutputCP(65001)
+        except Exception:  # console sem janela, permissões etc.
+            pass
+
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+
+        if reconfigure is None:
+            continue
+
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Ponto de entrada: lê argumentos, monta tudo e abre o terminal."""
+    configure_console()
+    args = build_parser().parse_args(argv)
+
+    workspace = (
+        Path(args.workspace).resolve() if args.workspace else Path.cwd().resolve()
+    )
+
+    try:
+        config = Config.load(
+            workspace=workspace,
+            env_file=Path(workspace) / ".env"
+            if args.workspace
+            else HARNESS_DIR / ".env",
+        )
+    except ConfigError as exc:
+        print(f"ERRO: {exc}")
+        return 1
+
+    config = config.with_overrides(
+        model=args.model,
+        max_turns=args.max_turns,
+        auto_approve=args.auto,
+    )
+
+    log_path = setup_logging(workspace)
+    logger = logging.getLogger(LOGGER_NAME)
+    logger.info("SESSION START | modelo=%s | workspace=%s", config.model, workspace)
+
+    approver = make_approver(args.auto)
+
+    try:
+        agent = build_agent(config, approver=approver, logger=logger)
+    except Exception as exc:
+        logger.exception("FALHA AO MONTAR O AGENTE")
+        print(f"ERRO: {exc}")
+        return 1
+
+    code = repl(
+        agent,
+        model=config.model,
+        workspace=workspace,
+        auto=args.auto,
+        log_path=log_path,
+    )
+
+    logger.info("SESSION END | code=%s", code)
+    return code

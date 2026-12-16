@@ -1,0 +1,851 @@
+"""Testes do pacote `mini_harness`.
+
+Sem rede: o LLM é simulado (`ScriptedLLM`). Os testes de PowerShell e git
+executam comandos reais quando o ambiente permite (Windows / git instalado).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+import mini_harness.cli as cli
+from mini_harness.agent import (
+    STOP_COMPLETED,
+    STOP_LLM_ERROR,
+    STOP_MAX_TURNS,
+    Agent,
+    build_system_prompt,
+)
+from mini_harness.cli import (
+    build_agent,
+    build_parser,
+    make_approver,
+    repl,
+    setup_logging,
+)
+from mini_harness.config import Config, ConfigError
+from mini_harness.llm import LLMError, OpenRouterLLM
+from mini_harness.shell import Shell, is_dangerous
+from mini_harness.tools import TOOL_NAMES, ToolBox
+from mini_harness.workspace import Workspace, WorkspaceError
+
+HARNESS_DIR = Path(__file__).resolve().parent.parent
+
+
+# ----------------------------------------------------------------------
+# Ajudantes
+# ----------------------------------------------------------------------
+
+class ScriptedLLM:
+    """LLM falso: devolve respostas pré-definidas, na ordem."""
+
+    def __init__(self, *responses):
+        self._responses = list(responses)
+        self.calls: list[dict] = []
+
+    def complete(self, messages, tools, max_tokens=8000):
+        self.calls.append(
+            {
+                "messages": [dict(m) for m in messages],
+                "tools": tools,
+                "max_tokens": max_tokens,
+            }
+        )
+
+        if not self._responses:
+            raise AssertionError("ScriptedLLM: respostas esgotadas")
+
+        item = self._responses.pop(0)
+
+        if isinstance(item, Exception):
+            raise item
+
+        return item
+
+
+def tool_call(call_id: str, name: str, arguments: dict) -> dict:
+    return {
+        "id": call_id,
+        "type": "function",
+        "function": {"name": name, "arguments": json.dumps(arguments)},
+    }
+
+
+def make_toolbox(root, authorize=None) -> ToolBox:
+    workspace = Workspace(root)
+    shell = Shell(workspace, authorize=authorize or (lambda command, dangerous: False))
+    return ToolBox(workspace, shell)
+
+
+def make_agent(root, *responses, authorize=None, **kwargs):
+    toolbox = make_toolbox(root, authorize)
+    llm = ScriptedLLM(*responses)
+    agent = Agent(llm, toolbox, build_system_prompt(root), **kwargs)
+    return agent, llm
+
+
+# ----------------------------------------------------------------------
+# Workspace
+# ----------------------------------------------------------------------
+
+def test_resolve_bloqueia_escapar_do_workspace(tmp_path):
+    workspace = Workspace(tmp_path)
+
+    with pytest.raises(WorkspaceError, match="fora do workspace bloqueado"):
+        workspace.resolve("..\\fora.txt")
+
+    outside = str(tmp_path.parent / "fora.txt")
+    with pytest.raises(WorkspaceError, match="fora do workspace bloqueado"):
+        workspace.resolve(outside)
+
+
+def test_write_read_list_ignorando_pastas_de_ruido(tmp_path):
+    workspace = Workspace(tmp_path)
+
+    assert workspace.write_file("pkg/nota.txt", "olá") == "Arquivo salvo: pkg/nota.txt"
+    assert workspace.read_file("pkg/nota.txt") == "olá"
+
+    (tmp_path / "__pycache__").mkdir()
+    listing = workspace.list_files(".")
+
+    assert "DIR  pkg" in listing
+    assert "__pycache__" not in listing
+
+
+def test_list_files_em_diretorio_vazio(tmp_path):
+    workspace = Workspace(tmp_path)
+
+    assert workspace.list_files(".") == "Diretório vazio."
+
+
+def test_list_files_recusa_arquivo_como_alvo(tmp_path):
+    workspace = Workspace(tmp_path)
+    workspace.write_file("a.txt", "x")
+
+    with pytest.raises(WorkspaceError, match="Diretório não encontrado"):
+        workspace.list_files("a.txt")
+
+
+def test_read_file_limite_e_arquivo_ausente(tmp_path):
+    workspace = Workspace(tmp_path, max_read_bytes=4)
+    workspace.write_file("a.txt", "12345")
+
+    with pytest.raises(WorkspaceError, match="limite de leitura"):
+        workspace.read_file("a.txt")
+
+    with pytest.raises(WorkspaceError, match="Arquivo não encontrado"):
+        workspace.read_file("nao_existe.txt")
+
+
+def test_read_file_recusa_binario(tmp_path):
+    workspace = Workspace(tmp_path)
+    (tmp_path / "bin.dat").write_bytes(b"\xff\xfe\x00\x01")
+
+    with pytest.raises(WorkspaceError, match="não é texto UTF-8"):
+        workspace.read_file("bin.dat")
+
+
+def test_write_file_recusa_diretorio_como_destino(tmp_path):
+    workspace = Workspace(tmp_path)
+    (tmp_path / "sub").mkdir()
+
+    with pytest.raises(WorkspaceError, match="não é um arquivo"):
+        workspace.write_file("sub", "x")
+
+
+def test_write_file_respeita_limite(tmp_path):
+    workspace = Workspace(tmp_path, max_write_bytes=3)
+
+    with pytest.raises(WorkspaceError, match="limite de escrita"):
+        workspace.write_file("a.txt", "1234")
+
+
+def test_edit_file_exige_trecho_unico(tmp_path):
+    workspace = Workspace(tmp_path)
+    workspace.write_file("a.py", "x = 1\ny = 1\n")
+
+    with pytest.raises(WorkspaceError, match="encontrado 2 vezes"):
+        workspace.edit_file("a.py", "1", "2")
+
+    with pytest.raises(WorkspaceError, match="não encontrado"):
+        workspace.edit_file("a.py", "z", "w")
+
+    with pytest.raises(WorkspaceError, match="não pode ser vazio"):
+        workspace.edit_file("a.py", "", "w")
+
+    assert workspace.edit_file("a.py", "x = 1", "x = 2") == "Arquivo editado: a.py"
+    assert workspace.read_file("a.py") == "x = 2\ny = 1\n"
+
+
+# ----------------------------------------------------------------------
+# ToolBox
+# ----------------------------------------------------------------------
+
+def test_toolbox_despacha_as_ferramentas_de_arquivo(tmp_path):
+    toolbox = make_toolbox(tmp_path)
+
+    assert toolbox.execute("create_directory", {"path": "novo"}) == "Diretório criado: novo"
+    assert toolbox.execute("list_files", {"path": "novo"}) == "Diretório vazio."
+    assert toolbox.execute(
+        "write_file", {"path": "novo/a.txt", "content": "oi"}
+    ).startswith("Arquivo salvo")
+    assert toolbox.execute("read_file", {"path": "novo/a.txt"}) == "oi"
+    assert toolbox.execute(
+        "edit_file", {"path": "novo/a.txt", "old_text": "oi", "new_text": "tchau"}
+    ) == "Arquivo editado: novo/a.txt"
+    assert toolbox.execute("read_file", {"path": "novo/a.txt"}) == "tchau"
+
+
+def test_toolbox_erros_viram_texto(tmp_path):
+    toolbox = make_toolbox(tmp_path)
+
+    assert toolbox.execute("apagar_tudo", {}) == "Ferramenta desconhecida: apagar_tudo"
+    assert "Argumentos inválidos" in toolbox.execute("read_file", {"caminho": "a.txt"})
+    assert toolbox.execute("read_file", {"path": "nao_existe.txt"}) == (
+        "Arquivo não encontrado: nao_existe.txt"
+    )
+    assert toolbox.execute("run_command", {"command": "  "}) == (
+        "Comando não autorizado pelo usuário."
+    )
+
+
+def test_toolbox_bloqueia_escrita_fora_do_workspace(tmp_path):
+    toolbox = make_toolbox(tmp_path)
+
+    result = toolbox.execute(
+        "write_file", {"path": "..\\escapou.txt", "content": "x"}
+    )
+
+    assert result.startswith("Acesso fora do workspace bloqueado")
+
+
+def test_specs_cobrem_todos_os_handlers_e_nao_sao_mutaveis(tmp_path):
+    toolbox = make_toolbox(tmp_path)
+
+    assert {spec["function"]["name"] for spec in toolbox.specs()} == set(TOOL_NAMES)
+
+    specs = toolbox.specs()
+    specs[0]["function"]["name"] = "hackeado"
+    assert toolbox.specs()[0]["function"]["name"] == "list_files"
+
+
+# ----------------------------------------------------------------------
+# Shell / política de autorização
+# ----------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "Remove-Item -Recurse .\\build",
+        "Clear-Content .\\a.txt",
+        "git clean -fdx",
+        "del /q *.*",
+        "rd /s /q tmp",
+        "Invoke-Expression 'calma'",
+        "Start-Process notepad",
+        "Set-ExecutionPolicy Bypass",
+        "shutdown /s",
+        "reg delete HKLM\\Software\\Teste",
+        "git reset --hard HEAD~1",
+        "git push --force origin main",
+    ],
+)
+def test_comandos_perigosos_sao_detectados(command):
+    assert is_dangerous(command) is True
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "Get-ChildItem",
+        "python -m pytest",
+        "Write-Output 'ola'",
+        "git status",
+        "git add .",
+        "git commit -m 'mensagem'",
+        "git log --oneline -3",
+    ],
+)
+def test_comandos_comuns_nao_sao_perigosos(command):
+    assert is_dangerous(command) is False
+
+
+def test_shell_nega_por_padrao_sem_aprovador(tmp_path):
+    shell = Shell(Workspace(tmp_path))
+
+    result = shell.run("Write-Output 'oi'")
+
+    assert result.authorized is False
+    assert result.succeeded is False
+    assert result.to_text() == "Comando não autorizado pelo usuário."
+
+
+def test_shell_recusa_comando_vazio(tmp_path):
+    shell = Shell(Workspace(tmp_path), authorize=lambda command, dangerous: True)
+
+    result = shell.run("   ")
+
+    assert result.authorized is False
+    assert result.error == "Comando vazio."
+
+
+def test_shell_informa_aprovador_se_comando_e_perigoso(tmp_path):
+    seen = []
+
+    def approver(command, dangerous):
+        seen.append((command, dangerous))
+        return False
+
+    shell = Shell(Workspace(tmp_path), authorize=approver)
+    shell.run("Remove-Item .\\x")
+
+    assert seen == [("Remove-Item .\\x", True)]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell só existe no Windows")
+def test_shell_executa_powershell_real(tmp_path):
+    shell = Shell(Workspace(tmp_path), authorize=lambda c, d: True, timeout=60)
+
+    result = shell.run("Write-Output 'ola-mundo'")
+
+    assert result.authorized is True
+    assert result.succeeded is True, result.to_text()
+    assert "ola-mundo" in result.stdout
+    assert result.to_text().startswith("EXIT CODE: 0")
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git não instalado")
+def test_git_commit_pelo_toolbox(tmp_path):
+    toolbox = make_toolbox(tmp_path, authorize=lambda command, dangerous: True)
+
+    init = toolbox.execute("run_command", {"command": "git init -q"})
+    assert "EXIT CODE: 0" in init, init
+
+    identity = toolbox.execute(
+        "run_command",
+        {
+            "command": (
+                "git config user.email agente@exemplo.com; "
+                "git config user.name Agente"
+            )
+        },
+    )
+    assert "EXIT CODE: 0" in identity, identity
+
+    toolbox.execute("write_file", {"path": "nota.txt", "content": "primeiro commit\n"})
+
+    commit = toolbox.execute(
+        "run_command",
+        {"command": "git add nota.txt; git commit -q -m 'primeiro commit'"},
+    )
+    assert "EXIT CODE: 0" in commit, commit
+
+    log = toolbox.execute("run_command", {"command": "git log --oneline -1"})
+    assert "primeiro commit" in log, log
+
+
+# ----------------------------------------------------------------------
+# Aprovador (CLI)
+# ----------------------------------------------------------------------
+
+def test_aprovador_auto_exige_confirmacao_em_comando_perigoso():
+    asked = []
+    approver = make_approver(
+        True,
+        ask=lambda pergunta: asked.append(pergunta) or "n",
+        out=lambda mensagem: None,
+    )
+
+    assert approver("Get-ChildItem", False) is True
+    assert approver("Remove-Item .\\x", True) is False
+    assert asked == ["Executar? [s/N]: "]
+
+
+def test_aprovador_em_modo_confirmacao_le_a_resposta():
+    printed = []
+    confirm = make_approver(False, ask=lambda pergunta: "s", out=printed.append)
+
+    assert confirm("git status", False) is True
+    assert any("COMANDO SOLICITADO" in linha for linha in printed)
+
+    deny = make_approver(False, ask=lambda pergunta: "n", out=lambda m: None)
+    assert deny("git status", False) is False
+
+
+# ----------------------------------------------------------------------
+# Agente
+# ----------------------------------------------------------------------
+
+def test_agente_executa_ferramenta_e_conclui(tmp_path):
+    printed = []
+    agent, llm = make_agent(
+        tmp_path,
+        {
+            "role": "assistant",
+            "content": "Vou criar o arquivo.",
+            "tool_calls": [
+                tool_call("call_1", "write_file", {"path": "nota.txt", "content": "conteudo"})
+            ],
+        },
+        {"role": "assistant", "content": "Arquivo criado."},
+        on_assistant=printed.append,
+        on_tool_result=lambda name, result: printed.append(f"{name}:{result}"),
+    )
+
+    result = agent.run("crie nota.txt")
+
+    assert result.completed is True
+    assert result.stopped_reason == STOP_COMPLETED
+    assert result.turns == 2
+    assert result.tool_calls == ["write_file"]
+    assert result.final_message == "Arquivo criado."
+    assert (tmp_path / "nota.txt").read_text(encoding="utf-8") == "conteudo"
+
+    assert [m["role"] for m in agent.messages] == [
+        "system",
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+    ]
+    assert agent.messages[3]["tool_call_id"] == "call_1"
+    assert agent.messages[3]["content"] == "Arquivo salvo: nota.txt"
+
+    assert printed == [
+        "Vou criar o arquivo.",
+        "write_file:Arquivo salvo: nota.txt",
+        "Arquivo criado.",
+    ]
+    assert len(llm.calls[0]["tools"]) == len(TOOL_NAMES)
+
+
+def test_agente_executa_varias_ferramentas_no_mesmo_turno(tmp_path):
+    agent, _ = make_agent(
+        tmp_path,
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                tool_call("a", "create_directory", {"path": "src"}),
+                tool_call("b", "write_file", {"path": "src/x.py", "content": "print('x')\n"}),
+            ],
+        },
+        {"role": "assistant", "content": "Pronto."},
+    )
+
+    result = agent.run("monte src")
+
+    assert result.tool_calls == ["create_directory", "write_file"]
+    assert result.completed is True
+    assert (tmp_path / "src" / "x.py").is_file()
+    assert [m["role"] for m in agent.messages] == [
+        "system",
+        "user",
+        "assistant",
+        "tool",
+        "tool",
+        "assistant",
+    ]
+
+
+def test_agente_para_no_limite_de_iteracoes(tmp_path):
+    repetido = {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [tool_call("c1", "list_files", {"path": "."})],
+    }
+    agent, llm = make_agent(tmp_path, repetido, repetido, repetido, max_turns=2)
+
+    result = agent.run("liste para sempre")
+
+    assert result.stopped_reason == STOP_MAX_TURNS
+    assert result.turns == 2
+    assert len(llm.calls) == 2
+
+
+def test_agente_reporta_json_invalido_sem_quebrar(tmp_path):
+    agent, _ = make_agent(
+        tmp_path,
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "x1",
+                    "type": "function",
+                    "function": {"name": "read_file", "arguments": "{nao eh json"},
+                }
+            ],
+        },
+        {"role": "assistant", "content": "Desisti."},
+    )
+
+    result = agent.run("leia algo")
+
+    assert result.completed is True
+    assert result.final_message == "Desisti."
+    assert "Argumentos inválidos (JSON)" in agent.messages[3]["content"]
+
+
+def test_agente_trata_erro_do_modelo(tmp_path):
+    errors = []
+    agent, _ = make_agent(tmp_path, LLMError("sem rede"), on_error=errors.append)
+
+    result = agent.run("oi")
+
+    assert result.stopped_reason == STOP_LLM_ERROR
+    assert "sem rede" in result.final_message
+    assert errors and isinstance(errors[0], LLMError)
+
+
+def test_agente_recusa_mensagem_vazia(tmp_path):
+    agent, _ = make_agent(tmp_path)
+
+    with pytest.raises(ValueError):
+        agent.run("   ")
+
+
+def test_reset_mantem_apenas_prompt_de_sistema(tmp_path):
+    agent, _ = make_agent(tmp_path, {"role": "assistant", "content": "ok"})
+
+    agent.run("oi")
+    assert len(agent.messages) == 3
+
+    agent.reset()
+    assert [m["role"] for m in agent.messages] == ["system"]
+
+
+def test_run_command_negado_vira_resultado_para_o_modelo(tmp_path):
+    agent, _ = make_agent(
+        tmp_path,
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                tool_call("r1", "run_command", {"command": "Write-Output oi"})
+            ],
+        },
+        {"role": "assistant", "content": "Sem permissão."},
+    )
+
+    result = agent.run("rode algo")
+
+    assert result.tool_calls == ["run_command"]
+    assert agent.messages[3]["content"] == "Comando não autorizado pelo usuário."
+
+
+def test_prompt_de_sistema_cita_workspace(tmp_path):
+    prompt = build_system_prompt(tmp_path)
+
+    assert str(tmp_path.resolve()) in prompt
+    assert "run_command" in prompt
+
+
+# ----------------------------------------------------------------------
+# Configuração
+# ----------------------------------------------------------------------
+
+def test_config_le_arquivo_env(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text(
+        "OPENROUTER_API_KEY=do-arquivo\nMODEL=modelo-do-arquivo\nHARNESS_MAX_TURNS=7\n",
+        encoding="utf-8",
+    )
+
+    config = Config.load(workspace=tmp_path, env_file=env, environ={})
+
+    assert config.api_key == "do-arquivo"
+    assert config.model == "modelo-do-arquivo"
+    assert config.max_turns == 7
+    assert config.workspace == tmp_path.resolve()
+
+
+def test_config_ambiente_tem_precedencia_sobre_arquivo(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text(
+        "OPENROUTER_API_KEY=do-arquivo\nMODEL=modelo-do-arquivo\n", encoding="utf-8"
+    )
+
+    config = Config.load(
+        workspace=tmp_path,
+        env_file=env,
+        environ={"OPENROUTER_API_KEY": "do-ambiente", "MODEL": "modelo-do-ambiente"},
+    )
+
+    assert config.api_key == "do-ambiente"
+    assert config.model == "modelo-do-ambiente"
+
+
+def test_config_exige_api_key(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("MODEL=qualquer\n", encoding="utf-8")
+
+    with pytest.raises(ConfigError, match="OPENROUTER_API_KEY"):
+        Config.load(workspace=tmp_path, env_file=env, environ={})
+
+
+def test_config_rejeita_inteiro_invalido(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("OPENROUTER_API_KEY=x\nHARNESS_MAX_TURNS=abc\n", encoding="utf-8")
+
+    with pytest.raises(ConfigError, match="HARNESS_MAX_TURNS"):
+        Config.load(workspace=tmp_path, env_file=env, environ={})
+
+
+def test_with_overrides_ignora_none(tmp_path):
+    config = Config(workspace=tmp_path, api_key="k")
+
+    novo = config.with_overrides(model="m2", max_turns=None)
+
+    assert novo.model == "m2"
+    assert novo.max_turns == config.max_turns
+    assert config.model != "m2"
+
+
+# ----------------------------------------------------------------------
+# Adaptador do LLM
+# ----------------------------------------------------------------------
+
+def _fake_client(message):
+    return SimpleNamespace(
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(
+                create=lambda **kwargs: SimpleNamespace(
+                    choices=[SimpleNamespace(message=message)]
+                )
+            )
+        )
+    )
+
+
+def test_openrouter_normaliza_mensagem_com_tool_calls():
+    message = SimpleNamespace(
+        role="assistant",
+        content=None,
+        tool_calls=[
+            SimpleNamespace(
+                id="call_9",
+                function=SimpleNamespace(name="read_file", arguments='{"path":"a.txt"}'),
+            )
+        ],
+    )
+    llm = OpenRouterLLM(api_key="k", model="m", client=_fake_client(message))
+
+    out = llm.complete([{"role": "user", "content": "oi"}], [], 100)
+
+    assert out == {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+            {
+                "id": "call_9",
+                "type": "function",
+                "function": {"name": "read_file", "arguments": '{"path":"a.txt"}'},
+            }
+        ],
+    }
+
+
+def test_openrouter_mensagem_simples():
+    message = SimpleNamespace(role="assistant", content="Oi!", tool_calls=None)
+    llm = OpenRouterLLM(api_key="k", model="m", client=_fake_client(message))
+
+    assert llm.complete([], [], 100) == {"role": "assistant", "content": "Oi!"}
+
+
+def test_openrouter_erro_vira_llm_error():
+    def create(**kwargs):
+        raise RuntimeError("api fora do ar")
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    llm = OpenRouterLLM(api_key="k", model="m", client=client)
+
+    with pytest.raises(LLMError, match="api fora do ar"):
+        llm.complete([], [], 10)
+
+
+# ----------------------------------------------------------------------
+# CLI
+# ----------------------------------------------------------------------
+
+def test_parser_padroes_e_modos():
+    args = build_parser().parse_args([])
+
+    assert args.auto is False
+    assert args.ask is False
+    assert args.model is None
+    assert args.workspace is None
+    assert build_parser().parse_args(["--auto"]).auto is True
+
+
+def test_parser_rejeita_auto_e_ask_juntos():
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["--auto", "--ask"])
+
+
+def test_build_agent_liga_toolbox_ao_workspace_da_config(tmp_path):
+    config = Config(workspace=tmp_path, api_key="k")
+
+    agent = build_agent(
+        config,
+        llm=ScriptedLLM(),
+        approver=lambda command, dangerous: False,
+        out=lambda mensagem: None,
+    )
+
+    assert agent.toolbox.workspace.root == tmp_path.resolve()
+    assert agent.max_turns == config.max_turns
+    assert agent.toolbox.execute("read_file", {"path": "nao.txt"}) == (
+        "Arquivo não encontrado: nao.txt"
+    )
+
+
+def test_build_agent_aprova_comando_quando_aprovador_libera(tmp_path):
+    config = Config(workspace=tmp_path, api_key="k", command_timeout=60)
+
+    agent = build_agent(
+        config,
+        llm=ScriptedLLM(),
+        approver=lambda command, dangerous: True,
+        out=lambda mensagem: None,
+    )
+
+    result = agent.toolbox.execute("run_command", {"command": "Write-Output 'via-toolbox'"})
+
+    assert "EXIT CODE: 0" in result, result
+    assert "via-toolbox" in result
+
+
+def test_setup_logging_cria_arquivo_e_grava(tmp_path):
+    log_path = setup_logging(tmp_path)
+
+    assert log_path.is_file()
+    assert log_path.parent == tmp_path / ".mini-harness" / "logs"
+
+    logger = logging.getLogger("mini-harness")
+    logger.info("teste de log")
+
+    assert "teste de log" in log_path.read_text(encoding="utf-8")
+
+
+def test_repl_processa_comandos_locais_e_mensagens(tmp_path):
+    config = Config(workspace=tmp_path, api_key="k")
+    llm = ScriptedLLM({"role": "assistant", "content": "Feito."})
+    printed: list[str] = []
+    agent = build_agent(
+        config,
+        llm=llm,
+        approver=lambda command, dangerous: False,
+        out=printed.append,
+    )
+
+    entradas = iter(["/help", "/clear", "faça algo", "/logs", "/exit"])
+    log_path = tmp_path / "agent.log"
+
+    code = repl(
+        agent,
+        model=config.model,
+        workspace=tmp_path,
+        auto=False,
+        log_path=log_path,
+        read=lambda prompt: next(entradas),
+        out=printed.append,
+    )
+
+    assert code == 0
+    assert any("Comandos locais" in linha for linha in printed)
+    assert any("Feito." in linha for linha in printed)
+    assert any(str(log_path) in linha for linha in printed)
+    assert len(llm.calls) == 1
+
+
+def test_repl_encerra_no_eof(tmp_path):
+    config = Config(workspace=tmp_path, api_key="k")
+    agent = build_agent(
+        config,
+        llm=ScriptedLLM(),
+        approver=lambda command, dangerous: False,
+        out=lambda mensagem: None,
+    )
+
+    def read(prompt):
+        raise EOFError
+
+    code = repl(
+        agent,
+        model=config.model,
+        workspace=tmp_path,
+        auto=False,
+        read=read,
+        out=lambda mensagem: None,
+    )
+
+    assert code == 0
+
+
+def test_main_monta_agente_e_repassa_argumentos(tmp_path, monkeypatch):
+    env = tmp_path / ".env"
+    env.write_text(
+        "OPENROUTER_API_KEY=chave-de-teste\nMODEL=modelo-de-teste\n", encoding="utf-8"
+    )
+
+    chamadas = {}
+
+    def fake_repl(agent, **kwargs):
+        chamadas["model"] = kwargs["model"]
+        chamadas["workspace"] = kwargs["workspace"]
+        chamadas["auto"] = kwargs["auto"]
+        chamadas["agent"] = agent
+        return 0
+
+    monkeypatch.setattr(cli, "repl", fake_repl)
+
+    code = cli.main(["--workspace", str(tmp_path), "--auto", "--model", "modelo-cli"])
+
+    assert code == 0
+    assert chamadas["model"] == "modelo-cli"
+    assert chamadas["auto"] is True
+    assert chamadas["workspace"] == tmp_path.resolve()
+    assert isinstance(chamadas["agent"], Agent)
+
+
+def test_main_sem_chave_retorna_erro(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+
+    code = cli.main(["--workspace", str(tmp_path)])
+
+    assert code == 1
+    assert "ERRO" in capsys.readouterr().out
+
+
+def test_configure_console_aceita_acentuacao(capsys):
+    cli.configure_console()
+    print("Configuração e histórico")
+
+    capturado = capsys.readouterr().out
+
+    assert "Configuração e histórico" in capturado
+
+
+def test_entry_point_agent_py_responde_help():
+    process = subprocess.run(
+        [sys.executable, "agent.py", "--help"],
+        cwd=str(HARNESS_DIR),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+    )
+
+    assert process.returncode == 0, process.stderr
+    assert "--auto" in process.stdout
+    assert "--workspace" in process.stdout

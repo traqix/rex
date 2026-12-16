@@ -1,0 +1,133 @@
+"""Configuração do harness: credenciais, modelo e limites de operação."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Mapping
+
+from dotenv import dotenv_values
+
+DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash-1214"
+DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
+
+# harness/mini_harness/config.py -> harness/
+HARNESS_DIR = Path(__file__).resolve().parent.parent
+DEFAULT_ENV_FILE = HARNESS_DIR / ".env"
+
+
+class ConfigError(RuntimeError):
+    """Configuração ausente ou inválida."""
+
+
+def _as_int(source: Mapping[str, str], name: str, default: int) -> int:
+    raw = source.get(name)
+    if raw is None or not str(raw).strip():
+        return default
+
+    try:
+        return int(str(raw).strip())
+    except ValueError:
+        raise ConfigError(
+            f"{name} deve ser um número inteiro; recebido: {raw!r}"
+        ) from None
+
+
+def _as_float(source: Mapping[str, str], name: str, default: float) -> float:
+    raw = source.get(name)
+    if raw is None or not str(raw).strip():
+        return default
+
+    try:
+        return float(str(raw).strip())
+    except ValueError:
+        raise ConfigError(
+            f"{name} deve ser um número; recebido: {raw!r}"
+        ) from None
+
+
+@dataclass(frozen=True)
+class Config:
+    """Parâmetros de execução do agente.
+
+    É imutável por design: mudanças pontuais são feitas com
+    `dataclasses.replace`.
+    """
+
+    workspace: Path
+    api_key: str = ""
+    model: str = DEFAULT_MODEL
+    base_url: str = DEFAULT_BASE_URL
+    timeout: float = 120.0
+    max_retries: int = 2
+    max_turns: int = 30
+    max_tokens: int = 8000
+    max_read_bytes: int = 500_000
+    max_write_bytes: int = 500_000
+    command_timeout: int = 120
+    auto_approve: bool = False
+
+    @classmethod
+    def load(
+        cls,
+        workspace: str | Path | None = None,
+        env_file: str | Path | None = None,
+        *,
+        environ: Mapping[str, str] | None = None,
+        require_api_key: bool = True,
+    ) -> "Config":
+        """Monta a configuração a partir do `.env` e das variáveis de ambiente.
+
+        Precedência: variáveis de ambiente > arquivo `.env` > padrões.
+
+        `environ` permite injetar um ambiente isolado em testes, evitando
+        depender do processo atual.
+        """
+        env_path = Path(env_file) if env_file is not None else DEFAULT_ENV_FILE
+
+        values: dict[str, str] = {}
+        if env_path.is_file():
+            values.update(
+                {
+                    key: value
+                    for key, value in dotenv_values(env_path).items()
+                    if value is not None
+                }
+            )
+
+        values.update(
+            {
+                key: str(value)
+                for key, value in (environ if environ is not None else os.environ).items()
+                if value is not None
+            }
+        )
+
+        api_key = (values.get("OPENROUTER_API_KEY") or "").strip()
+        if require_api_key and not api_key:
+            raise ConfigError(
+                "OPENROUTER_API_KEY não encontrada. "
+                f"Defina-a em {env_path} ou no ambiente."
+            )
+
+        root = Path(workspace).resolve() if workspace else Path.cwd().resolve()
+
+        return cls(
+            workspace=root,
+            api_key=api_key,
+            model=(values.get("MODEL") or DEFAULT_MODEL).strip(),
+            base_url=(values.get("OPENROUTER_BASE_URL") or DEFAULT_BASE_URL).strip(),
+            timeout=_as_float(values, "HARNESS_TIMEOUT", 120.0),
+            max_retries=_as_int(values, "HARNESS_MAX_RETRIES", 2),
+            max_turns=_as_int(values, "HARNESS_MAX_TURNS", 30),
+            max_tokens=_as_int(values, "HARNESS_MAX_TOKENS", 8000),
+            max_read_bytes=_as_int(values, "HARNESS_MAX_READ_BYTES", 500_000),
+            max_write_bytes=_as_int(values, "HARNESS_MAX_WRITE_BYTES", 500_000),
+            command_timeout=_as_int(values, "HARNESS_COMMAND_TIMEOUT", 120),
+        )
+
+    def with_overrides(self, **changes) -> "Config":
+        """Retorna uma cópia com campos alterados (ignora valores None)."""
+        clean = {key: value for key, value in changes.items() if value is not None}
+        return replace(self, **clean) if clean else self

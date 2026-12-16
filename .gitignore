@@ -1,3 +1,6 @@
 .env
 .mini-harness/
 harness/__pycache__/
+harness/tests/__pycache__/
+harness/mini_harness/__pycache__/
+harness/mini_harness/tests/__pycache__/

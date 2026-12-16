@@ -1,0 +1,185 @@
+"""Execução de comandos PowerShell com política de autorização."""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+from dataclasses import dataclass
+from typing import Callable, Optional
+
+from .workspace import Workspace
+
+# Comandos que nunca são liberados automaticamente: sempre pedem confirmação.
+DANGEROUS_PATTERNS: tuple[str, ...] = (
+    r"\bRemove-Item\b",
+    r"\bRemove-ItemProperty\b",
+    r"\bClear-Content\b",
+    r"\bFormat-Volume\b",
+    r"\bFormat-Partition\b",
+    r"\bClear-Disk\b",
+    r"\bInitialize-Disk\b",
+    r"\bSet-ExecutionPolicy\b",
+    r"\bRestart-Computer\b",
+    r"\bStop-Computer\b",
+    r"\bshutdown\b",
+    r"\bdiskpart\b",
+    r"\breg(?:\.exe)?\s+(?:delete|add)\b",
+    r"\b(?:del|erase|rmdir)\s+",
+    r"\brd\s+",
+    r"\bgit\s+clean\b",
+    r"\bgit\s+reset\s+--hard\b",
+    r"\bgit\s+push\b.*(?:--force\b|\s-f\b)",
+    r"\bgit\s+branch\s+(?:-\s?D\b|-D\b|--delete\s+--force\b)",
+    r"\bgit\s+checkout\s+(?:--\s|\.\s*$)",
+    r"\b(?:Invoke-Expression|iex)\b",
+    r"\bStart-Process\b",
+    r"\b(?:curl|wget)\b.*\|\s*(?:iex|powershell)",
+)
+
+MAX_OUTPUT_CHARS = 15_000
+
+# Aprovador: recebe (comando, é_perigoso) e devolve True para executar.
+Approver = Callable[[str, bool], bool]
+
+
+def is_dangerous(command: str) -> bool:
+    """Classifica o comando como perigoso segundo `DANGEROUS_PATTERNS`."""
+    return any(
+        re.search(pattern, command, re.IGNORECASE)
+        for pattern in DANGEROUS_PATTERNS
+    )
+
+
+def _deny_all(command: str, dangerous: bool) -> bool:
+    """Política padrão: nada é executado sem um aprovador explícito."""
+    return False
+
+
+@dataclass(frozen=True)
+class CommandResult:
+    """Resultado de uma tentativa de execução."""
+
+    command: str
+    authorized: bool
+    returncode: Optional[int] = None
+    stdout: str = ""
+    stderr: str = ""
+    error: Optional[str] = None
+    dangerous: bool = False
+
+    @property
+    def succeeded(self) -> bool:
+        return (
+            self.authorized
+            and self.error is None
+            and self.returncode == 0
+        )
+
+    def to_text(self) -> str:
+        """Representação textual devolvida ao modelo."""
+        if not self.authorized:
+            return "Comando não autorizado pelo usuário."
+
+        if self.error:
+            return self.error
+
+        stdout = self.stdout[-MAX_OUTPUT_CHARS:]
+        stderr = self.stderr[-MAX_OUTPUT_CHARS:]
+
+        return (
+            f"EXIT CODE: {self.returncode}\n\n"
+            f"STDOUT:\n{stdout}\n\n"
+            f"STDERR:\n{stderr}"
+        )
+
+
+class Shell:
+    """Roda comandos no workspace, sempre com autorização prévia."""
+
+    def __init__(
+        self,
+        workspace: Workspace,
+        *,
+        timeout: int = 120,
+        authorize: Optional[Approver] = None,
+        executable: str = "powershell.exe",
+    ) -> None:
+        self.workspace = workspace
+        self.timeout = int(timeout)
+        self.authorize: Approver = authorize or _deny_all
+        self.executable = executable
+
+    def build_argv(self, command: str) -> list[str]:
+        return [
+            self.executable,
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            command,
+        ]
+
+    def build_env(self) -> dict[str, str]:
+        """Ambiente do subprocesso.
+
+        Desliga prompts interativos (git, paginadores) para o comando nunca
+        ficar esperando entrada do usuário até estourar o timeout.
+        """
+        env = dict(os.environ)
+        env.setdefault("GIT_TERMINAL_PROMPT", "0")
+        env.setdefault("GIT_PAGER", "cat")
+        env.setdefault("GIT_EDITOR", "true")
+        env.setdefault("PAGER", "cat")
+        return env
+
+    def run(self, command: str) -> CommandResult:
+        command = (command or "").strip()
+
+        if not command:
+            return CommandResult(
+                command=command, authorized=False, error="Comando vazio."
+            )
+
+        dangerous = is_dangerous(command)
+
+        if not bool(self.authorize(command, dangerous)):
+            return CommandResult(
+                command=command, authorized=False, dangerous=dangerous
+            )
+
+        try:
+            process = subprocess.run(
+                self.build_argv(command),
+                cwd=str(self.workspace.root),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=self.timeout,
+                shell=False,
+                env=self.build_env(),
+            )
+        except subprocess.TimeoutExpired:
+            return CommandResult(
+                command=command,
+                authorized=True,
+                error=f"Comando excedeu {self.timeout} segundos.",
+                dangerous=dangerous,
+            )
+        except OSError as exc:
+            return CommandResult(
+                command=command,
+                authorized=True,
+                error=f"Erro ao iniciar o shell: {exc}",
+                dangerous=dangerous,
+            )
+
+        return CommandResult(
+            command=command,
+            authorized=True,
+            returncode=process.returncode,
+            stdout=process.stdout or "",
+            stderr=process.stderr or "",
+            dangerous=dangerous,
+        )
