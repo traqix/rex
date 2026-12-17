@@ -401,6 +401,8 @@ Ele fica em `<workspace>/.mini-harness/index.json` e é **incremental**: cada ar
 
 Antes da primeira chamada ao LLM, o `ContextPlanner` usa o índice e pistas explícitas da tarefa para pré-carregar um pacote local limitado: símbolos mencionados, funções aninhadas e dependências diretas, caminhos/linhas de stack trace, ocorrências lexicais e testes com nomes relacionados. A busca lexical automática tem tetos de 40 arquivos, 4 MB e um alvo de 350 ms, verificado entre arquivos; cada arquivo também respeita `HARNESS_MAX_READ_BYTES`. O índice poda diretórios ignorados e limita cada atualização a 2.000 arquivos e 10.000 diretórios. Métricas do contexto mostram o que foi examinado e quando a travessia atingiu um teto. A busca é determinística e conservadora; não tenta adivinhar intenção sem evidência. O pacote informa arquivos e símbolos de origem e pode ser complementado com `inspect_code`.
 
+**Garantia do plano por AST (`astplan.py`)**: quando o pedido é de inspeção de código ("como funciona…", "onde fica…", "explique…") e o pacote lexical sai **sem nenhum símbolo**, o harness consulta o índice antes da primeira chamada ao LLM e anexa o bloco `PLANO ESTRUTURAL` — os símbolos mais prováveis com o código (funções aninhadas incluídas) e `USADO POR` para os dois primeiros; sem pista lexical nenhuma, uma listagem compacta do índice por arquivo (com as aninhadas) em vez de deixar o modelo descobrir o projeto lendo arquivos inteiros. As faixas de linhas que o plano entregou entram na mesma cobertura usada por `read_file`: pedir de novo o que já está no prompt é barrado antes de gastar a volta (métricas `inspection_plan`, `inspection_plan_symbols` e `inspection_plan_ranges`).
+
 O pacote inicial é medido junto com cada turno. No chat e no log do serviço, as métricas mostram chamadas ao LLM, ferramentas pedidas/executadas, linhas solicitadas, linhas novas e sobrepostas, e tamanho do contexto pré-carregado. `metrics` também aparece na resposta HTTP do turno.
 
 Durante o turno, o agente mantém cobertura de linhas por arquivo/versionamento para o contexto inicial e resultados de leitura ainda visíveis. Releitura totalmente coberta é bloqueada com uma mensagem para reutilizar o contexto; leitura parcialmente sobreposta retorna só as linhas novas. Resultados compactados deixam de contar como cobertura visível, e uma edição invalida a cobertura da versão anterior. `Workspace` reutiliza snapshots UTF-8 com cache LRU limitado, compartilhado por leitura em faixa, busca textual e extração de símbolos; gravações do Harness invalidam o snapshot.
@@ -614,7 +616,7 @@ que executam PowerShell/git de verdade; o teste `live` fica fora do CI (gasta to
 | `tests/test_chatinput.py` | 23 | entrada multi-linha, continuacao e cancelamento |
 | `tests/test_toolview.py` | 11 | apresentacao de chamadas e progresso |
 | `tests/test_packaging.py` | 10 | dependencias, configuracao, CI e teto de 600 linhas |
-| `tests/test_refactor_tooling.py` | 4 | extra??o AST e divisao deterministica de testes |
+| `tests/test_refactor_tooling.py` | 4 | extracao AST e divisao deterministica de testes |
 | `tests/test_live.py` | 1 | chamada real opcional ao provedor |
 
 Total: **385 testes coletados**; 384 rodam por padrao e o teste live e ignorado sem `HARNESS_LIVE=1`.

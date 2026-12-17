@@ -8,6 +8,7 @@ import time
 from typing import Any
 
 from .constants import *
+from .inspection import attach_inspection_plan, drop_evicted_coverage
 from .read_policy import build_read_interceptor
 from .support import (
     RunResult, _is_trivial_result, _with_note, clip_tool_output,
@@ -42,6 +43,9 @@ class AgentTurnMixin:
             "context_files": 0,
             "context_symbols": 0,
             "context_search_hits": 0,
+            "inspection_plan": 0,
+            "inspection_plan_symbols": 0,
+            "inspection_plan_ranges": 0,
             "index_files_parsed": 0,
             "index_directories_scanned": 0,
             "index_traversal_truncated": 0,
@@ -55,6 +59,7 @@ class AgentTurnMixin:
         read_versions: dict[str, tuple[int, ...]] = {}
         context_coverage: dict[str, list[tuple[int, int]]] = {}
         context_totals: dict[str, int] = {}
+        pack: Any = None
         if prepare_context and self.context_builder is not None:
             try:
                 pack = self.context_builder(text)
@@ -99,6 +104,15 @@ class AgentTurnMixin:
                     f"\n\nContexto local indispon\u00edvel nesta tarefa: {exc}"
                 )
 
+        # Garantia arquitetural: pedido de inspeção de código SEM alvo lexical
+        # não pode depender de o modelo descobrir `read_symbol` por tentativa e
+        # erro. O harness consulta o índice (AST, com as aninhadas), monta o
+        # plano e já registra na cobertura as faixas que entregou.
+        if prepare_context:
+            attach_inspection_plan(
+                self, text, pack, context_coverage, read_versions, metrics
+            )
+
         self.messages.append({"role": "user", "content": text})
         # O turno começa aqui: o que veio antes é histórico (não é compactado
         # por orçamento, só por quantidade de resultados de ferramenta).
@@ -125,6 +139,10 @@ class AgentTurnMixin:
         seen_results: dict[str, str] = {}
         # Voltas seguidas sem informação nova (freio de estagnação).
         stagnant = 0
+        # Faixas de linhas que a compactação tirou do contexto nesta volta
+        # (ver `_compact`): saem da cobertura, senão o harness continua dizendo
+        # "já foi entregue e está visível" para um trecho que virou stub.
+        self._evicted_ranges = []
 
         def add_usage(message: dict[str, Any]) -> None:
             counters = message.get("usage")
@@ -493,6 +511,9 @@ class AgentTurnMixin:
             # todos os resultados dela (compactar no meio da volta, com 2+
             # chamadas na mesma resposta, apagava irmãs ainda não lidas).
             self._enforce_context(proteger_desde=primeira_da_volta)
+            # Cobertura sincronizada com a compactação: o que saiu do contexto
+            # deixa de contar como "entregue e visível".
+            drop_evicted_coverage(self, read_coverage)
 
             stagnant = stagnant + 1 if sem_novidade else 0
 

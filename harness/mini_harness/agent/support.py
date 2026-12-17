@@ -49,10 +49,12 @@ FERRAMENTAS: list_files, create_directory, read_file(offset/limit), read_files,
 search_text(pattern, path, context), project_map, search_symbols, read_symbol,
 inspect_code(query), write_file, edit_file, batch, run_command.
 
-CONTEXTO LOCAL: o Harness pode anexar resultados determinÃ­sticos do Ã­ndice
-AST, caminhos/linhas explÃ­citos e busca lexical antes da primeira chamada.
-Trate isso como evidÃªncia com origem indicada; busque mais sÃ³ quando faltar
-informaÃ§Ã£o para a tarefa.
+CONTEXTO LOCAL: o Harness pode anexar resultados determinísticos do índice
+AST (inclusive o bloco PLANO ESTRUTURAL), caminhos/linhas explícitos e busca
+lexical antes da primeira chamada. Trate isso como evidência com origem
+indicada: as faixas que já vieram ali contam como lidas — pedi-las de novo é
+volta perdida e volta como LEITURA BLOQUEADA. Busque mais só quando faltar
+informação para a tarefa.
 
 ECONOMIA (cada ida ao modelo reenvia TODO o contexto — picotar uma operação
 por linha é o que estoura crédito e tempo):

@@ -1,0 +1,283 @@
+"""Testes do plano estrutural (AST) que entra antes da 1ª volta ao modelo.
+
+Cobre as três correções do diagnóstico:
+1. busca por AST deixa de ser opcional (o harness consulta o índice quando o
+   contexto lexical sai com 0 símbolos);
+2. as faixas entregues pelo plano entram na cobertura de leitura, então pedir
+   de novo o mesmo trecho é barrado antes de gastar uma volta;
+3. a cobertura não sobrevive à compactação do contexto.
+"""
+
+from __future__ import annotations
+
+import json
+
+from mini_harness.agent import Agent, build_system_prompt
+from mini_harness.agent.context import drop_evicted
+from mini_harness.astplan import (
+    coverage_key,
+    looks_like_code_inspection,
+    plan_inspection,
+    prefetch_reads,
+)
+from mini_harness.codeindex import ProjectIndex
+from mini_harness.shell import Shell
+from mini_harness.tools import ToolBox
+from mini_harness.workspace import Workspace
+
+
+def _project(root):
+    (root / "pkg").mkdir()
+    (root / "pkg" / "service.py").write_text(
+        "def process_request(value):\n"
+        "    sem_novidade = bool(value)\n"
+        "    def validate_nested():\n"
+        "        return sem_novidade\n"
+        "    return validate_nested()\n",
+        encoding="utf-8",
+    )
+
+
+def _index(root):
+    index = ProjectIndex(root)
+    index.refresh()
+    return index
+
+
+# ----------------------------------------------------------------------
+# Detecção
+# ----------------------------------------------------------------------
+
+def test_detecta_pedido_de_inspecao_e_ignora_conversa_solta():
+    assert looks_like_code_inspection(
+        "como funciona o mecanismo de busca por AST?"
+    )
+    assert looks_like_code_inspection("explique process_request em pkg/service.py")
+    assert looks_like_code_inspection("onde fica validate_nested?")
+
+    assert not looks_like_code_inspection("oi, pode me ajudar?")
+    assert not looks_like_code_inspection("escreva um poema sobre o mar")
+    assert not looks_like_code_inspection("")
+    assert not looks_like_code_inspection(None)
+
+
+# ----------------------------------------------------------------------
+# Plano
+# ----------------------------------------------------------------------
+
+def test_plano_detalha_simbolo_com_a_aninhada_e_as_faixas(tmp_path):
+    _project(tmp_path)
+
+    plan = plan_inspection(_index(tmp_path), "explique process_request em pkg/service.py")
+
+    assert plan.matched is True
+    assert "process_request" in plan.text
+    assert "validate_nested" in plan.text  # aninhada via AST
+    assert "--- pkg/service.py:1-5 ---" in plan.text
+    assert ("pkg/service.py", 1, 5) in plan.ranges
+    assert plan.files == ("pkg/service.py",)
+    assert plan.chars == len(plan.text)
+
+
+def test_plano_sem_casamento_lexical_lista_os_simbolos_do_indice(tmp_path):
+    _project(tmp_path)
+
+    plan = plan_inspection(_index(tmp_path), "como funciona o mecanismo de indexação?")
+
+    assert plan.matched is False
+    assert plan.ranges == ()  # listagem não entrega linhas de código
+    assert "process_request" in plan.text
+    assert "validate_nested" in plan.text
+    assert "pkg/service.py" in plan.files
+    assert "sem casamento lexical" in plan.text
+
+
+
+def test_plano_respeita_o_orcamento_de_caracteres(tmp_path):
+    _project(tmp_path)
+
+    plan = plan_inspection(
+        _index(tmp_path), "explique process_request em pkg/service.py", max_chars=900
+    )
+
+    assert plan.chars <= 900
+    assert "cortado pelo orçamento" in plan.text or plan.chars <= 900
+
+
+def test_plano_vazio_sem_arquivos_python(tmp_path):
+    plan = plan_inspection(_index(tmp_path), "explique o mecanismo")
+
+    assert plan.text == ""
+    assert plan.symbols == ()
+    assert prefetch_reads(plan, {}) == []
+
+
+# ----------------------------------------------------------------------
+# Cobertura
+# ----------------------------------------------------------------------
+
+def test_prefetch_nao_devolve_faixa_que_ja_esta_na_cobertura(tmp_path):
+    _project(tmp_path)
+    plan = plan_inspection(_index(tmp_path), "explique process_request em pkg/service.py")
+    coverage: dict[str, list[tuple[int, int]]] = {}
+
+    pendentes = prefetch_reads(plan, coverage)
+
+    assert len(pendentes) == len(plan.ranges) >= 1
+    for item in pendentes:
+        coverage.setdefault(coverage_key(str(item["path"])), []).append(
+            (int(item["start"]), int(item["end"]))
+        )
+
+    assert prefetch_reads(plan, coverage) == []
+
+
+def test_drop_evicted_racha_a_faixa_e_remove_quando_cobre_tudo():
+    coverage = {"pkg/service.py": [(1, 10)]}
+
+    assert drop_evicted(coverage, "pkg/service.py", 3, 5) is True
+    assert coverage["pkg/service.py"] == [(1, 2), (6, 10)]
+
+    # mesma normalização de chave usada pela cobertura do agente
+    assert drop_evicted(coverage, "PKG\\Service.py", 1, 10) is True
+    assert "pkg/service.py" not in coverage
+
+    assert drop_evicted(coverage, "pkg/service.py", 1, 2) is False
+
+
+# ----------------------------------------------------------------------
+# Integração com o turno
+# ----------------------------------------------------------------------
+
+def test_agente_anexa_o_plano_quando_o_contexto_lexical_vem_vazio(tmp_path):
+    _project(tmp_path)
+    prompts: list[str] = []
+
+    class PlanLLM:
+        def complete(self, messages, tools, max_tokens=8000):
+            prompts.append(messages[0]["content"])
+            return {"role": "assistant", "content": "entendido"}
+
+    workspace = Workspace(tmp_path)
+    toolbox = ToolBox(workspace, Shell(workspace), symbol_index=ProjectIndex(tmp_path))
+    result = Agent(
+        PlanLLM(),
+        toolbox,
+        build_system_prompt(tmp_path),
+        context_builder=toolbox.build_context,
+    ).run("como funciona o mecanismo de indexação?")
+
+    assert result.metrics["inspection_plan"] == 1
+    assert result.metrics["context_symbols"] == result.metrics["inspection_plan_symbols"]
+    assert result.metrics["inspection_plan_symbols"] >= 1
+    assert result.metrics["context_chars"] > 0
+    assert result.turns == 1
+    assert "PLANO ESTRUTURAL" in prompts[0]
+    assert "process_request" in prompts[0]
+
+
+def test_agente_nao_duplica_plano_quando_o_contexto_lexical_achou_alvo(tmp_path):
+    _project(tmp_path)
+
+    class OkLLM:
+        def complete(self, messages, tools, max_tokens=8000):
+            return {"role": "assistant", "content": "ok"}
+
+    workspace = Workspace(tmp_path)
+    toolbox = ToolBox(workspace, Shell(workspace), symbol_index=ProjectIndex(tmp_path))
+    result = Agent(
+        OkLLM(),
+        toolbox,
+        build_system_prompt(tmp_path),
+        context_builder=toolbox.build_context,
+    ).run("explique process_request em pkg/service.py")
+
+    assert result.metrics["context_symbols"] >= 1
+    assert result.metrics["inspection_plan"] == 0
+
+
+def test_leitura_da_faixa_que_o_plano_ja_entregou_e_barrada(tmp_path):
+    _project(tmp_path)
+
+    class ReadPlanRangeLLM:
+        def __init__(self):
+            self.calls = 0
+
+        def complete(self, messages, tools, max_tokens=8000):
+            self.calls += 1
+            if self.calls == 1:
+                return {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{
+                        "id": "read-plan-range",
+                        "type": "function",
+                        "function": {
+                            "name": "read_file",
+                            "arguments": json.dumps({
+                                "path": "pkg/service.py", "offset": 1, "limit": 5
+                            }),
+                        },
+                    }],
+                }
+            return {"role": "assistant", "content": "já tenho o contexto"}
+
+    observed: list[str] = []
+    workspace = Workspace(tmp_path)
+    toolbox = ToolBox(workspace, Shell(workspace), symbol_index=ProjectIndex(tmp_path))
+    result = Agent(
+        ReadPlanRangeLLM(),
+        toolbox,
+        build_system_prompt(tmp_path),
+        context_builder=toolbox.build_context,
+        on_tool_result=lambda name, text: observed.append(text),
+    ).run("explique o arquivo service")
+
+    assert result.metrics["inspection_plan_ranges"] >= 1
+    assert observed[0].startswith("LEITURA BLOQUEADA:")
+    assert result.metrics["tool_executions"] == 0
+    assert result.metrics["tool_repeats_blocked"] == 1
+
+
+def test_cobertura_de_leitura_nao_sobrevive_a_compactacao(tmp_path):
+    (tmp_path / "modulo.py").write_text(
+        "\n".join(f"linha_{numero} = {numero}" for numero in range(1, 13)) + "\n",
+        encoding="utf-8",
+    )
+    alvos = [(offset, 1) for offset in range(2, 11)] + [(2, 2)]
+
+    class ManyReadsLLM:
+        def __init__(self):
+            self.calls = 0
+
+        def complete(self, messages, tools, max_tokens=8000):
+            self.calls += 1
+            if self.calls > len(alvos):
+                return {"role": "assistant", "content": "fim"}
+            offset, limit = alvos[self.calls - 1]
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": f"read-{self.calls}",
+                    "type": "function",
+                    "function": {
+                        "name": "read_file",
+                        "arguments": json.dumps({
+                            "path": "modulo.py", "offset": offset, "limit": limit
+                        }),
+                    },
+                }],
+            }
+
+    workspace = Workspace(tmp_path)
+    toolbox = ToolBox(workspace, Shell(workspace))
+    result = Agent(
+        ManyReadsLLM(), toolbox, build_system_prompt(tmp_path), stagnation_limit=5
+    ).run("leia as linhas do módulo")
+
+    # a releitura do trecho que a compactação tirou do contexto é informação
+    # nova (sem isso ela contava como sobreposição, mesmo fora do prompt).
+    assert result.metrics["tool_executions"] == len(alvos)
+    assert result.metrics["read_lines_overlap"] == 0
+    assert result.metrics["read_lines_unique"] == 11

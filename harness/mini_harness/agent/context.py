@@ -11,6 +11,61 @@ from typing import Any
 from typing import Any
 from ..workspace import WorkspaceError
 
+
+def _coverage_key(path: str) -> str:
+    """Mesma normalização de `AgentReadMixin._coverage_path`."""
+    normalized = str(path or "").replace("\\", "/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    return normalized.casefold()
+
+
+def drop_evicted(
+    coverage: dict[str, list[tuple[int, int]]],
+    path: str,
+    start: int,
+    end: int,
+) -> bool:
+    """Remove da cobertura a faixa que saiu do contexto (resultado compactado).
+
+    Sem isso a cobertura continuava dizendo "esse trecho já foi entregue e
+    ainda está visível" depois de a compactação trocar o resultado por um stub:
+    o modelo era barrado ao pedir de volta um trecho que ele já não tinha.
+    Devolve True quando a cobertura mudou.
+    """
+    key = _coverage_key(path)
+    antigas = coverage.get(key)
+
+    if not antigas:
+        return False
+
+    restantes: list[tuple[int, int]] = []
+    mudou = False
+
+    for old_start, old_end in antigas:
+        if old_end < start or old_start > end:
+            restantes.append((old_start, old_end))
+            continue
+
+        mudou = True
+
+        if old_start < start:
+            restantes.append((old_start, start - 1))
+
+        if old_end > end:
+            restantes.append((end + 1, old_end))
+
+    if not mudou:
+        return False
+
+    if restantes:
+        coverage[key] = restantes
+    else:
+        coverage.pop(key, None)
+
+    return True
+
+
 class AgentContextMixin:
     def _live_tool_results(self) -> int:
         """Quantos resultados de ferramenta ainda estão inteiros no contexto."""
@@ -114,6 +169,43 @@ class AgentContextMixin:
             for path, signature in versions.values()
         )
 
+    def _ranges_of_result(self, ident: str, content: str) -> list[tuple[str, int, int]]:
+        """Faixas de linhas que UM resultado de ferramenta entregava ao modelo.
+
+        Reusa `_record_metrics` (o mesmo parser usado para medir cobertura):
+        o que ele anota num dicionário descartável são exatamente as linhas que
+        aquele texto mostrava.
+        """
+        call = self._call_arguments.get(ident)
+
+        if call is None:
+            return []
+
+        name, arguments = call
+        scratch = {
+            "tool_output_chars": 0,
+            "search_requests": 0,
+            "read_requests": 0,
+            "read_lines_requested": 0,
+            "read_lines_unique": 0,
+            "read_lines_overlap": 0,
+        }
+        cobertura: dict[str, list[tuple[int, int]]] = {}
+
+        try:
+            self._record_metrics(
+                name, arguments, content, scratch, cobertura,
+                include_output_chars=False,
+            )
+        except Exception:
+            return []
+
+        return [
+            (path, start, end)
+            for path, ranges in cobertura.items()
+            for start, end in ranges
+        ]
+
     def _compact(self, manter: int, proteger_desde: int | None = None) -> None:
         """Compacta o contexto: só os últimos `manter` resultados ficam inteiros.
 
@@ -143,6 +235,12 @@ class AgentContextMixin:
             ident = message.get("tool_call_id") or ""
             nome = self._tool_names.get(ident, "ferramenta")
             chave = self._call_keys.get(ident)
+
+            evicted = getattr(self, "_evicted_ranges", None)
+            if evicted is None:
+                evicted = []
+                self._evicted_ranges = evicted
+            evicted.extend(self._ranges_of_result(ident, conteudo))
 
             if chave is not None:
                 self._stubbed_keys.add(chave)
