@@ -25,7 +25,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import IO, Any
 
-from ..agent import Agent, brief, build_system_prompt
+from ..agent import SOFT_STOPS, Agent, brief, build_system_prompt
 from ..bus import Channel
 from ..config import Config
 from ..llm import OpenRouterLLM
@@ -51,6 +51,17 @@ from .protocol import (
 
 class PluginError(RuntimeError):
     """Plugin ausente ou inválido."""
+
+
+# Margem (segundos) antes do `turn_timeout` em que o agente fecha o turno
+# sozinho. Sem isso o supervisor mata o worker (HTTP 504) e a resposta se
+# perde — o agente terminando antes, o que ele já apurou é salvo.
+TURN_MARGIN = 25.0
+
+
+def turn_deadline(turn_timeout: float) -> float:
+    """`time.monotonic()` em que o agente deve parar (folga para responder)."""
+    return time.monotonic() + max(5.0, float(turn_timeout) - TURN_MARGIN)
 
 
 def policy(auto: bool, allow_dangerous: bool):
@@ -563,6 +574,7 @@ class Runner:
             max_tokens=self.config.max_tokens,
             max_tool_chars=self.config.max_tool_chars,
             tool_keep_full=self.config.tool_keep_full,
+            deadline=turn_deadline(self.config.turn_timeout),
             on_tool_result=on_tool_result,
             bus=channel,
             histories=job.get("histories") or {},
@@ -671,6 +683,7 @@ class Runner:
             max_tokens=self.config.max_tokens,
             max_tool_chars=self.config.max_tool_chars,
             tool_keep_full=self.config.tool_keep_full,
+            deadline=turn_deadline(self.config.turn_timeout),
             on_tool_result=on_tool_result,
             on_iteration=progress.iteration,
             on_tool_call=progress.tool_start,
@@ -685,14 +698,19 @@ class Runner:
 
         result = agent.run(job.get("message") or "")
 
+        # Parada "macias" (só-leitura, estagnado, prazo do turno) não são falha:
+        # o turno termina com uma resposta explicando o motivo.
+        ok = result.completed or result.stopped_reason in SOFT_STOPS
+
         return {
             "type": MSG_RESULT,
             "id": job.get("id"),
-            "ok": result.completed,
+            "ok": ok,
             "reply": result.final_message,
             "events": events,
             "usage": result.usage,
-            "error": None if result.completed else self._error_text(result),
+            "stopped_reason": result.stopped_reason,
+            "error": None if ok else self._error_text(result),
             "worker_pid": os.getpid(),
         }
 

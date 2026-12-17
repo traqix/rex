@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -13,6 +15,13 @@ from .tools import ToolBox
 STOP_COMPLETED = "completed"
 STOP_MAX_TURNS = "max_turns"
 STOP_LLM_ERROR = "llm_error"
+# Paradas "macias": o turno termina com uma resposta explicando o motivo
+# (não é falha — o serviço devolve isso como turno concluído).
+STOP_READ_ONLY = "read_only_limit"
+STOP_STALLED = "stalled"
+STOP_DEADLINE = "deadline"
+
+SOFT_STOPS = frozenset({STOP_READ_ONLY, STOP_STALLED, STOP_DEADLINE})
 
 # Orçamento de contexto (ver Config.max_tool_chars / Config.tool_keep_full).
 TOOL_KEEP_FULL = 4
@@ -24,10 +33,45 @@ READ_ONLY_NUDGE_AFTER = 12
 # Ferramentas que mudam algum estado (o resto é leitura).
 WRITE_TOOLS = frozenset({"write_file", "edit_file", "create_directory", "run_command"})
 
+# Parada dura do turno quando só há leitura (conta iterações seguidas de
+# leitura depois do primeiro aviso: 12 + 12).
+READ_ONLY_HARD_STOP = 2 * READ_ONLY_NUDGE_AFTER
+
+# Iterações seguidas sem informação nova (ferramenta repetida ou comando
+# bloqueado) antes de parar — é o que evita 100 iterações sem efeito.
+STALL_LIMIT = 6
+
 REPEAT_TOOL_MESSAGE = (
     "Você já chamou {name} com estes mesmos argumentos nesta mensagem e o "
     "resultado está acima no histórico — repetir não muda nada. Use outro "
     "argumento, faça a mudança (write_file/edit_file) ou responda ao usuário."
+)
+
+DUPLICATE_RESULT_MESSAGE = (
+    "Resultado idêntico ao de uma chamada anterior nesta mensagem ({name}): "
+    "nada mudou. Não repita — faça a mudança (write_file/edit_file) ou "
+    "responda ao usuário."
+)
+
+# Resultados menores que isso não contam como "repetidos" (um comando sem
+# saída devolve sempre o mesmo "EXIT CODE: 0 / STDOUT vazio").
+DUPLICATE_MIN_CHARS = 40
+
+READ_ONLY_STOP_MESSAGE = (
+    "Parei: foram {turns} iterações seguidas só lendo/listando, sem nenhuma "
+    "escrita, edição ou comando que mudasse algo. Diga o que já apurou e o "
+    "que falta decidir — ou faça a mudança na próxima mensagem."
+)
+
+STALLED_STOP_MESSAGE = (
+    "Parei: {turns} iterações seguidas sem informação nova (ferramenta "
+    "repetida ou comando bloqueado). O que já foi apurado está no histórico; "
+    "diga o que falta ou peça autorização para o comando bloqueado."
+)
+
+DEADLINE_STOP_MESSAGE = (
+    "Parei antes do limite de tempo do turno para não ser cortado no meio. "
+    "O que já foi feito está no histórico — peça para continuar de onde parou."
 )
 
 READ_ONLY_NUDGE_MESSAGE = (
@@ -36,6 +80,13 @@ READ_ONLY_NUDGE_MESSAGE = (
     "(write_file/edit_file/create_directory/run_command) ou responda ao "
     "usuário explicando o que falta."
 )
+
+
+def _with_note(last_text: str, note: str) -> str:
+    """Junta o que o modelo já disse com a explicação da parada."""
+    texto = (last_text or "").strip()
+
+    return f"{texto}\n\n{note}" if texto else note
 
 
 def clip_tool_output(text: str, limit: int | None) -> str:
@@ -145,6 +196,7 @@ class Agent:
         max_tokens: int = 8000,
         max_tool_chars: int | None = None,
         tool_keep_full: int = TOOL_KEEP_FULL,
+        deadline: float | None = None,
         on_assistant: Optional[OnAssistant] = None,
         on_tool_result: Optional[OnToolResult] = None,
         on_error: Optional[OnError] = None,
@@ -162,6 +214,10 @@ class Agent:
         # no prompt e quantos ficam inteiros (os antigos viram stub).
         self.max_tool_chars = int(max_tool_chars) if max_tool_chars else None
         self.tool_keep_full = max(0, int(tool_keep_full))
+        # `time.monotonic()` em que o turno deve parar (None = sem prazo).
+        # Assim o agente fecha com uma resposta em vez de ser morto pelo
+        # timeout do serviço (504) no meio do trabalho.
+        self.deadline = deadline
         self.on_assistant = on_assistant
         self.on_tool_result = on_tool_result
         self.on_error = on_error
@@ -243,8 +299,12 @@ class Agent:
         # Trava de loop: mesma ferramenta com os mesmos argumentos não roda
         # duas vezes dentro da mesma mensagem.
         seen_calls: set[tuple[str, str]] = set()
+        # Resultados já devolvidos nesta mensagem (digest -> nome da ferramenta):
+        # o mesmo texto de novo = nenhuma informação nova.
+        seen_results: dict[str, str] = {}
         read_only = 0
         nudged = False
+        stalled = 0
 
         def add_usage(message: dict[str, Any]) -> None:
             counters = message.get("usage")
@@ -262,6 +322,17 @@ class Agent:
                     turns=turn,
                     final_message=last_text,
                     stopped_reason=STOP_MAX_TURNS,
+                    tool_calls=executed,
+                    usage=usage,
+                )
+
+            # Prazo do turno: melhor fechar com resposta do que ser morto pelo
+            # timeout do serviço (o worker é descartado e a resposta se perde).
+            if self.deadline is not None and time.monotonic() >= self.deadline:
+                return RunResult(
+                    turns=turn,
+                    final_message=_with_note(last_text, DEADLINE_STOP_MESSAGE),
+                    stopped_reason=STOP_DEADLINE,
                     tool_calls=executed,
                     usage=usage,
                 )
@@ -309,6 +380,8 @@ class Agent:
                     usage=usage,
                 )
 
+            novo = False  # esta iteração trouxe alguma informação nova?
+
             for call in calls:
                 call_id, name, raw_arguments = self._read_call(call)
                 arguments, parse_error = self._parse_arguments(raw_arguments)
@@ -333,6 +406,23 @@ class Agent:
                                 pass
 
                         result = self.toolbox.execute(name, arguments)
+
+                        texto = str(result)
+                        digest = hashlib.sha1(
+                            texto.encode("utf-8", errors="replace")
+                        ).hexdigest()
+
+                        if (
+                            len(texto) >= DUPLICATE_MIN_CHARS
+                            and digest in seen_results
+                        ):
+                            # Comando diferente, resultado idêntico: nada de
+                            # novo (ex.: mesmo arquivo relido, mesmo comando
+                            # bloqueado de novo).
+                            result = DUPLICATE_RESULT_MESSAGE.format(name=name)
+                        else:
+                            seen_results[digest] = name
+                            novo = True
 
                 executed.append(name)
 
@@ -371,6 +461,33 @@ class Agent:
                         "role": "user",
                         "content": READ_ONLY_NUDGE_MESSAGE.format(turns=turn),
                     }
+                )
+
+            # Nada novo nesta iteração (repetida ou bloqueada)? Conta e, se
+            # insistir, para o turno com uma resposta em vez de insistir 100x.
+            stalled = 0 if novo else stalled + 1
+
+            if stalled >= STALL_LIMIT:
+                return RunResult(
+                    turns=turn,
+                    final_message=_with_note(
+                        last_text, STALLED_STOP_MESSAGE.format(turns=stalled)
+                    ),
+                    stopped_reason=STOP_STALLED,
+                    tool_calls=executed,
+                    usage=usage,
+                )
+
+            # Passou do teto duro de leitura: fecha aqui (o aviso já foi dado).
+            if read_only >= READ_ONLY_HARD_STOP:
+                return RunResult(
+                    turns=turn,
+                    final_message=_with_note(
+                        last_text, READ_ONLY_STOP_MESSAGE.format(turns=turn)
+                    ),
+                    stopped_reason=STOP_READ_ONLY,
+                    tool_calls=executed,
+                    usage=usage,
                 )
 
     # ------------------------------------------------------------------

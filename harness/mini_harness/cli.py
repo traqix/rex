@@ -11,7 +11,13 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import __version__
-from .agent import Agent, STOP_LLM_ERROR, STOP_MAX_TURNS, build_system_prompt
+from .agent import (
+    SOFT_STOPS,
+    Agent,
+    STOP_LLM_ERROR,
+    STOP_MAX_TURNS,
+    build_system_prompt,
+)
 from .chatinput import describe_message, read_message
 from .config import Config, ConfigError, HARNESS_DIR
 from .llm import LLM, OpenRouterLLM
@@ -299,6 +305,9 @@ def repl(
                 "(use --max-turns 0 para rodar sem limite)."
             )
         elif result.stopped_reason == STOP_LLM_ERROR:
+            out("\n" + result.final_message)
+        elif result.stopped_reason in SOFT_STOPS:
+            # só-leitura / estagnado / prazo: a resposta já explica a parada
             out("\n" + result.final_message)
 
 

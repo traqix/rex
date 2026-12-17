@@ -518,11 +518,15 @@ def test_agente_recusa_mensagem_vazia(tmp_path):
 
 
 def test_agente_sem_limite_de_iteracoes_por_padrao(tmp_path):
+    # Cada iteração com argumento diferente (a trava de repetição não entra):
+    # o que está sob teste é não existir teto de iterações.
     respostas = [
         {
             "role": "assistant",
             "content": "",
-            "tool_calls": [tool_call(f"c{indice}", "list_files", {"path": "."})],
+            "tool_calls": [
+                tool_call(f"c{indice}", "create_directory", {"path": f"d{indice}"})
+            ],
         }
         for indice in range(45)
     ]
@@ -530,13 +534,14 @@ def test_agente_sem_limite_de_iteracoes_por_padrao(tmp_path):
 
     agent, llm = make_agent(tmp_path, *respostas)
 
-    result = agent.run("liste muitas vezes")
+    result = agent.run("crie muitas pastas")
 
     assert agent.max_turns is None
     assert result.completed is True
     assert result.turns == 46           # passou de 30: não há limite
     assert len(llm.calls) == 46
-    assert result.tool_calls == ["list_files"] * 45
+    assert result.tool_calls == ["create_directory"] * 45
+    assert (tmp_path / "d44").is_dir()
 
 
 def test_agente_com_limite_explicito_ainda_para(tmp_path):
