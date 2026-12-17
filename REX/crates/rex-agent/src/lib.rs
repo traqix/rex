@@ -4,8 +4,10 @@
 //! busca lexical e paginas web citadas entram em `messages[0]` antes da primeira volta.
 
 pub mod anticipate;
+pub mod events;
 pub mod prompt;
 pub mod turn;
 
 pub use anticipate::{anticipate, Anticipation};
+pub use events::TurnEvent;
 pub use turn::{Agent, Metrics, TurnOutcome};

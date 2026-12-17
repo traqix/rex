@@ -390,6 +390,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "rex-service"
+version = "0.1.0"
+dependencies = [
+ "rex-agent",
+ "rex-budget",
+ "rex-core",
+ "rex-index",
+ "rex-llm",
+ "rex-tools",
+ "rex-web",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "rex-tools"
 version = "0.1.0"
 dependencies = [

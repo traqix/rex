@@ -1,0 +1,136 @@
+//! Casca grafica (Tauri) do REX.
+//!
+//! **Fina de proposito**: toda a logica vive em `rex-service` (com testes proprios).
+//! Aqui so existe a ponte: comando -> `TurnService` -> evento para a janela.
+
+use std::sync::Arc;
+
+use rex_core::{LlmClient, RexConfig};
+use rex_llm::OpenRouterClient;
+use rex_service::{IndexStatus, LlmSource, TurnReport, TurnService};
+use tauri::{Emitter, State};
+
+/// Informacoes que a janela mostra no cabecalho.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct AppInfo {
+    pub version: String,
+    pub workspace: String,
+    pub model: String,
+    pub web_enabled: bool,
+    pub turn_ceiling: Option<u32>,
+}
+
+/// Fonte de modelo de producao: um cliente novo por turno (a chave vem do ambiente).
+fn real_llm() -> Arc<dyn LlmSource> {
+    Arc::new(|| -> Box<dyn LlmClient> { Box::new(OpenRouterClient::from_env()) })
+}
+
+/// Monta o servico (separado para permitir teste sem abrir janela).
+pub fn build_service(cfg: RexConfig, llm: Arc<dyn LlmSource>) -> Arc<TurnService> {
+    Arc::new(TurnService::with_default_shell(cfg, llm))
+}
+
+#[tauri::command]
+fn info(svc: State<'_, Arc<TurnService>>) -> AppInfo {
+    let cfg = svc.cfg();
+    AppInfo {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        workspace: cfg.workspace.display().to_string(),
+        model: cfg.model.clone(),
+        web_enabled: cfg.web_enabled,
+        turn_ceiling: cfg.effective_turn_ceiling(),
+    }
+}
+
+#[tauri::command]
+fn index_status(svc: State<'_, Arc<TurnService>>) -> IndexStatus {
+    svc.index_status()
+}
+
+/// Botao "parar": a bandeira e lida no topo da volta seguinte.
+#[tauri::command]
+fn cancel_turn(svc: State<'_, Arc<TurnService>>) -> bool {
+    svc.cancel()
+}
+
+/// Roda um turno fora da thread da interface e transmite o progresso por evento.
+///
+/// `async` + `spawn_blocking`: a janela continua respondendo enquanto o turno roda
+/// (a chamada ao modelo e o shell sao bloqueantes).
+#[tauri::command]
+async fn run_turn(
+    query: String,
+    app: tauri::AppHandle,
+    svc: State<'_, Arc<TurnService>>,
+) -> Result<TurnReport, String> {
+    // Recusa cedo: sem isso um segundo clique ocuparia uma thread de bloqueio so para
+    // receber o mesmo erro do servico.
+    if svc.is_running() {
+        return Err("ja existe um turno em andamento".to_string());
+    }
+    let svc = Arc::clone(&svc);
+    let handle = tauri::async_runtime::spawn_blocking(move || {
+        svc.run_turn(&query, move |event| {
+            let _ = app.emit("turn-event", event);
+        })
+    });
+    match handle.await {
+        Ok(Ok(report)) => Ok(report),
+        Ok(Err(e)) => Err(e.to_string()),
+        Err(e) => Err(format!("turno abortou: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rex_llm::ScriptedLlm;
+    use rex_service::TurnService;
+    use rex_tools::FakeShell;
+
+    /// A ponte que a janela usa: `build_service` + `run_turn` com stream de evento.
+    #[test]
+    fn a_casca_roda_um_turno_e_emite_eventos() {
+        let llm: Arc<dyn LlmSource> = Arc::new(|| -> Box<dyn LlmClient> {
+            Box::new(ScriptedLlm::new(vec![ScriptedLlm::answer("ok da janela")]))
+        });
+        let svc = TurnService::new(RexConfig::default(), llm, Arc::new(FakeShell::ok("ok")));
+        let vistos = Arc::new(std::sync::Mutex::new(0usize));
+        let bag = Arc::clone(&vistos);
+        let report = svc
+            .run_turn("oi", move |_| *bag.lock().unwrap() += 1)
+            .expect("turno");
+        assert_eq!(report.answer, "ok da janela");
+        assert!(*vistos.lock().unwrap() >= 2, "esperava eventos de progresso");
+    }
+
+    /// `build_service` usa o shell de verdade, mas nao executa nada sem tool call.
+    #[test]
+    fn build_service_monta_com_a_config_recebida() {
+        let llm: Arc<dyn LlmSource> = Arc::new(|| -> Box<dyn LlmClient> {
+            Box::new(ScriptedLlm::new(vec![ScriptedLlm::answer("x")]))
+        });
+        let mut cfg = RexConfig::default();
+        cfg.model = "teste/modelo".to_string();
+        let svc = build_service(cfg, llm);
+        assert_eq!(svc.cfg().model, "teste/modelo");
+        assert!(!svc.is_running());
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let cfg = RexConfig::default().with_env();
+    let svc = build_service(cfg, real_llm());
+
+    tauri::Builder::default()
+        .manage(svc)
+        .invoke_handler(tauri::generate_handler![
+            info,
+            index_status,
+            cancel_turn,
+            run_turn
+        ])
+        .run(tauri::generate_context!())
+        .expect("falha ao iniciar a janela do REX");
+}

@@ -10,6 +10,7 @@ members = [
   "crates/rex-agent",
   "crates/rex-llm",
   "crates/rex-cli",
+  "crates/rex-service",
 ]
 # O app Tauri fica fora do workspace para que `cargo test` nao baixe o stack grafico.
 exclude = ["apps/rex-desktop", ".probe"]
@@ -35,3 +36,4 @@ rex-web = { path = "crates/rex-web" }
 rex-tools = { path = "crates/rex-tools" }
 rex-agent = { path = "crates/rex-agent" }
 rex-llm = { path = "crates/rex-llm" }
+rex-service = { path = "crates/rex-service" }

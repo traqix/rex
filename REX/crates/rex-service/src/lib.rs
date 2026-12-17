@@ -1,0 +1,9 @@
+//! `rex-service` - a camada que a casca grafica (Tauri, CLI) chama.
+//!
+//! Nao conhece janela nem HTTP: recebe um `RexConfig`, fabrica o agente de cada turno,
+//! transmite o stream de `TurnEvent` e expoe o cancelamento. Todo o resto do chassi
+//! continua igual - este crate e so o ponto de entrada "de fora".
+
+pub mod service;
+
+pub use service::{IndexStatus, LlmSource, TurnReport, TurnService};

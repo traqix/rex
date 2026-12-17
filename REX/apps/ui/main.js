@@ -1,0 +1,95 @@
+// Front sem build: usa o global do Tauri (withGlobalTauri: true).
+const { invoke } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
+
+const $ = (id) => document.getElementById(id);
+const log = $("log");
+
+function line(text, cls) {
+  const div = document.createElement("div");
+  if (cls) div.className = cls;
+  div.textContent = text;
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+}
+
+function describe(ev) {
+  switch (ev.kind) {
+    case "anticipated":
+      return `antecipação: ${ev.chars} chars, ${ev.files} arquivo(s), ${ev.web} url(s)`;
+    case "round_started":
+      return `volta ${ev.round}`;
+    case "compacted":
+      return `compactação: ${ev.dropped} resultado(s) estigado(s)`;
+    case "tool_called":
+      return `  → ${ev.name} (${ev.args_chars} chars de args)`;
+    case "tool_done":
+      return `  ← ${ev.name}${ev.blocked ? " [bloqueada]" : ""}${ev.novelty ? " [novidade]" : ""}`;
+    case "stopped":
+      return `parada: ${ev.reason}`;
+    default:
+      return JSON.stringify(ev);
+  }
+}
+
+function showMetrics(m) {
+  $("m-rounds").textContent = m.rounds;
+  $("m-calls").textContent = m.model_calls;
+  $("m-tools").textContent = m.tool_calls;
+  $("m-blocked").textContent = m.tool_blocked;
+  $("m-ant").textContent = `${m.anticipated_chars} chars`;
+  $("m-tokens").textContent = `${m.prompt_tokens}+${m.completion_tokens}`;
+}
+
+function setRunning(running) {
+  $("send").disabled = running;
+  $("stop").disabled = !running;
+  $("query").disabled = running;
+}
+
+async function refreshHeader() {
+  try {
+    const info = await invoke("info");
+    $("meta").textContent =
+      `v${info.version} · ${info.workspace} · ${info.model}` +
+      ` · web ${info.web_enabled ? "on" : "off"}` +
+      ` · teto ${info.turn_ceiling ?? "sem teto"}`;
+    const st = await invoke("index_status");
+    $("st-files").textContent = st.files;
+    $("st-src").textContent = st.source_files;
+    $("st-sym").textContent = st.symbols;
+  } catch (e) {
+    $("meta").textContent = `erro: ${e}`;
+  }
+}
+
+async function send() {
+  const query = $("query").value.trim();
+  if (!query) return;
+  setRunning(true);
+  log.textContent = "";
+  line(`> ${query}`, "answer");
+  try {
+    const report = await invoke("run_turn", { query });
+    showMetrics(report.metrics);
+    line(report.answer, "answer");
+    line(`parada: ${report.stop} · ${report.events} eventos`, "stop");
+  } catch (e) {
+    line(`falhou: ${e}`, "stop");
+  } finally {
+    setRunning(false);
+    $("query").value = "";
+    $("query").focus();
+  }
+}
+
+window.addEventListener("DOMContentLoaded", async () => {
+  await listen("turn-event", (msg) => line(describe(msg.payload), "ev"));
+  $("send").addEventListener("click", send);
+  $("stop").addEventListener("click", () => invoke("cancel_turn"));
+  $("query").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) send();
+  });
+  await refreshHeader();
+  $("query").focus();
+});

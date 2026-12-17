@@ -1,0 +1,308 @@
+//! Servico de turnos: um turno por vez, com stream de eventos e cancelamento.
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+
+use rex_agent::{Agent, Metrics, TurnEvent};
+use rex_budget::meter::StopReason;
+use rex_core::{LlmClient, RexConfig, RexError, RexResult, ShellRunner};
+use rex_index::Index;
+use rex_tools::registry::ToolContext;
+use rex_tools::StdShell;
+
+/// Quem fabrica o cliente do modelo para cada turno (a casca injeta o provedor).
+pub trait LlmSource: Send + Sync {
+    fn create(&self) -> Box<dyn LlmClient>;
+}
+
+impl<F> LlmSource for F
+where
+    F: Fn() -> Box<dyn LlmClient> + Send + Sync,
+{
+    fn create(&self) -> Box<dyn LlmClient> {
+        self()
+    }
+}
+
+/// Raiz, arquivos e simbolos do workspace indexado.
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct IndexStatus {
+    pub root: String,
+    pub files: usize,
+    pub source_files: usize,
+    pub symbols: usize,
+}
+
+/// Resultado de um turno, com o que a interface precisa mostrar.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct TurnReport {
+    pub answer: String,
+    pub stop: StopReason,
+    pub metrics: Metrics,
+    /// Quantos eventos foram emitidos no stream (prova de que a UI recebeu progresso).
+    pub events: usize,
+}
+
+/// Toda a API da casca grafica. Clonavel: cada clone compartilha o mesmo estado.
+#[derive(Clone)]
+pub struct TurnService {
+    cfg: RexConfig,
+    llm: Arc<dyn LlmSource>,
+    shell: Arc<dyn ShellRunner + Send + Sync>,
+    cancel: Arc<AtomicBool>,
+    running: Arc<AtomicBool>,
+}
+
+impl TurnService {
+    pub fn new(
+        cfg: RexConfig,
+        llm: Arc<dyn LlmSource>,
+        shell: Arc<dyn ShellRunner + Send + Sync>,
+    ) -> Self {
+        Self {
+            cfg,
+            llm,
+            shell,
+            cancel: Arc::new(AtomicBool::new(false)),
+            running: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Casca de producao: shell de verdade.
+    pub fn with_default_shell(cfg: RexConfig, llm: Arc<dyn LlmSource>) -> Self {
+        Self::new(cfg, llm, Arc::new(StdShell) as Arc<dyn ShellRunner + Send + Sync>)
+    }
+
+    pub fn cfg(&self) -> &RexConfig {
+        &self.cfg
+    }
+
+    pub fn running_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.running)
+    }
+
+    /// Injeta a flag de cancelamento (a casca pode querer a mesma flag em varios lugares).
+    pub fn with_cancel_flag(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.cancel = flag;
+        self
+    }
+
+    /// Flag de cancelamento compartilhada (usada por testes e pela casca grafica).
+    pub fn cancel_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cancel)
+    }
+
+    /// Estado do indice para o painel (nunca falha: workspace ilegivel = zeros).
+    pub fn index_status(&self) -> IndexStatus {
+        let index = Index::build(&self.cfg.workspace).unwrap_or_default();
+        IndexStatus {
+            root: self.cfg.workspace.display().to_string(),
+            files: index.stats.files,
+            source_files: index.stats.source_files,
+            symbols: index.stats.symbols,
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::SeqCst)
+    }
+
+    /// Pede parada. Devolve `true` se havia um turno em andamento para parar.
+    pub fn cancel(&self) -> bool {
+        let was = self.running.load(Ordering::SeqCst);
+        self.cancel.store(true, Ordering::SeqCst);
+        was
+    }
+
+    /// Roda um turno **bloqueante**, emitindo eventos para `sink`.
+    /// Recusa se ja houver turno em andamento (um turno por vez).
+    pub fn run_turn<S>(&self, query: &str, sink: S) -> RexResult<TurnReport>
+    where
+        S: FnMut(&TurnEvent) + Send + 'static,
+    {
+        if self.running.swap(true, Ordering::SeqCst) {
+            return Err(RexError::Tool("ja existe um turno em andamento".to_string()));
+        }
+        self.cancel.store(false, Ordering::SeqCst);
+        let out = self.run_inner(query, sink);
+        self.running.store(false, Ordering::SeqCst);
+        out
+    }
+
+    fn run_inner<S>(&self, query: &str, sink: S) -> RexResult<TurnReport>
+    where
+        S: FnMut(&TurnEvent) + Send + 'static,
+    {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let sink = Arc::new(Mutex::new(sink));
+        let observer = {
+            let counter = Arc::clone(&counter);
+            let sink = Arc::clone(&sink);
+            Arc::new(move |event: &TurnEvent| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                if let Ok(mut f) = sink.lock() {
+                    f(event);
+                }
+            })
+        };
+
+        let tools =
+            ToolContext::new(self.cfg.clone(), rex_web::default_fetcher(), self.shell.clone());
+        let mut agent = Agent::new(self.cfg.clone(), self.llm.create(), tools)
+            .with_cancel(Arc::clone(&self.cancel))
+            .with_observer(observer);
+        let outcome = agent.run_turn(query)?;
+        Ok(TurnReport {
+            answer: outcome.answer,
+            stop: outcome.stop,
+            metrics: outcome.metrics,
+            events: counter.load(Ordering::SeqCst),
+        })
+    }
+
+    /// Roda o turno numa thread propria. A UI continua respondendo enquanto isso.
+    pub fn spawn_turn<S>(&self, query: impl Into<String>, sink: S) -> JoinHandle<RexResult<TurnReport>>
+    where
+        S: FnMut(&TurnEvent) + Send + 'static,
+    {
+        let svc = self.clone();
+        let query = query.into();
+        std::thread::spawn(move || svc.run_turn(&query, sink))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rex_core::{LlmRequest, LlmResponse, ToolCall, Usage};
+    use rex_llm::ScriptedLlm;
+    use rex_tools::FakeShell;
+
+    fn source(script: Vec<LlmResponse>) -> Arc<dyn LlmSource> {
+        let script = Arc::new(Mutex::new(Some(script)));
+        Arc::new(move || -> Box<dyn LlmClient> {
+            let s = script.lock().unwrap().take().unwrap_or_default();
+            Box::new(ScriptedLlm::new(s))
+        })
+    }
+
+    fn service(script: Vec<LlmResponse>) -> TurnService {
+        TurnService::new(
+            RexConfig::default(),
+            source(script),
+            Arc::new(FakeShell::ok("ok")),
+        )
+    }
+
+    #[test]
+    fn turno_emite_stream_de_eventos_e_volta_metricas() {
+        let svc = service(vec![
+            ScriptedLlm::tool_turn(
+                "lendo",
+                vec![ToolCall {
+                    id: "c1".into(),
+                    name: "read_file".into(),
+                    args: serde_json::json!({"path": "Cargo.toml"}),
+                }],
+            ),
+            ScriptedLlm::answer("pronto"),
+        ]);
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let bag = Arc::clone(&seen);
+        let report = svc
+            .run_turn("leia Cargo.toml", move |ev| {
+                bag.lock().unwrap().push(format!("{ev:?}"));
+            })
+            .expect("turno");
+
+        assert_eq!(report.stop, StopReason::Completed);
+        assert_eq!(report.answer, "pronto");
+        assert_eq!(report.metrics.rounds, 2);
+        assert!(report.events >= 4, "eventos={}", report.events);
+
+        let seen = seen.lock().unwrap();
+        assert!(seen.iter().any(|e| e.contains("Anticipated")));
+        assert!(seen.iter().any(|e| e.contains("RoundStarted")));
+        assert!(seen.iter().any(|e| e.contains("ToolCalled") && e.contains("read_file")));
+        assert!(seen.iter().any(|e| e.contains("ToolDone")));
+    }
+
+    #[test]
+    fn cancelar_encerra_o_turno_na_proxima_volta() {
+        /// Modelo que sempre pede ferramenta e, na 1a chamada, aciona o cancelamento.
+        struct CancelaNoMeio {
+            flag: Arc<AtomicBool>,
+            calls: AtomicUsize,
+        }
+        impl LlmClient for CancelaNoMeio {
+            fn complete(&self, _req: &LlmRequest) -> RexResult<LlmResponse> {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    self.flag.store(true, Ordering::SeqCst);
+                }
+                Ok(LlmResponse {
+                    content: "loop".into(),
+                    tool_calls: vec![ToolCall {
+                        id: format!("c{n}"),
+                        name: "list_files".into(),
+                        args: serde_json::json!({"path": "."}),
+                    }],
+                    usage: Usage { prompt_tokens: 1, completion_tokens: 1 },
+                })
+            }
+        }
+
+        // A flag e a MESMA do servico: o modelo aciona exatamente o que o turno le.
+        let flag = Arc::new(AtomicBool::new(false));
+        let llm_flag = Arc::clone(&flag);
+        let llm: Arc<dyn LlmSource> = Arc::new(move || -> Box<dyn LlmClient> {
+            Box::new(CancelaNoMeio {
+                flag: Arc::clone(&llm_flag),
+                calls: AtomicUsize::new(0),
+            })
+        });
+        let svc = TurnService::new(RexConfig::default(), llm, Arc::new(FakeShell::ok("ok")))
+            .with_cancel_flag(flag);
+
+        let report = svc.run_turn("faca algo", |_| {}).expect("turno");
+        assert_eq!(report.stop, StopReason::Cancelled);
+        // O cancelamento e checado no topo da volta: 1 volta executada, a 2a ja para.
+        assert_eq!(report.metrics.rounds, 1, "parou na volta seguinte ao pedido");
+    }
+
+    #[test]
+    fn recusa_segundo_turno_enquanto_um_esta_rodando() {
+        let svc = service(vec![ScriptedLlm::answer("ok")]);
+        svc.running.store(true, Ordering::SeqCst);
+        let err = svc.run_turn("x", |_| {}).unwrap_err().to_string();
+        assert!(err.contains("turno em andamento"), "{err}");
+        svc.running.store(false, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn index_status_le_o_workspace() {
+        let dir = std::env::temp_dir().join(format!("rex_svc_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.rs"), "pub fn hello() {}\n").unwrap();
+        let svc = TurnService::new(
+            RexConfig::new(&dir),
+            source(vec![]),
+            Arc::new(FakeShell::ok("ok")),
+        );
+        let st = svc.index_status();
+        assert!(st.files >= 1, "{st:?}");
+        assert_eq!(st.symbols, 1);
+        assert!(st.source_files >= 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn spawn_turn_devolve_o_relatorio_em_outra_thread() {
+        let svc = service(vec![ScriptedLlm::answer("de thread")]);
+        let handle = svc.spawn_turn("oi", |_| {});
+        let report = handle.join().expect("join").expect("turno");
+        assert_eq!(report.answer, "de thread");
+        assert!(!svc.is_running());
+    }
+}

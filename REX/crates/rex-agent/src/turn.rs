@@ -3,6 +3,9 @@
 //! Espelha `agent/turn.py` do harness Python, mas com as portas injetadas: o loop nao
 //! conhece HTTP, shell nem disco (§ADRs 006/007).
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
 use rex_budget::compaction::compact_history;
 use rex_budget::meter::{BudgetMeter, Limits, StopReason};
 use rex_core::message::{Grant, Message, Role, ToolCall};
@@ -13,6 +16,7 @@ use rex_readstate::policy::GrantRecord;
 use rex_tools::registry::{ToolContext, ToolOutput};
 
 use crate::anticipate::anticipate;
+use crate::events::TurnEvent;
 use crate::prompt::system_prompt;
 
 /// Metricas do turno (vão para o log e para o resumo).
@@ -43,11 +47,37 @@ pub struct Agent {
     pub cfg: RexConfig,
     pub llm: Box<dyn LlmClient>,
     pub tools: ToolContext,
+    /// Cancelamento externo (casca grafica); checado no topo de cada volta.
+    pub cancel: Option<Arc<AtomicBool>>,
+    /// Observador de progresso. `None` = custo zero.
+    pub observer: Option<Arc<dyn Fn(&TurnEvent) + Send + Sync>>,
 }
 
 impl Agent {
     pub fn new(cfg: RexConfig, llm: Box<dyn LlmClient>, tools: ToolContext) -> Self {
-        Self { cfg, llm, tools }
+        Self { cfg, llm, tools, cancel: None, observer: None }
+    }
+
+    /// Liga o cancelamento externo (botao "parar" da casca).
+    pub fn with_cancel(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.cancel = Some(flag);
+        self
+    }
+
+    /// Liga o stream de progresso do turno.
+    pub fn with_observer(mut self, observer: Arc<dyn Fn(&TurnEvent) + Send + Sync>) -> Self {
+        self.observer = Some(observer);
+        self
+    }
+
+    fn emit(&self, event: TurnEvent) {
+        if let Some(observer) = &self.observer {
+            observer(&event);
+        }
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.as_ref().is_some_and(|f| f.load(Ordering::SeqCst))
     }
 
     /// Roda um turno completo para `query`. Erros de teto voltam como `TurnOutcome`
@@ -81,15 +111,33 @@ impl Agent {
             std::collections::BTreeMap::new();
         grants_by_call.insert(SYSTEM_GRANTS.to_string(), ant.grants.clone());
 
+        self.emit(TurnEvent::Anticipated {
+            chars: metrics.anticipated_chars,
+            files: metrics.anticipated_files,
+            web: metrics.anticipated_web,
+        });
+
         loop {
+            // 1b) cancelamento pedido pela casca (botao parar)
+            if self.cancelled() {
+                self.emit(TurnEvent::Stopped { reason: "cancelado".to_string() });
+                return Ok(TurnOutcome {
+                    answer: "turno cancelado pelo usuario".to_string(),
+                    stop: StopReason::Cancelled,
+                    metrics: finish(metrics, &meter),
+                });
+            }
+
             // 2) tetos (teto total, max_turns, estagnacao, maratona)
             if let Some(stop) = meter.step(&limits, had_novelty, had_action) {
+                self.emit(TurnEvent::Stopped { reason: stop.message().to_string() });
                 return Ok(TurnOutcome {
                     answer: stop.message().to_string(),
                     stop,
                     metrics: finish(metrics, &meter),
                 });
             }
+            self.emit(TurnEvent::RoundStarted { round: meter.rounds });
 
             // 3) compactacao antes de chamar o modelo
             let dropped = compact_history(
@@ -99,6 +147,7 @@ impl Agent {
             );
             if dropped > 0 {
                 meter.count_compaction(dropped);
+                self.emit(TurnEvent::Compacted { dropped });
                 // estigar resultado descarta o grant: a cobertura e reconstruida
                 cov = live_coverage(&messages, &grants_by_call);
             }
@@ -137,6 +186,11 @@ impl Agent {
             let mut any_novelty = false;
             let mut any_action = false;
             for call in &resp.tool_calls {
+                self.emit(TurnEvent::ToolCalled {
+                    round: meter.rounds,
+                    name: call.name.clone(),
+                    args_chars: call.args.to_string().len(),
+                });
                 let out = self.run_tool(call, &cov);
                 if !out.grants.is_empty() {
                     grants_by_call.insert(call.id.clone(), out.grants.clone());
@@ -145,6 +199,14 @@ impl Agent {
                 if out.blocked {
                     metrics.tool_blocked += 1;
                 }
+                self.emit(TurnEvent::ToolDone {
+                    round: meter.rounds,
+                    name: call.name.clone(),
+                    blocked: out.blocked,
+                    novelty: out.novelty,
+                    action: out.action,
+                    chars: out.content.chars().count(),
+                });
                 any_novelty |= out.novelty;
                 any_action |= out.action;
                 for g in &out.grants {

@@ -16,6 +16,8 @@ pub enum StopReason {
     ReadMarathon,
     /// Erro fatal do modelo (nao de ferramenta).
     LlmError,
+    /// Cancelado pela casca (botao parar).
+    Cancelled,
 }
 
 impl StopReason {
@@ -27,6 +29,7 @@ impl StopReason {
             StopReason::Stagnation => "voltas seguidas sem novidade - turno encerrado",
             StopReason::ReadMarathon => "maratona de leituras sem acao - turno encerrado",
             StopReason::LlmError => "erro do modelo",
+            StopReason::Cancelled => "turno cancelado pelo usuario",
         }
     }
 }

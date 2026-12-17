@@ -61,12 +61,24 @@ impl ShellRunner for StdShell {
 }
 
 /// Dublê deterministico para testes: devolve sempre o mesmo texto.
-#[derive(Debug, Clone, Default)]
+/// `Clone` e manual porque `AtomicUsize` (contador thread-safe) nao implementa `Clone`.
+#[derive(Debug, Default)]
 pub struct FakeShell {
     pub stdout: String,
     pub stderr: String,
     pub status: i32,
-    pub calls: std::cell::Cell<usize>,
+    pub calls: std::sync::atomic::AtomicUsize,
+}
+
+impl Clone for FakeShell {
+    fn clone(&self) -> Self {
+        Self {
+            stdout: self.stdout.clone(),
+            stderr: self.stderr.clone(),
+            status: self.status,
+            calls: std::sync::atomic::AtomicUsize::new(self.calls.load(std::sync::atomic::Ordering::SeqCst)),
+        }
+    }
 }
 
 impl FakeShell {
@@ -81,7 +93,7 @@ impl FakeShell {
 
 impl ShellRunner for FakeShell {
     fn run(&self, _command: &str, _cwd: &Path, _timeout_ms: u64) -> RexResult<ShellOutput> {
-        self.calls.set(self.calls.get() + 1);
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(ShellOutput {
             status: self.status,
             stdout: self.stdout.clone(),

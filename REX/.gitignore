@@ -1,6 +1,7 @@
 /target
 **/*.rs.bk
 .probe/
-apps/rex-desktop/src-tauri/target/
-apps/rex-desktop/src-tauri/gen/
+apps/rex-desktop/target/
+apps/rex-desktop/gen/
+apps/rex-desktop/Cargo.lock
 *.log

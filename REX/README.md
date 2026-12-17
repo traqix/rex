@@ -47,7 +47,41 @@ cargo run -p rex-cli -- plan "leia crates/rex-core/src/config.rs e explique"
 | `rex-agent` | antecipação + loop do turno + métricas | `agent/turn.py`, `agent/inspection.py` |
 | `rex-llm` | cliente OpenAI-compatível + retry 429 | `llm.py` |
 | `rex-cli` | binário `rex` | `cli.py` |
-| `apps/rex-desktop` | casca Tauri (fora do workspace) | — |
+| `rex-service` | ponte da UI: turno, stream de eventos, cancelar | (o `client_api.py`/`server` Python) |
+| `apps/rex-desktop` | casca Tauri fina (fora do workspace) | — |
+
+## Casca grafica (Tauri)
+
+O app vive em `apps/rex-desktop` e e **fino de proposito**: nao tem logica. Ele so
+converte comando da janela em chamada ao `rex-service` e transforma `TurnEvent` em
+evento para o frontend (`apps/ui`).
+
+```powershell
+cd C:\Users\Vaio\Downloads\MINI-HARNESS\REX\apps\rex-desktop
+cargo test --lib        # 2 testes da ponte, sem abrir janela
+cargo check             # valida a casca
+cargo tauri dev         # abre a janela (precisa de WebView2 no Windows)
+cargo tauri build       # gera instalador (macOS: .app/.dmg; Windows: .msi/.exe)
+```
+
+Comandos expostos a janela (`src/lib.rs`):
+
+| Comando | Devolve |
+|---|---|
+| `info` | versao, workspace, modelo, `web_enabled`, `turn_ceiling` |
+| `index_status` | arquivos / fontes / simbolos do workspace |
+| `run_turn(query)` | `TurnReport` (resposta, `stop`, metricas) + stream `turn-event` |
+| `cancel_turn` | `true` se havia turno em andamento |
+
+Eventos (`TurnEvent`, serializados com `kind` em snake_case): `anticipated`,
+`round_started`, `tool_called`, `tool_done`, `compacted`, `stopped`.
+
+Cancelamento: o botao "parar" liga a bandeira `cancel`; o loop do turno a le no topo
+da volta seguinte e encerra com `StopReason::Cancelled` (sem esperar o modelo).
+
+Fora do workspace (`[workspace]` proprio no `Cargo.toml` do app) de proposito: assim
+`cargo test --workspace` na raiz nunca baixa o stack grafico. Os icones sao gerados por
+`apps/rex-desktop/icons/make-icons.ps1` (PNG + ICO montado a mao, sem dependencia).
 
 ## Documentos
 
