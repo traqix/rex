@@ -1,4 +1,5 @@
-"""Simula o tratamento de rate limit (429) do mini_code.py sem chamar a API.
+"""Simula o tratamento de rate limit (429) e provider error (400) do
+mini_code.py sem chamar a API.
 
 Extrai `extract_retry_after` e `request_model` do arquivo real e roda os
 dois com o cliente do OpenRouter stubado. Valida:
@@ -11,8 +12,13 @@ dois com o cliente do OpenRouter stubado. Valida:
 6. Erro sem `response`: `extract_retry_after` devolve None.
 7. Modelo pago (sem ":free"): 429 aborta na hora, sem retry.
 8. Modelo pago com `Retry-After`: também não espera nem tenta.
+9. Provider error (400): retentativa curta e recupera na 2ª chamada.
+10. 400 persistente: desiste após 1 + PROVIDER_ERROR_RETRIES chamadas.
+11. 429 e 400 alternados: contadores independentes, recupera no fim.
 
 O retry do 429 só existe para modelos ":free" (flag `IS_FREE_MODEL`).
+O 400 ("Provider returned error") é sempre transitório, então vale
+retry curto tanto em modelo pago quanto em ":free".
 """
 
 import logging
@@ -29,9 +35,12 @@ block = re.search(
 
 ns = {
     "RateLimitError": type("RateLimitError", (Exception,), {}),
+    "BadRequestError": type("BadRequestError", (Exception,), {}),
     "RATE_LIMIT_RETRIES": 3,
     "RATE_LIMIT_WAIT": 0.0,   # não dormir de verdade nos testes
     "RATE_LIMIT_MAX_WAIT": 300.0,
+    "PROVIDER_ERROR_RETRIES": 2,
+    "PROVIDER_ERROR_WAIT": 0.0,   # idem
     "time": __import__("time"),
     "logger": logging.getLogger("sim"),
     "MODEL": "stub",
@@ -52,6 +61,9 @@ def make_error(retry_after=None):
         response = Response()
 
     return Error("429")
+
+def make_bad_request_error():
+    return ns["BadRequestError"]("400 - Provider returned error")
 
 class FakeClient:
     def __init__(self, script):
@@ -80,9 +92,15 @@ class FakeOpenAI:
     def __init__(self, client):
         self.chat = Chat(client)
 
-def run(script, retry_after, free=True):
+def run(script, retry_after=None, free=True):
     """Executa request_model com um script de respostas; devolve (resultado, chamadas)."""
-    fake = FakeClient([make_error(retry_after) if item == 429 else item for item in script])
+    built = [
+        make_error(retry_after) if item == 429
+        else make_bad_request_error() if item == 400
+        else item
+        for item in script
+    ]
+    fake = FakeClient(built)
     ns_local = dict(ns)
     ns_local["IS_FREE_MODEL"] = free
     ns_local["client"] = FakeOpenAI(fake)
@@ -135,10 +153,25 @@ result, calls = run([429, "NAO DEVERIA"], retry_after=None, free=False)
 if result is not None or calls != 1:
     failures.append(f"caso 8: result={result!r} calls={calls} (esperado None, 1)")
 
+# 9. Provider error (400): retentativa curta e recupera na 2ª chamada
+result, calls = run([400, "RESPOSTA"])
+if result != "RESPOSTA" or calls != 2:
+    failures.append(f"caso 9: result={result!r} calls={calls} (esperado RESPOSTA, 2)")
+
+# 10. 400 persistente: desiste após 1 + PROVIDER_ERROR_RETRIES chamadas
+result, calls = run([400, 400, 400, 400, 400])
+if result is not None or calls != 3:
+    failures.append(f"caso 10: result={result!r} calls={calls} (esperado None, 3)")
+
+# 11. 429 e 400 alternados: contadores independentes, recupera no fim
+result, calls = run([429, 400, "RESPOSTA"])
+if result != "RESPOSTA" or calls != 3:
+    failures.append(f"caso 11: result={result!r} calls={calls} (esperado RESPOSTA, 3)")
+
 if failures:
     print("FALHOU:")
     for failure in failures:
         print(f"  - {failure}")
     raise SystemExit(1)
 
-print("RATE LIMIT TESTS OK (8 casos)")
+print("RATE LIMIT TESTS OK (11 casos)")

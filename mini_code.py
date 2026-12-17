@@ -11,7 +11,7 @@ import re
 from pathlib import Path
 from logging.handlers import RotatingFileHandler
 from dotenv import load_dotenv
-from openai import OpenAI, RateLimitError
+from openai import OpenAI, RateLimitError, BadRequestError
 
 
 # ============================================================
@@ -48,6 +48,13 @@ RATE_LIMIT_WAIT = float(os.getenv("HARNESS_RATE_LIMIT_WAIT", "30"))
 # Teto para o Retry-After do provedor: acima disso o agente desiste (em
 # vez de dormir por muitos minutos) e o usuário decide quando voltar.
 RATE_LIMIT_MAX_WAIT = 300.0
+
+# Provider error (HTTP 400 "Provider returned error" do OpenRouter): o
+# provedor upstream falhou — overload, resposta inválida ou histórico
+# longo demais. Costuma ser transitório (o OpenRouter recomenda tentar
+# de novo), então vale retentativa curta antes de abortar o turno.
+PROVIDER_ERROR_RETRIES = int(os.getenv("HARNESS_PROVIDER_ERROR_RETRIES", "2"))
+PROVIDER_ERROR_WAIT = float(os.getenv("HARNESS_PROVIDER_ERROR_WAIT", "10"))
 
 if not API_KEY:
     print("ERRO: OPENROUTER_API_KEY não encontrada no .env")
@@ -145,22 +152,32 @@ def extract_retry_after(error):
 
 
 def request_model():
-    """Chama o modelo tratando rate limit (HTTP 429).
+    """Chama o modelo tratando rate limit (429) e erro de provedor (400).
 
-    O retry/espera abaixo só vale para modelos ":free" do OpenRouter
-    (`IS_FREE_MODEL`), que têm limites baixos de requisições. Em modelo
-    pago o 429 aborta o turno na hora, sem esperar nem tentar de novo.
+    429 (rate limit): o retry/espera só vale para modelos ":free" do
+    OpenRouter (`IS_FREE_MODEL`), que têm limites baixos de requisições.
+    Em modelo pago o 429 aborta o turno na hora, sem esperar nem tentar
+    de novo.
 
     - Provedor mandou `Retry-After`: espera esse tempo, mas no máximo
       `RATE_LIMIT_MAX_WAIT` (300s) — acima disso aborta em vez de dormir
       por muitos minutos.
     - Sem `Retry-After`: espera `RATE_LIMIT_WAIT` (30s por padrão).
     - Tenta até `RATE_LIMIT_RETRIES` vezes além da primeira chamada.
-    - Devolve None quando desiste: o turno aborta com o histórico
-      intacto (nada foi adicionado à conversa) e o usuário pode tentar
-      de novo quando quiser.
+
+    400 ("Provider returned error"): o provedor upstream falhou —
+    overload, resposta inválida ou histórico longo demais. Costuma ser
+    transitório, então espera `PROVIDER_ERROR_WAIT` (10s por padrão) e
+    tenta até `PROVIDER_ERROR_RETRIES` vezes além da primeira chamada.
+
+    Em ambos os casos devolve None quando desiste: o turno aborta com o
+    histórico intacto (nada foi adicionado à conversa) e o usuário
+    pode tentar de novo quando quiser.
     """
-    for attempt in range(RATE_LIMIT_RETRIES + 1):
+    rate_attempts = 0
+    provider_attempts = 0
+
+    while True:
         try:
             return client.chat.completions.create(
                 model=MODEL,
@@ -169,6 +186,7 @@ def request_model():
                 tool_choice="auto",
                 max_tokens=8000
             )
+
         except RateLimitError as error:
             if not IS_FREE_MODEL:
                 logger.error(
@@ -198,30 +216,55 @@ def request_model():
                 )
                 return None
 
-            if attempt >= RATE_LIMIT_RETRIES:
+            if rate_attempts >= RATE_LIMIT_RETRIES:
                 logger.error(
                     "RATE LIMIT: esgotadas %s esperas de %.0fs",
-                    RATE_LIMIT_RETRIES, wait
+                    rate_attempts, wait
                 )
                 print(
-                    f"\nRate limit (429) persistiu após {RATE_LIMIT_RETRIES} "
+                    f"\nRate limit (429) persistiu após {rate_attempts} "
                     f"espera(s) de {wait:.0f}s. Turno abortado; tente de novo "
                     "em instantes."
                 )
                 return None
 
+            rate_attempts += 1
+
             logger.warning(
                 "RATE LIMIT 429: tentativa %s/%s em %.0fs",
-                attempt + 1, RATE_LIMIT_RETRIES, wait
+                rate_attempts, RATE_LIMIT_RETRIES, wait
             )
             print(
                 f"\nRate limit (429): esperando {wait:.0f}s e tentando de "
-                f"novo ({attempt + 1}/{RATE_LIMIT_RETRIES})..."
+                f"novo ({rate_attempts}/{RATE_LIMIT_RETRIES})..."
             )
 
             time.sleep(wait)
 
-    return None
+        except BadRequestError as error:
+            if provider_attempts >= PROVIDER_ERROR_RETRIES:
+                logger.error("PROVIDER ERROR 400: %s", error)
+                print(
+                    f"\nErro do provedor (400): {error}. Turno abortado "
+                    f"após {provider_attempts} retentativa(s). Nada foi "
+                    "gravado na conversa; tente de novo, use /clear se o "
+                    "histórico estiver muito longo ou troque o modelo no .env."
+                )
+                return None
+
+            provider_attempts += 1
+
+            logger.warning(
+                "PROVIDER ERROR 400 (tentativa %s/%s): %s",
+                provider_attempts, PROVIDER_ERROR_RETRIES, error
+            )
+            print(
+                f"\nErro do provedor (400): {error}. Tentando de novo em "
+                f"{PROVIDER_ERROR_WAIT:.0f}s "
+                f"({provider_attempts}/{PROVIDER_ERROR_RETRIES})..."
+            )
+
+            time.sleep(PROVIDER_ERROR_WAIT)
 
 
 # ============================================================
@@ -578,6 +621,45 @@ Para realizar qualquer ação, solicite a ferramenta correspondente.
 
 
 # ============================================================
+# ASSISTANT MESSAGE
+# ============================================================
+
+def normalize_assistant_message(message):
+    """Reduz a mensagem do assistente ao formato mínimo que a API aceita
+    de volta no histórico.
+
+    Um `model_dump` bruto ecoa campos extras que o OpenRouter devolve
+    (`reasoning` de modelos de raciocínio, entre outros), e alguns
+    provedores rejeitam a requisição inteira com 400 "Provider returned
+    error" quando eles voltam. Mantém só `role`, `content` e `tool_calls`
+    — o mesmo formato que o projeto harness/ usa (llm.py).
+    """
+    content = getattr(message, "content", None)
+
+    data = {
+        "role": getattr(message, "role", None) or "assistant",
+        "content": content or "",
+    }
+
+    tool_calls = getattr(message, "tool_calls", None) or []
+
+    if tool_calls:
+        data["tool_calls"] = [
+            {
+                "id": call.id,
+                "type": "function",
+                "function": {
+                    "name": call.function.name,
+                    "arguments": call.function.arguments,
+                },
+            }
+            for call in tool_calls
+        ]
+
+    return data
+
+
+# ============================================================
 # AGENT LOOP
 # ============================================================
 
@@ -599,7 +681,7 @@ def ask_agent():
         response = request_model()
 
         if response is None:
-            logger.warning("TURN ABORTED: rate limit esgotado")
+            logger.warning("TURN ABORTED: requisição ao modelo falhou")
             return
 
         elapsed = time.time() - start
@@ -613,7 +695,7 @@ def ask_agent():
         message = response.choices[0].message
 
         messages.append(
-            message.model_dump(exclude_none=True)
+            normalize_assistant_message(message)
         )
 
         if message.content:
