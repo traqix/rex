@@ -237,10 +237,13 @@ class FakeLLM:
 TOOL_VERB_NOW: dict[str, str] = {
     "list_files": "listando",
     "read_file": "lendo",
+    "read_files": "lendo arquivos",
+    "search_text": "buscando",
     "write_file": "escrevendo",
     "edit_file": "editando",
     "create_directory": "criando pasta",
     "run_command": "executando comando",
+    "batch": "executando lote",
     "send_message": "mandando mensagem",
     "read_messages": "lendo mensagens do canal",
 }
@@ -248,10 +251,13 @@ TOOL_VERB_NOW: dict[str, str] = {
 TOOL_VERB_DONE: dict[str, str] = {
     "list_files": "listou",
     "read_file": "leu",
+    "read_files": "leu os arquivos",
+    "search_text": "buscou",
     "write_file": "escreveu",
     "edit_file": "editou",
     "create_directory": "criou a pasta",
     "run_command": "executou comando",
+    "batch": "executou o lote",
     "send_message": "mandou mensagem",
     "read_messages": "leu mensagens do canal",
 }
@@ -574,6 +580,7 @@ class Runner:
             max_tokens=self.config.max_tokens,
             max_tool_chars=self.config.max_tool_chars,
             tool_keep_full=self.config.tool_keep_full,
+            context_budget=self.config.context_budget,
             deadline=turn_deadline(self.config.turn_timeout),
             on_tool_result=on_tool_result,
             bus=channel,
@@ -651,6 +658,7 @@ class Runner:
             self.workspace_root,
             max_read_bytes=self.config.max_read_bytes,
             max_write_bytes=self.config.max_write_bytes,
+            max_result_chars=self.config.max_tool_chars,
         )
 
         # No serviço não há terminal para perguntar: comandos comuns passam
@@ -683,6 +691,7 @@ class Runner:
             max_tokens=self.config.max_tokens,
             max_tool_chars=self.config.max_tool_chars,
             tool_keep_full=self.config.tool_keep_full,
+            context_budget=self.config.context_budget,
             deadline=turn_deadline(self.config.turn_timeout),
             on_tool_result=on_tool_result,
             on_iteration=progress.iteration,

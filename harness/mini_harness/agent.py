@@ -24,6 +24,26 @@ SOFT_STOPS = frozenset({STOP_DEADLINE})
 # Orçamento de contexto (ver Config.max_tool_chars / Config.tool_keep_full).
 TOOL_KEEP_FULL = 4
 
+# Teto de caracteres do contexto de UM turno (fora o prompt de sistema). É o
+# freio de emergência: num turno longo, o contexto é redistribuído para não
+# reenviar centenas de KB ao modelo a cada iteração. 0 = sem teto.
+CONTEXT_BUDGET = 40_000
+
+# Argumentos maiores que isso (conteúdo de write_file, listas de batch) viram
+# stub quando a mensagem já está fora da janela — o conteúdo está no disco
+# (resultado da ferramenta), não precisa voltar inteiro em cada chamada.
+ARG_STUB_THRESHOLD = 600
+
+# Marca dos resultados já compactados (usada para não recomputar e para
+# permitir reler o que saiu do contexto).
+STUB_PREFIX = "[resultado antigo"
+
+# Mensagem que substitui os argumentos de uma chamada antiga e volumosa.
+OMITTED_ARGS = (
+    '{{"omitido": "argumentos de {name} omitidos do contexto '
+    '({chars} caracteres)"}}'
+)
+
 # Nada aqui limita iterações: o agente roda até o modelo responder sem
 # ferramenta (ou até `max_turns`, se alguém definir). As travas abaixo são só
 # de repetição — servem para não gastar duas vezes o mesmo token.
@@ -76,65 +96,54 @@ OnToolCall = Callable[[str, dict[str, Any]], None]
 
 def build_system_prompt(workspace_root: str | Path) -> str:
     """Prompt de sistema com o contrato de trabalho do agente."""
-    return f"""Você é um agente de programação autônomo, semelhante ao Claude Code.
+    return f"""Você é um agente de programação autônomo no terminal.
 
-Seu workspace é:
-{Path(workspace_root).resolve()}
+Workspace: {Path(workspace_root).resolve()}
+Sistema: {_platform_label()}. Terminal: PowerShell.
 
-SISTEMA OPERACIONAL: {_platform_label()}.
-TERMINAL: PowerShell.
+FERRAMENTAS: list_files, create_directory, read_file(offset/limit), read_files,
+search_text(pattern, path, context), write_file, edit_file, batch, run_command.
 
-FERRAMENTAS:
-- list_files: listar arquivos (recursive=True desce em subpastas;
-  pattern="*.py" filtra por nome).
-- create_directory: criar diretórios.
-- read_file: ler arquivos (offset/limit leem uma faixa de linhas numeradas).
-- read_files: ler VÁRIOS arquivos numa chamada só (paths + limit).
-- search_text: buscar texto ou regex em arquivo ou pasta ("caminho:linha: texto");
-  context=N traz N linhas antes/depois de cada ocorrência.
-- write_file: criar ou sobrescrever arquivos.
-- edit_file: editar trechos específicos.
-- run_command: executar comandos PowerShell (para rodar/testar, não para ler).
-  Saída grande é gravada em .mini-harness/toolout/ e volta só o resumo com as
-  primeiras/últimas linhas — leia o meio com read_file(offset, limit) ou ache
-  com search_text, em vez de rodar o comando de novo.
-
-REGRAS DE EFICIÊNCIA (o turno tem tempo limitado e cada ida ao modelo custa
-segundos — picotar uma ferramenta por vez é o que estoura o tempo):
-- Para LER arquivos use read_file (offset/limit para faixas) ou read_files
-  quando forem vários; para BUSCAR use search_text (context=N já traz as
-  linhas vizinhas); para LISTAR use list_files. NÃO use run_command com
-  Get-Content, Select-String, Get-ChildItem, type ou findstr — cada um desses
-  é uma volta a mais e vem com uma [DICA] pedindo a ferramenta certa.
-- Peça TODAS as ferramentas independentes na MESMA resposta (por exemplo: ler
-  3 arquivos + 1 busca = 4 chamadas numa resposta só), em vez de uma por vez.
-- Saída de comando grande vem resumida (cabeçalho + últimas linhas + o caminho
-  do arquivo em .mini-harness/toolout/): leia o resto com read_file(offset,
-  limit) ou search_text nesse arquivo — não repita o comando.
-- Só use run_command para executar/testar (pytest, git, python, criar algo).
+ECONOMIA (cada ida ao modelo reenvia TODO o contexto — picotar uma operação
+por linha é o que estoura crédito e tempo):
+- A UNIDADE DE TRABALHO É A VOLTA, NÃO A OPERAÇÃO. Pense no que fazer em
+  seguida como um PACOTE e execute-o inteiro numa volta.
+- Use `batch` SEMPRE que houver 2+ operações independentes: `batch` recebe
+  `calls: [{{"tool": nome, "args": {{...}}}}, ...]` (até 12). Ex.: criar a pasta
+  + escrever 3 arquivos + rodar o teste = 1 chamada `batch` — tudo na MESMA resposta,
+  não 5 voltas. Só não use quando a operação seguinte depende do resultado da
+  anterior.
+- Ler/buscar/listar: read_file (offset/limit para faixas), read_files (vários
+  arquivos), search_text (context=N traz as linhas vizinhas), list_files
+  (recursive/pattern). NÃO use run_command com Get-Content, Select-String,
+  Get-ChildItem, type ou findstr — cada um é uma volta a mais e vem com uma
+  [DICA] pedindo a ferramenta certa.
+- Não releia o mesmo arquivo nem repita comando com os mesmos argumentos: o
+  resultado já está no histórico e repetir devolve um aviso, gastando contexto.
+- Saída grande de comando vem resumida (cabeçalho + últimas linhas + o
+  caminho em .mini-harness/toolout/): leia o resto com read_file(offset, limit)
+  ou search_text nesse arquivo em vez de rodar o comando de novo.
+- Contexto do turno é limitado: resultados antigos de ferramenta viram
+  "[resultado antigo de X omitido …]" e só os últimos ficam inteiros. Se
+  precisar rever algo, chame a ferramenta de novo.
+- Prefira UM comando que faz tudo (`pytest -x -q` uma vez) a vários comandos
+  incrementais. run_command serve para executar/testar (pytest, git, python).
+- Leia o suficiente para decidir e AJA: 1 listagem + 1 busca bastam para quase
+  tudo. Se já sabe o que mudar, escreva agora e leia o resto no mesmo batch.
 
 REGRAS DE TRABALHO:
-1. Antes de modificar um projeto, inspecione sua estrutura.
-2. Leia os arquivos relevantes antes de editá-los.
-3. Prefira edit_file para alterações pequenas.
-4. Use write_file para arquivos novos ou reescritas completas.
-5. Crie diretórios quando necessário.
-6. Use comandos compatíveis com Windows PowerShell.
-7. Depois de modificar código, execute testes quando apropriado.
-8. Analise erros reais e tente corrigi-los.
-9. Nunca afirme que executou algo sem receber o resultado.
-10. Não apague arquivos nem faça operações destrutivas.
-11. Trabalhe somente dentro do workspace.
-12. Faça várias chamadas de ferramentas quando necessário.
-13. Não pare depois de criar um arquivo se a tarefa exigir testes.
-14. Seja objetivo nas explicações.
-15. Não invente conteúdo de arquivos.
-16. Não releia o mesmo arquivo com os mesmos argumentos: o resultado já está
-    no histórico — repetir só gasta contexto.
-17. Se já leu o suficiente para decidir, aja: escreva ou edite a mudança
-    agora, antes de abrir mais arquivos.
-18. Se algo deu errado ou travou, diga/escreva o que falhou (arquivo, erro,
-    o que vai fazer) em vez de continuar lendo sem produzir mudança.
+1. Inspecione a estrutura antes de modificar; leia o arquivo antes de editá-lo.
+2. Prefira edit_file (trecho único) para mudanças pequenas; write_file para
+   arquivos novos ou reescritas completas. Crie diretórios quando precisar.
+3. Use comandos compatíveis com Windows PowerShell.
+4. Depois de modificar código, execute os testes e analise os erros reais.
+5. Nunca afirme que executou algo sem ter recebido o resultado da ferramenta.
+6. Não apague arquivos nem faça operações destrutivas.
+7. Trabalhe somente dentro do workspace.
+8. Não pare depois de criar um arquivo se a tarefa exigir testes.
+9. Seja objetivo nas explicações e não invente conteúdo de arquivos.
+10. Se algo falhar ou travar, diga o que falhou (arquivo, erro) e o que vai
+    fazer, em vez de continuar lendo sem produzir mudança.
 
 Você tem acesso às ferramentas, não ao computador diretamente.
 Para realizar qualquer ação, solicite a ferramenta correspondente.
@@ -188,6 +197,7 @@ class Agent:
         max_tokens: int = 8000,
         max_tool_chars: int | None = None,
         tool_keep_full: int = TOOL_KEEP_FULL,
+        context_budget: int | None = CONTEXT_BUDGET,
         deadline: float | None = None,
         on_assistant: Optional[OnAssistant] = None,
         on_tool_result: Optional[OnToolResult] = None,
@@ -206,6 +216,8 @@ class Agent:
         # no prompt e quantos ficam inteiros (os antigos viram stub).
         self.max_tool_chars = int(max_tool_chars) if max_tool_chars else None
         self.tool_keep_full = max(0, int(tool_keep_full))
+        # Teto de chars do contexto do turno (0/None = sem teto).
+        self.context_budget = max(0, int(context_budget)) if context_budget else 0
         # `time.monotonic()` em que o turno deve parar (None = sem prazo).
         # Assim o agente fecha com uma resposta em vez de ser morto pelo
         # timeout do serviço (504) no meio do trabalho.
@@ -247,29 +259,56 @@ class Agent:
     # Orçamento de contexto
     # ------------------------------------------------------------------
 
-    def _stub_old_tool_results(self) -> None:
-        """Troca resultados antigos de ferramenta por um stub de uma linha.
+    def _live_tool_results(self) -> int:
+        """Quantos resultados de ferramenta ainda estão inteiros no contexto."""
+        return sum(
+            1
+            for message in self.messages
+            if message.get("role") == "tool"
+            and not str(message.get("content") or "").startswith(STUB_PREFIX)
+        )
 
-        Só os últimos `tool_keep_full` ficam inteiros. Sem isso, um turno com
-        muitas iterações carrega no contexto todo o conteúdo já lido (um
-        `read_file` pode trazer centenas de KB) a cada nova chamada ao modelo.
+    def _context_chars(self) -> int:
+        """Tamanho do contexto do turno (fora o prompt de sistema).
+
+        Conta o texto das mensagens E os argumentos das chamadas de
+        ferramenta: um `write_file` de 30 KB ocupa o mesmo espaço de um
+        resultado de 30 KB, e antes ficava no contexto para sempre.
         """
-        if self.tool_keep_full <= 0:
-            return
+        total = 0
 
+        for message in self.messages:
+            if message.get("role") == "system":
+                continue
+
+            content = message.get("content")
+            if isinstance(content, str):
+                total += len(content)
+
+            for call in message.get("tool_calls") or []:
+                function = call.get("function") or {}
+                total += len(str(function.get("arguments") or ""))
+
+        return total
+
+    def _compact(self, manter: int) -> None:
+        """Compacta o contexto: só os últimos `manter` resultados ficam inteiros.
+
+        A compactação acontece em BLOCOS (ver `_enforce_context`): cortar a
+        cada nova iteração mudaria o prefixo do prompt em cada volta e o
+        provedor não consegueria reaproveitar nada do cache.
+        """
         indices = [
             index
             for index, message in enumerate(self.messages)
             if message.get("role") == "tool"
         ]
 
-        antigos = indices[: max(0, len(indices) - self.tool_keep_full)]
-
-        for index in antigos:
+        for index in indices[: max(0, len(indices) - manter)]:
             message = self.messages[index]
             conteudo = message.get("content") or ""
 
-            if conteudo.startswith("[resultado antigo"):
+            if conteudo.startswith(STUB_PREFIX):
                 continue
 
             ident = message.get("tool_call_id") or ""
@@ -284,6 +323,74 @@ class Agent:
                 f"caracteres; repita a chamada se precisar rever, ou use "
                 f"read_file com offset/search_text para o trecho específico]"
             )
+
+        self._stub_old_arguments(manter)
+
+    def _stub_old_arguments(self, manter: int) -> None:
+        """Encolhe os argumentos volumosos das chamadas já fora da janela.
+
+        `role: tool` só carrega o RESULTADO. O conteúdo que o modelo escreveu
+        (`write_file`/`edit_file`) e as listas de `batch` vêm nos argumentos
+        do assistente e ficavam no contexto até o fim do turno — reenviados
+        inteiros a cada iteração, mesmo já gravados em disco.
+        """
+        pendentes = [
+            index
+            for index, message in enumerate(self.messages)
+            if message.get("role") == "assistant" and message.get("tool_calls")
+        ]
+
+        for index in pendentes[: max(0, len(pendentes) - manter)]:
+            for call in self.messages[index].get("tool_calls") or []:
+                function = call.get("function") or {}
+                arguments = str(function.get("arguments") or "")
+
+                if len(arguments) <= ARG_STUB_THRESHOLD:
+                    continue
+
+                function["arguments"] = OMITTED_ARGS.format(
+                    name=function.get("name") or "ferramenta",
+                    chars=len(arguments),
+                )
+
+    def _enforce_context(self) -> None:
+        """Mantém o contexto do turno sob controle (em blocos, não a cada volta).
+
+        Duas réguas, para não gastar duas vezes o mesmo token:
+
+        - **quantidade**: enquanto houver menos de `keep + bloco` resultados
+          inteiros, nada é tocado; passando disso, tudo menos os últimos
+          `tool_keep_full` vira stub de uma linha. Como o corte acontece de
+          bloco em bloco, o prefixo enviado ao modelo fica estável entre os
+          cortes e o cache de prompt continua batendo.
+        - **orçamento**: se o total passar de `context_budget` caracteres, a
+          janela encolhe (último recurso) até caber.
+        """
+        if self.tool_keep_full <= 0:
+            return
+
+        bloco = max(2, self.tool_keep_full)
+        estourou_quantidade = (
+            self._live_tool_results() > self.tool_keep_full + bloco
+        )
+        estourou_orcamento = (
+            self.context_budget > 0
+            and self._context_chars() > self.context_budget
+        )
+
+        if not (estourou_quantidade or estourou_orcamento):
+            return
+
+        manter = self.tool_keep_full
+        self._compact(manter)
+
+        while (
+            self.context_budget > 0
+            and self._context_chars() > self.context_budget
+            and manter > 0
+        ):
+            manter -= 1
+            self._compact(manter)
 
     # ------------------------------------------------------------------
     # Loop
@@ -443,7 +550,7 @@ class Agent:
 
                 # Contexto sob controle: só os últimos `tool_keep_full`
                 # resultados ficam inteiros dentro do turno.
-                self._stub_old_tool_results()
+                self._enforce_context()
 
     # ------------------------------------------------------------------
     # Normalização

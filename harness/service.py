@@ -86,7 +86,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--turn-timeout",
         type=float,
         default=None,
-        help="Segundos máximos por turno (padrão: HARNESS_TURN_TIMEOUT ou 600).",
+        help="Segundos máximos por turno (padrão: HARNESS_TURN_TIMEOUT ou 86400.0).",
     )
     parser.add_argument(
         "--sessions-dir",

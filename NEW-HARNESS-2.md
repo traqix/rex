@@ -1,0 +1,28 @@
+Vamos definir a arquitetura do Mini Harness com estas funcionalidades selecionadas:
+- Project Index
+- Symbol Reader
+- Nested Function Resolver
+- Dependency Expansion
+- Import Resolver
+- Call Graph
+- Context Budget
+- Context Deduplication
+- Project Map
+- Task Memory
+- Diff Engine
+- Impact Analyzer
+- Test Resolver
+- Error Context
+- Token Tracker
+- Tool Output Filter
+- Multi-read
+- Context Compaction
+- Reference Finder
+- Type Resolver
+- Model Router
+- Session ID
+- Targeted Testing
+- Change-aware Index
+- Summary Cache
+- Semantic Search
+Organize em módulos, fluxo de execução, prioridades e implementação para Windows em Python.

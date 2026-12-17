@@ -24,14 +24,15 @@ O projeto tem três formas de uso, todas sobre o mesmo núcleo:
 6. [Modo 2 — serviço em background + chat (hot reload)](#modo-2--serviço-em-background--chat-hot-reload)
 7. [Modo 3 — multi-agente + canal](#modo-3--multi-agente--canal)
 8. [Ferramentas do agente](#ferramentas-do-agente)
-9. [Como funciona o hot reload](#como-funciona-o-hot-reload)
-10. [API HTTP do serviço](#api-http-do-serviço)
-11. [Segurança e autorização de comandos](#segurança-e-autorização-de-comandos)
-12. [Testes](#testes)
-13. [Logs e diagnóstico](#logs-e-diagnóstico)
-14. [Problemas comuns](#problemas-comuns)
-15. [Limitações conhecidas](#limitações-conhecidas)
-16. [Referência rápida](#referência-rápida)
+9. [Custo de contexto (tokens)](#custo-de-contexto-tokens)
+10. [Como funciona o hot reload](#como-funciona-o-hot-reload)
+11. [API HTTP do serviço](#api-http-do-serviço)
+12. [Segurança e autorização de comandos](#segurança-e-autorização-de-comandos)
+13. [Testes](#testes)
+14. [Logs e diagnóstico](#logs-e-diagnóstico)
+15. [Problemas comuns](#problemas-comuns)
+16. [Limitações conhecidas](#limitações-conhecidas)
+17. [Referência rápida](#referência-rápida)
 
 ---
 
@@ -88,6 +89,7 @@ MODEL=deepseek/deepseek-v4.1-flash-1214
 | `HARNESS_HISTORY_LIMIT` | `40` | quantas mensagens do chat o modelo recebe — vale para o agente único e para a memória de cada agente da equipe; o payload serviço→worker já vai cortado (alinhado para começar em `user`) e o histórico completo continua em `/history` |
 | `HARNESS_MAX_TOOL_CHARS` | `8000` | teto do que **entra no contexto** por resultado de ferramenta (`read_file` pode trazer 500 KB); o resto vira `… (truncado: N caracteres omitidos)` |
 | `HARNESS_TOOL_KEEP_FULL` | `4` | quantos resultados de ferramenta ficam **inteiros** no contexto do turno; os mais antigos viram `[resultado antigo de read_file omitido — N caracteres; chame read_file de novo se precisar]` |
+| `HARNESS_CONTEXT_BUDGET` | `40000` | teto de **caracteres** do contexto de um turno (fora o prompt de sistema). Passando disso, o contexto é compactado até caber. `0` = sem teto |
 | `HARNESS_AUTO_APPROVE` | `false` | libera **comandos comuns** por padrão (equivalente a deixar `--auto` sempre ligado). Os comandos perigosos **continuam** pedindo confirmação/bloqueados. O cliente lê esse padrão em `/status`; `--auto` liga e `/auto off` no chat desliga |
 
 > Existe um `.env.example` na raiz com todas as variáveis comentadas.
@@ -135,7 +137,7 @@ MINI-HARNESS/
    │     ├─ manager.py       WorkerManager, WorkerPool, WorkerProcess, Watcher, scan_paths
    │     └─ server.py        FastAPI: sessões, mensagens, status, reload, cancel
    ├─ tests/
-   │  ├─ test_mini_harness.py   88 testes
+   │  ├─ test_mini_harness.py  101 testes
    │  ├─ test_service.py        99 testes
    │  ├─ test_team.py           40 testes
    │  ├─ test_packaging.py       9 testes (requirements/.env.example/README/pyproject/CI)
@@ -376,14 +378,58 @@ Semântica do `Channel`:
 | `list_files` | `path`, `recursive`, `pattern` | ignora `.git`, `__pycache__`, `node_modules`, `.venv`, `venv`, `.mini-harness`; `recursive=True` desce em subpastas (`FILE caminho/relativo`) e `pattern` filtra por nome (`*.py`) — evita `Get-ChildItem -Recurse` |
 | `create_directory` | `path` | cria aninhados; recusa se o destino existir e não for diretório |
 | `read_file` | `path`, `offset`, `limit` | UTF-8; limite `max_read_bytes`; com `offset`/`limit` devolve a faixa com linhas numeradas (`[arq: linhas 10-14 de 30]`) e o `offset` seguinte — é o que substitui `Get-Content -TotalCount N` |
-| `search_text` | `pattern`, `path`, `max_results`, `ignore_case` | texto/regex em arquivo ou pasta, devolve `caminho:linha: texto` (até 60 ocorrências) — substitui `Select-String`/`findstr`, uma chamada em vez de uma por arquivo |
+| `search_text` | `pattern`, `path`, `max_results`, `ignore_case`, `context` | texto/regex em arquivo ou pasta, devolve `caminho:linha: texto` (até 60 ocorrências **ou** o teto de caracteres da resposta, com aviso) — substitui `Select-String`/`findstr`, uma chamada em vez de uma por arquivo |
+| `read_files` | `paths`, `limit` | lê vários arquivos numa chamada (`=== caminho ===` por arquivo; `limit` = linhas por arquivo, padrão 120); a resposta tem **orçamento total de caracteres** — o que não couber vem como "N arquivo(s) não lidos" em vez de texto picotado |
 | `write_file` | `path`, `content` | limite `max_write_bytes`; cria pastas |
 | `edit_file` | `path`, `old_text`, `new_text` | `old_text` precisa ser **único**; 0 ou 2+ ocorrências = erro |
-| `run_command` | `command` | PowerShell no workspace, com autorização prévia |
+| `run_command` | `command` | PowerShell no workspace, com autorização prévia; saída acima de 2 KB vai para `.mini-harness/toolout/` e volta resumida (cabeçalho + últimas linhas + caminho do arquivo) |
+| `batch` | `calls`: `[{tool, args}, …]` | executa várias ferramentas em ordem numa única chamada (até 12), devolvendo o resultado de cada uma por índice — é o que evita uma volta ao modelo por operação |
 | `send_message` | `to`, `content` | só em equipe (canal) |
 | `read_messages` | — | só em equipe (canal) |
 
 Qualquer erro previsto (fora do workspace, arquivo ausente, JSON inválido, argumento errado) volta como **texto** no resultado da ferramenta.
+
+---
+
+## Custo de contexto (tokens)
+
+Cada ida ao modelo reenvia **o prompt de sistema + as especificações das ferramentas + todo o histórico do turno**. Numa volta, isso é o que realmente pesa:
+
+| Parte | Tamanho | Pago em |
+|---|---|---|
+| Prompt de sistema | ~3,0 KB (~760 tokens) | toda iteração |
+| Especificações das 9 ferramentas | ~3,8 KB (~940 tokens) | toda iteração |
+| Resultado de ferramenta que entra no contexto | até `HARNESS_MAX_TOOL_CHARS` (8 KB) cada | toda iteração a partir daquela |
+| Argumentos de `write_file`/`edit_file`/`batch` | até `HARNESS_MAX_WRITE_BYTES` | toda iteração a partir daquela |
+| Histórico do chat (`HARNESS_HISTORY_LIMIT`, 40 mensagens) | variável | toda iteração |
+
+Ou seja: um turno com 20 iterações paga ~34 mil tokens só de cabeçalho, e o custo **cresce a cada iteração** porque o contexto inteiro é reenviado. O harness corta isso em cinco pontos:
+
+1. **Cabeçalho enxuto** — o prompt de sistema (3070 caracteres) cita as ferramentas pelo nome e manda a descrição detalhada só nas especificações (que o modelo já recebe em toda chamada); as descrições das ferramentas também foram reduzidas.
+2. **`batch`** — a unidade de trabalho é a volta, não a operação: ler 4 arquivos ou escrever 3 + rodar teste cabe numa única resposta, em vez de 4-5 voltas.
+3. **Compactação em blocos** — resultados antigos de ferramenta viram stub de uma linha, mas **de bloco em bloco** (`keep + bloco`, com `bloco = HARNESS_TOOL_KEEP_FULL`): entre dois cortes o prefixo enviado ao modelo é idêntico, então o **cache de prompt** do provedor continua batendo. Cortar a cada volta (janela deslizante) mudava o prefixo em toda chamada: o cache caía a partir do primeiro resultado recompactado.
+4. **Argumentos volumosos viram stub** — o conteúdo de um `write_file` (ou a lista de um `batch`) já está no disco; fora da janela, os argumentos viram `{"omitido": "argumentos de write_file omitidos do contexto (N caracteres)"}` (JSON válido). Antes esse texto era reenviado inteiro em cada iteração do turno.
+5. **Orçamento do turno** — `HARNESS_CONTEXT_BUDGET` (40000 caracteres, fora o prompt de sistema) é o freio de emergência: passando disso, a janela encolhe até caber.
+
+Ferramentas de leitura também param antes do corte cego: `read_files` tem um **orçamento total** de caracteres (padrão `max_result_chars`, alinhado a `HARNESS_MAX_TOOL_CHARS`) e diz quantos arquivos ficaram de fora em vez de entregar um texto picotado no meio; `search_text` para em `max_results` **ou** no teto de caracteres, com aviso.
+
+Como saber se está funcionando: a linha de uso do chat mostra o cache.
+
+```
+  · uso: 18450 tokens (prompt 16200, cache 14200 (87%) / completion 2250)
+```
+
+`cache` é `cached_tokens`; percentual alto (acima de ~70%) significa que o prefixo está estável e você está pagando barato pelo que já foi enviado. Cache zerado em todas as voltas indica prompt mudando (plugin/`EXTRA_PROMPT` alterado, `HARNESS_HISTORY_LIMIT` pequeno demais, ou contexto sendo cortado a cada iteração).
+
+Ajustes úteis quando a conta aperta:
+
+| Situação | Botão |
+|---|---|
+| turnos muito longos com muita leitura | `HARNESS_TOOL_KEEP_FULL=2` e/ou `HARNESS_MAX_TOOL_CHARS=4000` |
+| histórico do chat pesado entre mensagens | `HARNESS_HISTORY_LIMIT=20` (corte em blocos, cache preservado) |
+| quer teto duro de iterações | `HARNESS_MAX_TURNS=15` / `--max-turns 15` |
+| quer resposta mais curta do modelo | `HARNESS_MAX_TOKENS=2000` |
+| quer teto duro de contexto por turno | `HARNESS_CONTEXT_BUDGET=20000` |
 
 ---
 
@@ -477,7 +523,7 @@ Invoke-Expression/iex, Start-Process, curl|wget | iex/powershell
 
 ```powershell
 cd C:\Users\Vaio\Downloads\MINI-HARNESS\harness
-python -m pytest -q          # 259 testes (+1 live, pulado por padrão)
+python -m pytest -q          # 272 testes (+1 live, pulado por padrão)
 python -m pytest -q tests\test_team.py
 $env:HARNESS_LIVE = "1"; python -m pytest -q -m live   # chama o OpenRouter real (gasta tokens)
 ```
@@ -489,7 +535,7 @@ que executam PowerShell/git de verdade; o teste `live` fica fora do CI (gasta to
 
 | Arquivo | Testes | Cobre |
 |---|---|---|
-| `tests/test_mini_harness.py` | 88 | workspace, toolbox, shell/política (inclusive negativa explicada, comando vazio e `HARNESS_AUTO_APPROVE`), agente (inclusive **sem limite** de iterações), **orçamento de contexto e anti-loop (corte do resultado, stub dos antigos, ferramenta repetida, resultado repetido, aviso e teto de só-leitura, parada por estagnação, prazo do turno)**, `cached_tokens` no `usage`, corte em bloco do histórico, config, adaptador LLM, CLI/REPL |
+| `tests/test_mini_harness.py` | 101 | workspace, toolbox, shell/política (inclusive negativa explicada, comando vazio e `HARNESS_AUTO_APPROVE`), agente (inclusive **sem limite** de iterações), **orçamento de contexto e anti-loop (corte do resultado, compactação em bloco dos resultados antigos, stub dos argumentos volumosos, `HARNESS_CONTEXT_BUDGET`, ferramenta repetida, resultado repetido, prazo do turno, teto de chars em `read_files`/`search_text`)**, `cached_tokens` no `usage`, corte em bloco do histórico, config, adaptador LLM, CLI/REPL |
 | `tests/test_service.py` | 99 | protocolo, worker em memória, plugin, `WorkerManager` real (subprocesso), watcher/debounce, API via `TestClient`, hot reload fim a fim, canal persistente, uso de tokens, histórico limitado (agente, equipe e payload do job, com alinhamento), `allow_dangerous`, negativa explicada por política, `auto_approve` no `/status` e herança do modo pelo cliente, **andamento do turno (passos `progress` do worker, `job.steps` no `/status`, impressão no chat sem repetir)**, modelo por turno, `/health`+`/reload` sem travar em turno longo, `reload_when_idle`, morte no meio do turno → repete 1× (`retries`), morte sempre → não entra em laço, timeout sem retry e worker morto direto, cancelamento por sessão (não mata turno de outra; 409 e histórico intacto; sessão segue usável) e Ctrl+C no cliente, persistência das sessões em disco, heartbeat/retry do cliente, log do serviço em arquivo (subprocesso real), **pool `--workers N`: 2 workers em paralelo (tempo), cancel só na sessão certa, reload de todos os slots, status agregado via HTTP, `kill_worker`**, **`--version` nos 4 entrypoints**, **resumo de git (`git_summary`) e banner com workspace/git** |
 | `tests/test_team.py` | 40 | canal (todos/subconjunto/cursor/erros), serialização do canal, memória por agente, ferramentas de canal, orquestração de equipe, integração com worker/serviço |
 | `tests/test_chatinput.py` | 23 | **entrada do chat**: paste multi-linha vira uma mensagem só (nos dois REPLs), bloco com cerca `"""`/`'''`/```` ``` ```` (fechar só com a mesma, truncar se não fechar), continuação com `\`, comando colado não é comando, Ctrl+C cancela a linha sem fechar o chat, EOF encerra, detector com erro/fora de console cai para linha a linha |
@@ -546,8 +592,7 @@ Detalhes de formato: resultados multi-linha de ferramenta são **achatados em um
 | `HTTP 504` | turno passou de `HARNESS_TURN_TIMEOUT`/`--turn-timeout`; o worker travado é descartado e o job **não** é repetido |
 | `HTTP 409` no `/messages` | turno cancelado (por `/cancel` ou Ctrl+C no cliente) |
 | Turno "travado", mas `/status` mostra `job.elapsed` subindo | é o turno rodando; Ctrl+C no cliente cancela, `/status` em outro terminal mostra o andamento |
-| Turno/equipe não termina | não há limite por padrão. Imponha teto: `--max-turns N` (agente), `--max-rounds N` / `MAX_ROUNDS = N` (equipe) ou `HARNESS_MAX_TURNS=N` no `.env`. Contra turno que só relê, há as paradas automáticas (`read_only_limit`, `stalled`) — veja "Limitações conhecidas" |
-| Resposta começa com `Parei: foram N iterações seguidas só lendo/listando…` | o turno fechou sozinho porque só houve leitura (teto de 24). É **resposta normal**, não erro: peça para o agente agir (ou qual mudança você quer) |
+| Turno/equipe não termina | não há limite por padrão. Imponha teto: `--max-turns N` (agente), `--max-rounds N` / `MAX_ROUNDS = N` (equipe) ou `HARNESS_MAX_TURNS=N` no `.env`. Contra turno que só relê há a trava de ferramenta/resultado repetido (veja "Limitações conhecidas") |
 | `HTTP 409` no reload | código novo inválido; o worker antigo foi mantido e o erro está em `detail.error` |
 | Hot reload não dispara | o vigia só olha `plugins/` e `mini_harness/`, com as extensões listadas, e exige o arquivo estável por `--debounce` s. Fora disso use `/reload` |
 | `worker encerrou (exit code 1) ... SyntaxError` | plugin/núcleo com erro; o serviço continua servindo com a versão anterior |
@@ -560,14 +605,12 @@ Detalhes de formato: resultados multi-linha de ferramenta são **achatados em um
 ## Limitações conhecidas
 
 - **Sem limite por padrão**: iterações do agente (`max_turns`) e rodadas da equipe (`max_rounds`) são ilimitadas. Dois agentes que insistem em responder um ao outro podem não terminar nunca — defina `--max-turns`/`--max-rounds`/`MAX_ROUNDS`/`HARNESS_MAX_TURNS` quando quiser um teto.
-- **Contexto sob controle no turno**: cada resultado de ferramenta é cortado em `HARNESS_MAX_TOOL_CHARS` (padrão 8000) ao entrar no contexto e só os últimos `HARNESS_TOOL_KEEP_FULL` (padrão 4) ficam inteiros — os anteriores viram `[resultado antigo de <ferramenta> omitido — N caracteres; chame <ferramenta> de novo se precisar]`.
+- **Contexto sob controle no turno**: cada resultado de ferramenta é cortado em `HARNESS_MAX_TOOL_CHARS` (padrão 8000) ao entrar no contexto e só os últimos `HARNESS_TOOL_KEEP_FULL` (padrão 4) ficam inteiros — os anteriores viram `[resultado antigo de <ferramenta> omitido — N caracteres; chame <ferramenta> de novo se precisar]`. A compactação é **em blocos** (não a cada volta) e os **argumentos volumosos** de chamadas antigas (`write_file`, `edit_file`, `batch`) também viram stub — veja "Custo de contexto (tokens)".
 - **Contra o turno que não sai do lugar** (o log real já teve 121 iterações e 178 resultados num turno só, com o mesmo arquivo lido 7× e o mesmo comando bloqueado 6×):
   - **ferramenta repetida**: mesma ferramenta com os mesmos argumentos na mesma mensagem não executa de novo — volta `Você já chamou <ferramenta> com estes mesmos argumentos…`;
   - **resultado repetido**: comando diferente com **saída idêntica** à de uma chamada anterior também não conta como informação nova (`Resultado idêntico ao de uma chamada anterior…`). Saída trivial (`EXIT CODE: 0` sem stdout/stderr) não conta;
-  - **aviso de só-leitura**: após 12 iterações seguidas sem escrita/edição/comando entra um `AVISO: … Pare de reler…`, uma única vez; em 24 o turno **fecha** com uma resposta (`Parei: foram N iterações seguidas só lendo/listando…`, `stopped_reason=read_only_limit`);
-  - **estagnação**: 6 iterações seguidas sem informação nova → fecha com `Parei: N iterações seguidas sem informação nova…` (`stalled`);
   - **prazo do turno**: o agente recebe um prazo (`turn_timeout` − 25 s) e fecha com resposta antes disso (`deadline`) em vez de ser morto pelo supervisor com `HTTP 504` (o worker é descartado e a resposta se perde).
-  Essas três paradas (`read_only_limit`, `stalled`, `deadline`) são **macias**: contam como turno concluído (`ok`), o texto aparece no chat e o histórico é salvo. Não é teto de iterações — quem quiser isso usa `--max-turns`.
+  Essa parada (`deadline`) é **macia**: conta como turno concluído (`ok`), o texto aparece no chat e o histórico é salvo. Não é teto de iterações — quem quiser isso usa `--max-turns`. Não existem mais as paradas automáticas por "só leitura"/"estagnação": o agente lê o que precisar e só para quando o modelo responde sem ferramenta (há teste garantindo que nenhum `AVISO:` é injetado no meio do turno).
 - **Corte de histórico em bloco**: o payload do job e a memória dos agentes são cortados em blocos (`history.slide_in_blocks`, bloco de 10) em vez de 1 mensagem por turno — o prefixo do prompt fica estável entre cortes, o que deixa o cache do provedor bater. O tamanho pode ficar entre `HARNESS_HISTORY_LIMIT` e `HARNESS_HISTORY_LIMIT + bloco - 1`.
 - **Sessões persistidas em JSON, mas não há banco**: cada sessão vira `<workspace>/.mini-harness/sessions/<id>.json` (chat + canal + memória dos agentes) a cada turno; o `service.py` recarrega esses arquivos ao subir. Escrita atômica (arquivo `.tmp` + replace); falha de escrita é ignorada para não derrubar o serviço.
 - **Sem streaming token a token**: o turno só devolve a resposta no fim. O que existe é o **andamento por passo** (o worker manda `progress` no protocolo, o `/status` expõe em `job.steps`, o chat imprime cada passo novo) e o cancelamento por Ctrl+C. O texto do modelo não aparece enquanto é gerado.
@@ -608,7 +651,7 @@ python agent.py --version   # (idem service.py, client.py, team.py) -> mini-harn
 # chat: /auto on | off  e  /danger on | off     agente: --auto (pergunta nos perigosos)
 
 # --- testes ---
-python -m pytest -q                              # 259 testes (+1 live pulado)
+python -m pytest -q                              # 272 testes (+1 live pulado)
 python -m pytest -q tests/test_packaging.py      # requirements/.env.example/pyproject/CI
 $env:HARNESS_LIVE = "1"; python -m pytest -q -m live   # chamada real ao provedor
 

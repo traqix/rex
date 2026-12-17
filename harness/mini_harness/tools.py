@@ -37,68 +37,55 @@ def _spec(
 TOOL_SPECS: tuple[dict[str, Any], ...] = (
     _spec(
         "list_files",
-        "Lista arquivos e diretórios. Use recursive/pattern em vez de "
-        "Get-ChildItem -Recurse no shell.",
+        "Lista arquivos/diretórios (use em vez de Get-ChildItem no shell).",
         {
             "path": {"type": "string"},
             "recursive": {
                 "type": "boolean",
-                "description": "Desce em subpastas (devolve caminhos relativos).",
+                "description": "Desce em subpastas.",
             },
             "pattern": {
                 "type": "string",
-                "description": "Filtro por nome, estilo glob: *.py, test_*",
+                "description": "Filtro por nome: *.py, test_*",
             },
         },
         ["path"],
     ),
     _spec(
         "create_directory",
-        "Cria diretórios, inclusive estruturas aninhadas.",
+        "Cria diretórios, inclusive aninhados.",
         {"path": {"type": "string"}},
         ["path"],
     ),
     _spec(
         "read_file",
-        "Lê um arquivo de texto. Sem offset/limit devolve o arquivo inteiro; "
-        "com eles devolve as linhas numeradas (use para arquivos grandes em "
-        "vez de Get-Content -TotalCount no shell).",
+        "Lê um arquivo. Sem offset/limit traz o arquivo inteiro; com eles traz "
+        "a faixa numerada (use em arquivo grande).",
         {
             "path": {"type": "string"},
-            "offset": {
-                "type": "integer",
-                "description": "Primeira linha (1-based).",
-            },
-            "limit": {
-                "type": "integer",
-                "description": "Quantas linhas ler a partir de offset.",
-            },
+            "offset": {"type": "integer", "description": "1ª linha (1-based)."},
+            "limit": {"type": "integer", "description": "Linhas a ler."},
         },
         ["path"],
     ),
     _spec(
         "search_text",
-        "Busca um texto ou regex em um arquivo ou pasta (substitui "
-        "Select-String/findstr: uma chamada em vez de uma por arquivo). "
-        "Devolve 'caminho:linha: texto'; context=N inclui N linhas antes e "
-        "depois de cada ocorrência.",
+        "Busca texto/regex em arquivo ou pasta (em vez de Select-String/"
+        "findstr). Devolve 'caminho:linha: texto'; context=N traz N linhas "
+        "antes e depois de cada ocorrência.",
         {
             "pattern": {"type": "string", "description": "Texto ou regex."},
             "path": {"type": "string", "description": "Arquivo ou pasta (padrão: .)."},
             "max_results": {"type": "integer"},
             "ignore_case": {"type": "boolean"},
-            "context": {
-                "type": "integer",
-                "description": "Linhas de contexto antes/depois de cada achado.",
-            },
+            "context": {"type": "integer", "description": "Linhas de contexto."},
         },
         ["pattern"],
     ),
     _spec(
         "read_files",
-        "Lê VÁRIOS arquivos numa chamada só (agrupa as leituras que seriam "
-        "N idas ao modelo). Cada arquivo vem com '=== caminho ==='; limit é o "
-        "teto de linhas por arquivo (padrão 120).",
+        "Lê VÁRIOS arquivos numa chamada (evita N voltas ao modelo). Cada um "
+        "vem como '=== caminho ==='; limit = linhas por arquivo (padrão 120).",
         {
             "paths": {
                 "type": "array",
@@ -117,8 +104,7 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
     ),
     _spec(
         "edit_file",
-        "Substitui um trecho exato de um arquivo existente. "
-        "O trecho antigo precisa ser único.",
+        "Substitui um trecho exato (old_text precisa ser único) por new_text.",
         {
             "path": {"type": "string"},
             "old_text": {"type": "string"},
@@ -128,11 +114,37 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
     ),
     _spec(
         "run_command",
-        "Executa um comando PowerShell no diretório do projeto.",
+        "Executa um comando PowerShell no workspace (para rodar/testar; para "
+        "ler use read_file/search_text).",
         {"command": {"type": "string"}},
         ["command"],
     ),
+    _spec(
+        "batch",
+        "Executa VÁRIAS ferramentas em ordem numa única chamada, sem volta "
+        "extra ao modelo (use sempre que houver 2+ operações independentes). "
+        "Cada item é {tool, args}; devolve o resultado de cada um por índice.",
+        {
+            "calls": {
+                "type": "array",
+                "description": "Lista de operações: [{\"tool\": nome, "
+                "\"args\": {...}}, ...]",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "tool": {"type": "string"},
+                        "args": {"type": "object"},
+                    },
+                    "required": ["tool"],
+                },
+            }
+        },
+        ["calls"],
+    ),
 )
+
+# Teto de operações por batch (cada item tem seu próprio resultado).
+BATCH_MAX_CALLS = 12
 
 TOOL_NAMES: tuple[str, ...] = tuple(spec["function"]["name"] for spec in TOOL_SPECS)
 
@@ -184,6 +196,9 @@ SHELL_HEAD_LINES = 8
 SHELL_TAIL_LINES = 25
 TOOLOUT_DIR = ".mini-harness/toolout"
 
+# Quantas linhas do delta de um comando repetido voltam para o contexto.
+DELTA_TAIL_LINES = 20
+
 
 class ToolBox:
     """Liga as especificações das ferramentas ao workspace e ao shell."""
@@ -202,6 +217,9 @@ class ToolBox:
         self.allowed = set(allowed) if allowed is not None else None
         self.bus = bus
         self.agent_name = agent_name
+
+        # última saída vista por comando, para devolver só o delta na repetição
+        self._last_command: dict[str, str] = {}
 
         self._handlers: dict[str, Callable[..., str]] = {
             "list_files": lambda path=".", recursive=False, pattern=None: (
@@ -228,6 +246,7 @@ class ToolBox:
                 path, old_text, new_text
             ),
             "run_command": self._run_command,
+            "batch": self._batch,
         }
 
         if bus is not None and agent_name:
@@ -258,6 +277,8 @@ class ToolBox:
           linhas + o caminho do arquivo**: o modelo lê o meio depois com
           `read_file(offset, limit)` ou acha algo com `search_text`, em vez de
           trazer 15 KB de saída por chamada.
+        - Comando repetido: se a saída nova começa com a anterior, volta só
+          **o delta** (o que apareceu depois), não o texto inteiro de novo.
         - Se o comando era leitura/busca no shell (`Get-Content`,
           `Select-String`, …), vem a [DICA] apontando a ferramenta própria.
         """
@@ -274,7 +295,70 @@ class ToolBox:
         if SHELL_READ_HINT_PATTERN.search(command or ""):
             texto += SHELL_READ_HINT
 
-        return texto
+        return self._shrink_repeat(command, texto)
+
+    def _shrink_repeat(self, command: str, texto: str) -> str:
+        """Delta em cima do comando repetido: o que já foi visto não volta."""
+        chave = (command or "").strip()
+        anterior = self._last_command.get(chave)
+
+        self._last_command[chave] = texto
+
+        if not anterior or not texto.startswith(anterior):
+            return texto
+
+        novo = texto[len(anterior):]
+
+        if not novo.strip():
+            return (
+                f"[repetido] saída idêntica à execução anterior "
+                f"({len(anterior)} caracteres) — nada mudou desde então."
+            )
+
+        linhas = novo.strip("\n").splitlines()
+        return (
+            f"[repetido] {len(anterior)} caracteres já vistos foram omitidos; "
+            f"abaixo só o que apareceu depois:\n"
+            + "\n".join(linhas[-DELTA_TAIL_LINES:])
+        )
+
+    def _batch(self, calls: list[dict[str, Any]] | None = None) -> str:
+        """N operações numa única volta ao modelo.
+
+        Cada item é `{"tool": nome, "args": {...}}`; o resultado sai
+        identificado por índice, então o modelo vê tudo de uma vez em vez de
+        gastar uma volta (e um reenvio inteiro de contexto) por operação.
+        """
+        if not isinstance(calls, list) or not calls:
+            return 'batch: informe `calls`, uma lista de {"tool", "args"}.'
+
+        if len(calls) > BATCH_MAX_CALLS:
+            return (
+                f"batch: no máximo {BATCH_MAX_CALLS} operações por chamada "
+                f"(recebi {len(calls)}); divida em pacotes menores."
+            )
+
+        partes: list[str] = []
+
+        for indice, item in enumerate(calls, 1):
+            if not isinstance(item, dict):
+                partes.append(f'[{indice}] inválido: esperado {{"tool", "args"}}')
+                continue
+
+            nome = str(item.get("tool") or "")
+            args = item.get("args")
+
+            if args is None:
+                args = {}
+
+            if nome == "batch":
+                partes.append(f"[{indice}] batch não pode chamar batch.")
+                continue
+
+            saida = self.execute(nome, args if isinstance(args, dict) else {})
+            partes.append(f"[{indice}] {nome} →\n{saida}")
+
+        return "\n\n".join(partes)
 
     def _save_shell_output(self, resultado, texto: str) -> str:
         """Grava a saída inteira em arquivo e devolve um resumo com o tail."""

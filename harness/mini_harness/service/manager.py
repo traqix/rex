@@ -381,7 +381,7 @@ class WorkerManager:
         *,
         env: dict[str, str] | None = None,
         start_timeout: float = 30.0,
-        call_timeout: float = 600.0,
+        call_timeout: float = 86400.0,
         logger: Any = None,
         workspace: Path | None = None,
     ) -> None:
@@ -736,7 +736,7 @@ class WorkerPool:
         workers: int = 2,
         env: dict[str, str] | None = None,
         start_timeout: float = 30.0,
-        call_timeout: float = 600.0,
+        call_timeout: float = 86400.0,
         logger: Any = None,
         workspace: Path | None = None,
     ) -> None:

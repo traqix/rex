@@ -924,6 +924,25 @@ def test_main_sem_chave_retorna_erro(tmp_path, monkeypatch, capsys):
     assert "ERRO" in capsys.readouterr().out
 
 
+def test_config_le_harness_context_budget(tmp_path):
+    padrao = Config.load(
+        workspace=tmp_path,
+        env_file=tmp_path / "nao_existe.env",
+        environ={"OPENROUTER_API_KEY": "x"},
+    )
+
+    assert padrao.context_budget == 40_000
+
+    apertado = Config.load(
+        workspace=tmp_path,
+        env_file=tmp_path / "nao_existe.env",
+        environ={"OPENROUTER_API_KEY": "x", "HARNESS_CONTEXT_BUDGET": "12000"},
+    )
+
+    assert apertado.context_budget == 12_000
+    assert build_agent(apertado, llm=ScriptedLLM()).context_budget == 12_000
+
+
 def test_configure_console_aceita_acentuacao(capsys):
     cli.configure_console()
     print("Configuração e histórico")
@@ -1095,6 +1114,150 @@ def test_resultados_antigos_de_ferramenta_viram_stub(tmp_path):
 
     assert any("repita a chamada se precisar rever" in c for c in tools[:-1])
     assert any("read_file com offset/search_text" in c for c in tools[:-1])
+
+
+def _textos_de_ferramenta(call) -> list[str]:
+    return [m["content"] for m in call["messages"] if m.get("role") == "tool"]
+
+
+def test_contexto_compacta_em_blocos_e_nao_a_cada_volta(tmp_path):
+    # 5 leituras: a janela é 2 e o bloco é 2, então só compacta quando passa
+    # de 4 resultados inteiros. Entre um corte e outro o prefixo enviado ao
+    # modelo é IDÊNTICO — é isso que faz o cache de prompt do provedor bater.
+    for indice in range(5):
+        (tmp_path / f"f{indice}.txt").write_text(f"conteudo-{indice}", encoding="utf-8")
+
+    respostas = [
+        _chamada("read_file", {"path": f"f{indice}.txt"}, ident=f"c{indice}")
+        for indice in range(5)
+    ]
+    respostas.append({"role": "assistant", "content": "li tudo"})
+
+    agent, llm = make_agent(tmp_path, *respostas, tool_keep_full=2)
+
+    agent.run("leia os cinco")
+
+    # voltas 3 e 4: nada foi tocado (nenhum stub no meio do caminho)
+    assert _textos_de_ferramenta(llm.calls[2]) == ["conteudo-0", "conteudo-1"]
+    assert _textos_de_ferramenta(llm.calls[3]) == [
+        "conteudo-0",
+        "conteudo-1",
+        "conteudo-2",
+    ]
+
+    # 5º resultado: um corte só, em bloco (os 3 primeiros viram stub)
+    ultimos = _textos_de_ferramenta(llm.calls[-1])
+    assert [texto.startswith("[resultado antigo") for texto in ultimos] == [
+        True,
+        True,
+        True,
+        False,
+        False,
+    ]
+    assert ultimos[-2:] == ["conteudo-3", "conteudo-4"]
+
+
+def test_argumentos_volumosos_de_chamadas_antigas_viram_stub(tmp_path):
+    respostas = [
+        _chamada("write_file", {"path": f"w{i}.txt", "content": "x" * 900}, ident=f"w{i}")
+        for i in range(5)
+    ]
+    respostas.append({"role": "assistant", "content": "escrevi"})
+
+    agent, llm = make_agent(tmp_path, *respostas, tool_keep_full=2)
+
+    agent.run("escreva cinco")
+
+    argumentos = [
+        chamada["function"]["arguments"]
+        for message in llm.calls[-1]["messages"]
+        if message.get("role") == "assistant"
+        for chamada in (message.get("tool_calls") or [])
+    ]
+
+    # o conteúdo já está no disco: os argumentos antigos não voltam inteiros
+    # em cada chamada ao modelo, e o que fica no lugar é JSON válido
+    assert len(argumentos) == 5
+    for antigo in argumentos[:3]:
+        assert json.loads(antigo)["omitido"].startswith("argumentos de write_file")
+    assert json.loads(argumentos[-1])["content"] == "x" * 900
+
+    # e o trabalho foi feito de verdade
+    assert (tmp_path / "w0.txt").read_text(encoding="utf-8") == "x" * 900
+    assert (tmp_path / "w4.txt").read_text(encoding="utf-8") == "x" * 900
+
+
+def test_orcamento_de_contexto_forca_a_compactacao(tmp_path):
+    for indice in range(4):
+        (tmp_path / f"f{indice}.txt").write_text(
+            "x" * 200 + str(indice), encoding="utf-8"
+        )
+
+    respostas = [
+        _chamada("read_file", {"path": f"f{indice}.txt"}, ident=f"c{indice}")
+        for indice in range(4)
+    ]
+    respostas.append({"role": "assistant", "content": "ok"})
+
+    agent, llm = make_agent(tmp_path, *respostas, tool_keep_full=4, context_budget=300)
+
+    agent.run("leia")
+
+    # 4 resultados de 200 chars = 800 > orçamento de 300: mesmo com a janela
+    # cheia (keep=4), o contexto é compactado até caber.
+    tools = _textos_de_ferramenta(llm.calls[-1])
+    assert all(texto.startswith("[resultado antigo") for texto in tools)
+
+    # sem orçamento (0) nada disso acontece
+    respostas = [
+        _chamada("read_file", {"path": f"f{indice}.txt"}, ident=f"z{indice}")
+        for indice in range(4)
+    ]
+    respostas.append({"role": "assistant", "content": "ok"})
+
+    agent, llm = make_agent(
+        tmp_path, *respostas, tool_keep_full=4, context_budget=0
+    )
+
+    agent.run("leia de novo")
+
+    assert _textos_de_ferramenta(llm.calls[-1]) == ["x" * 200 + str(i) for i in range(4)]
+
+
+def test_read_files_respeita_orcamento_total(tmp_path):
+    for indice in range(3):
+        (tmp_path / f"g{indice}.txt").write_text("a" * 150, encoding="utf-8")
+
+    workspace = Workspace(tmp_path, max_result_chars=200)
+
+    saida = workspace.read_files(["g0.txt", "g1.txt", "g2.txt"], limit=50)
+
+    assert "=== g0.txt ===" in saida
+    assert "=== g1.txt ===" not in saida
+    assert "2 arquivo(s) não lidos" in saida
+    assert "read_files de novo" in saida
+
+    # com orçamento folgado cabem os três
+    workspace = Workspace(tmp_path, max_result_chars=10_000)
+    saida = workspace.read_files(["g0.txt", "g1.txt", "g2.txt"], limit=50)
+
+    for indice in range(3):
+        assert f"=== g{indice}.txt ===" in saida
+    assert "não lidos" not in saida
+
+
+def test_search_text_para_no_teto_de_caracteres(tmp_path):
+    (tmp_path / "muitos.txt").write_text(
+        "\n".join(f"erro numero {indice} " + "x" * 80 for indice in range(60)),
+        encoding="utf-8",
+    )
+
+    workspace = Workspace(tmp_path, max_result_chars=400)
+
+    saida = workspace.search_text("erro", ".")
+
+    assert saida.count("muitos.txt:") < 60
+    assert "parei em" in saida and "400 caracteres" in saida
 
 
 def test_ferramenta_repetida_com_os_mesmos_argumentos_nao_reexecuta(tmp_path):

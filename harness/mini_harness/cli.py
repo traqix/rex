@@ -173,6 +173,7 @@ def build_agent(
         config.workspace,
         max_read_bytes=config.max_read_bytes,
         max_write_bytes=config.max_write_bytes,
+        max_result_chars=config.max_tool_chars,
     )
 
     shell = Shell(
@@ -212,6 +213,7 @@ def build_agent(
         max_tokens=config.max_tokens,
         max_tool_chars=config.max_tool_chars,
         tool_keep_full=config.tool_keep_full,
+        context_budget=config.context_budget,
         on_assistant=on_assistant,
         on_tool_result=on_tool_result,
         on_error=on_error,

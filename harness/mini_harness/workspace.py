@@ -18,6 +18,13 @@ MAX_SEARCH_RESULTS = 60
 MAX_LINE_CHARS = 220
 MAX_READ_FILES = 12
 
+# Teto de caracteres de UMA resposta de ferramenta de leitura/busca. O agente
+# corta em `HARNESS_MAX_TOOL_CHARS` (8000) — mas aí o corte é cego: o modelo
+# recebe o começo e não vê nem o aviso nem o resto, e gasta outra volta para
+# pedir de novo. Parar aqui, com aviso explícito, devolve uma resposta útil
+# (completa no que veio) na primeira tentativa.
+MAX_RESULT_CHARS = 8_000
+
 
 class WorkspaceError(RuntimeError):
     """Falha prevista em uma operação de arquivo.
@@ -36,10 +43,13 @@ class Workspace:
         *,
         max_read_bytes: int = 500_000,
         max_write_bytes: int = 500_000,
+        max_result_chars: int = MAX_RESULT_CHARS,
     ) -> None:
         self.root = Path(root).resolve()
         self.max_read_bytes = int(max_read_bytes)
         self.max_write_bytes = int(max_write_bytes)
+        # Teto de chars de uma resposta de leitura/busca (ver MAX_RESULT_CHARS).
+        self.max_result_chars = int(max_result_chars)
 
     # ------------------------------------------------------------------
     # Caminhos
@@ -216,6 +226,7 @@ class Workspace:
             raise WorkspaceError(f"Caminho não encontrado: {path}")
 
         achados: list[str] = []
+        usados = 0
 
         for arquivo in arquivos:
             try:
@@ -247,10 +258,20 @@ class Workspace:
                         f"{relativo}:{indice + 1}: {linha.strip()[:MAX_LINE_CHARS]}"
                     )
 
+                usados += len(achados[-1]) + 1
+
                 if len(achados) >= limite:
                     achados.append(
                         f"… (mostrando {limite} ocorrências; refine o pattern "
                         "ou passe uma subpasta)"
+                    )
+                    return "\n".join(achados)
+
+                if usados >= self.max_result_chars:
+                    achados.append(
+                        f"… (parei em {len(achados)} ocorrências: a resposta "
+                        f"passaria de {self.max_result_chars} caracteres; refine "
+                        "o pattern, use context menor ou uma subpasta)"
                     )
                     return "\n".join(achados)
 
@@ -260,19 +281,29 @@ class Workspace:
         self,
         paths: Sequence[str],
         limit: int | None = 120,
+        max_chars: int | None = None,
     ) -> str:
         """Lê vários arquivos numa chamada só (agrupa o que seriam N idas).
 
         Cada arquivo vem com cabeçalho `=== caminho ===`; `limit` é o teto de
         linhas por arquivo (None = inteiro). Arquivo que falha não derruba os
         outros: o erro dele aparece no lugar do conteúdo.
+
+        `max_chars` (padrão: `max_result_chars`) é o orçamento TOTAL da
+        resposta: quando estouraria, os arquivos seguintes NÃO são lidos e a
+        resposta diz quantos ficaram de fora. Sem isso, ler 6 arquivos de 120
+        linhas virava um texto de 30 KB cortado no meio pelo agente — o modelo
+        recebia o começo do arquivo 1 e perdia o resto, gastando outra volta.
         """
         alvos = [str(item) for item in (paths or []) if str(item).strip()]
 
         if not alvos:
             raise WorkspaceError("paths não pode ser vazio.")
 
+        orcamento = self.max_result_chars if max_chars is None else int(max_chars)
         blocos: list[str] = []
+        usados = 0
+        lidos = 0
 
         for caminho in alvos[:MAX_READ_FILES]:
             try:
@@ -280,7 +311,20 @@ class Workspace:
             except WorkspaceError as exc:
                 conteudo = f"(não lido: {exc})"
 
-            blocos.append(f"=== {caminho} ===\n{conteudo}")
+            bloco = f"=== {caminho} ===\n{conteudo}"
+
+            if blocos and orcamento > 0 and usados + len(bloco) > orcamento:
+                restantes = alvos[lidos:]
+                blocos.append(
+                    f"… ({len(restantes)} arquivo(s) não lidos: a resposta "
+                    f"passaria de {orcamento} caracteres — chame read_files de "
+                    "novo com menos caminhos ou limit menor)"
+                )
+                break
+
+            blocos.append(bloco)
+            usados += len(bloco) + 2
+            lidos += 1
 
         if len(alvos) > MAX_READ_FILES:
             blocos.append(

@@ -681,10 +681,15 @@ def chat_repl(
 
             if usage.get("total_tokens"):
                 cache = usage.get("cached_tokens")
+                prompt = usage.get("prompt_tokens", 0) or 0
                 detalhe_cache = f", cache {cache}" if cache else ""
+
+                if cache and prompt:
+                    detalhe_cache += f" ({round(100 * cache / prompt)}%)"
+
                 out(
                     f"  · uso: {usage.get('total_tokens')} tokens "
-                    f"(prompt {usage.get('prompt_tokens', 0)}{detalhe_cache}"
+                    f"(prompt {prompt}{detalhe_cache}"
                     f" / completion {usage.get('completion_tokens', 0)})"
                 )
 

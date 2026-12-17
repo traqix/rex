@@ -15,12 +15,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
-from .agent import Agent, RunResult, TOOL_KEEP_FULL, build_system_prompt
+from .agent import (
+    CONTEXT_BUDGET,
+    Agent,
+    RunResult,
+    TOOL_KEEP_FULL,
+    build_system_prompt,
+)
 from .bus import Channel, Message
 from .history import slide_in_blocks
 from .shell import Shell
 from .tools import ToolBox
-from .workspace import Workspace
+from .workspace import MAX_RESULT_CHARS, Workspace
 
 STOP_COMPLETED = "completed"
 STOP_MAX_ROUNDS = "max_rounds"
@@ -137,6 +143,7 @@ class Team:
         max_tokens: int = 8000,
         max_tool_chars: Optional[int] = None,
         tool_keep_full: int = TOOL_KEEP_FULL,
+        context_budget: Optional[int] = CONTEXT_BUDGET,
         deadline: Optional[float] = None,
         bus: Optional[Channel] = None,
         on_tool_result: Optional[Callable[[str, str, str], None]] = None,
@@ -157,7 +164,12 @@ class Team:
         if not all(name.strip() for name in names):
             raise ValueError("Agente sem nome.")
 
-        self.workspace = Workspace(workspace)
+        self.workspace = Workspace(
+            workspace,
+            max_result_chars=(
+                int(max_tool_chars) if max_tool_chars else MAX_RESULT_CHARS
+            ),
+        )
         self.shell = Shell(
             self.workspace, authorize=approver, deny_message=deny_message
         )
@@ -200,6 +212,7 @@ class Team:
                 max_tokens=max_tokens,
                 max_tool_chars=max_tool_chars,
                 tool_keep_full=tool_keep_full,
+                context_budget=context_budget,
                 deadline=deadline,
                 on_assistant=self._printer(spec.name),
                 on_tool_result=self._tool_reporter(spec.name),
