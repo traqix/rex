@@ -3,22 +3,64 @@
 from __future__ import annotations
 
 import copy
+import json
+import re
 import sys
 import threading
 import time
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, status
 from pydantic import BaseModel, Field
 
+from .manager import WorkerCancelled, WorkerTimeout
 from .protocol import MSG_JOB
+
+SAFE_SESSION_ID = re.compile(r"^[A-Za-z0-9_.-]+$")
+
+
+def _tail_history(
+    history: list[dict[str, str]], limit: int
+) -> list[dict[str, str]]:
+    """Últimas `limit` mensagens do chat, alinhadas para começar em `user`.
+
+    Mantém o payload do job (serviço -> worker) com tamanho previsível: o
+    histórico completo continua guardado em `/sessions/{id}`, mas o modelo
+    só vê a cauda.
+    """
+    if limit <= 0 or len(history) <= limit:
+        return list(history)
+
+    tail = list(history[-limit:])
+
+    while tail and tail[0].get("role") != "user":
+        tail = tail[1:]
+
+    return tail
+
+
+def _log_preview(value: Any, limit: int = 200) -> str:
+    """Texto em uma linha só (quebras viram espaço), truncado.
+
+    Sem isso um resultado multi-linha de ferramenta quebraria o formato do
+    log — cada linha do conteúdo apareceria sem timestamp.
+    """
+    texto = " ".join(str(value).split())
+
+    if len(texto) <= limit:
+        return texto
+
+    return texto[: limit - 1] + "…"
 
 
 class MessageIn(BaseModel):
     message: str = Field(min_length=1, max_length=8000)
     auto: bool = False
+    allow_dangerous: bool = False
+    model: str | None = None
 
 
 @dataclass
@@ -44,15 +86,92 @@ class SessionStore:
     (hot reload) sem perder conversa, canal nem memória dos agentes.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, persist_dir: str | Path | None = None) -> None:
         self._lock = threading.Lock()
         self._sessions: dict[str, SessionState] = {}
+        self._persist_dir = Path(persist_dir) if persist_dir else None
+
+        if self._persist_dir is not None:
+            self._persist_dir.mkdir(parents=True, exist_ok=True)
+            self._load_all()
+
+    # ------------------------------------------------------------------
+    # Persistência (um JSON por sessão; sobrevive a reiniciar o serviço)
+    # ------------------------------------------------------------------
+
+    def _path_for(self, session_id: str) -> Path | None:
+        if self._persist_dir is None or not SAFE_SESSION_ID.match(session_id):
+            return None
+        return self._persist_dir / f"{session_id}.json"
+
+    def _load_all(self) -> None:
+        assert self._persist_dir is not None
+
+        for path in sorted(self._persist_dir.glob("*.json")):
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+
+            if not isinstance(raw, dict):
+                continue
+
+            session_id = str(raw.get("session_id") or path.stem)
+            history = [
+                {"role": item["role"], "content": item["content"]}
+                for item in raw.get("history") or []
+                if isinstance(item, dict)
+                and item.get("role") in ("user", "assistant")
+                and isinstance(item.get("content"), str)
+            ]
+            channel = raw.get("channel") if isinstance(raw.get("channel"), dict) else None
+            agent_histories = raw.get("agent_histories")
+            agent_histories = agent_histories if isinstance(agent_histories, dict) else {}
+
+            self._sessions[session_id] = SessionState(
+                session_id=session_id,
+                created_at=float(raw.get("created_at") or time.time()),
+                history=history,
+                channel=channel,
+                agent_histories={
+                    str(name): [dict(item) for item in items if isinstance(item, dict)]
+                    for name, items in agent_histories.items()
+                    if isinstance(items, list)
+                },
+            )
+
+    def _save(self, session: SessionState) -> None:
+        target = self._path_for(session.session_id)
+
+        if target is None:
+            return
+
+        data = {
+            "session_id": session.session_id,
+            "created_at": session.created_at,
+            "history": session.history,
+            "channel": session.channel,
+            "agent_histories": session.agent_histories,
+        }
+
+        temp = target.with_name(target.name + ".tmp")
+
+        try:
+            temp.write_text(
+                json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8"
+            )
+            temp.replace(target)
+        except OSError:
+            # persistência é conveniência: falha aqui não derruba o serviço
+            pass
 
     def create(self, session_id: str | None = None) -> str:
         sid = session_id or uuid.uuid4().hex[:12]
 
         with self._lock:
-            self._sessions[sid] = SessionState(session_id=sid)
+            session = SessionState(session_id=sid)
+            self._sessions[sid] = session
+            self._save(session)
 
         return sid
 
@@ -81,6 +200,7 @@ class SessionStore:
                 raise KeyError(session_id)
 
             session.history.append({"role": role, "content": content})
+            self._save(session)
 
     def state(self, session_id: str) -> SessionState | None:
         """Instantâneo da sessão para montar um job (não muta o guardado)."""
@@ -123,6 +243,8 @@ class SessionStore:
                     for name, items in histories.items()
                 }
 
+            self._save(session)
+
     def channel(self, session_id: str) -> dict[str, Any] | None:
         """Estado do canal da sessão (None se a sessão não existe)."""
         with self._lock:
@@ -144,14 +266,21 @@ class SessionStore:
             session.history = []
             session.channel = None
             session.agent_histories = {}
+            self._save(session)
             return True
 
 
-def create_app(manager: Any, *, sessions: SessionStore | None = None) -> FastAPI:
+def create_app(
+    manager: Any,
+    *,
+    sessions: SessionStore | None = None,
+    logger: Any = None,
+    history_limit: int = 40,
+) -> FastAPI:
     """Monta a API. `manager` é qualquer objeto com call/reload/status."""
     store = sessions or SessionStore()
 
-    app = FastAPI(title="Mini Harness Service", version="0.2.0")
+    app = FastAPI(title="Mini Harness Service", version="0.4.0")
     app.state.manager = manager
     app.state.sessions = store
 
@@ -168,12 +297,14 @@ def create_app(manager: Any, *, sessions: SessionStore | None = None) -> FastAPI
         return manager.status()
 
     @app.post("/reload")
-    def reload_worker() -> dict[str, Any]:
-        result = manager.reload()
+    def reload_worker(wait: float = 0.0) -> dict[str, Any]:
+        """Recarrega o worker. `wait` = segundos para esperar um turno acabar."""
+        result = manager.reload(wait_timeout=wait) if wait > 0 else manager.reload()
         payload = {
             "reloaded": result.reloaded,
             "pid": result.pid,
             "error": result.error,
+            "busy": bool(getattr(result, "busy", False)),
             "duration": round(result.duration, 3),
         }
 
@@ -223,6 +354,26 @@ def create_app(manager: Any, *, sessions: SessionStore | None = None) -> FastAPI
             "messages": channel.get("messages", []),
         }
 
+    @app.post("/sessions/{session_id}/cancel")
+    def cancel_session(session_id: str) -> dict[str, Any]:
+        """Cancela o turno em andamento (há um worker, logo um turno por vez)."""
+        if not store.exists(session_id):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Sessão não encontrada: {session_id}",
+            )
+
+        cancelled = (
+            bool(manager.cancel(session_id=session_id))
+            if hasattr(manager, "cancel")
+            else False
+        )
+
+        if logger is not None:
+            logger.info("CANCEL sessao=%s cancelled=%s", session_id, cancelled)
+
+        return {"session_id": session_id, "cancelled": cancelled}
+
     @app.delete("/sessions/{session_id}/history")
     def clear_history(session_id: str) -> dict[str, Any]:
         if not store.clear(session_id):
@@ -256,22 +407,68 @@ def create_app(manager: Any, *, sessions: SessionStore | None = None) -> FastAPI
         job = {
             "type": MSG_JOB,
             "id": uuid.uuid4().hex,
+            "session_id": session_id,
             "message": text,
-            "history": state.history,
+            "history": _tail_history(state.history, history_limit),
             "channel_state": state.channel,
             "histories": state.agent_histories,
-            "options": {"auto": payload.auto},
+            "options": {
+                "auto": payload.auto,
+                "allow_dangerous": payload.allow_dangerous,
+                "model": (payload.model or "").strip() or None,
+            },
         }
+
+        inicio = time.time()
+
+        if logger is not None:
+            logger.info(
+                "SESSAO %s turno inicio | job=%s auto=%s danger=%s modelo=%s | msg=%s",
+                session_id,
+                job["id"][:8],
+                payload.auto,
+                payload.allow_dangerous,
+                job["options"]["model"] or "padrão",
+                _log_preview(text, 120),
+            )
 
         try:
             result = manager.call(job)
+        except WorkerCancelled as exc:
+            if logger is not None:
+                logger.warning("SESSAO %s turno cancelado (409): %s", session_id, exc)
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Turno cancelado: {exc}",
+            ) from None
+        except WorkerTimeout as exc:
+            if logger is not None:
+                logger.warning(
+                    "SESSAO %s turno 504 (timeout em %.1fs): %s",
+                    session_id,
+                    time.time() - inicio,
+                    exc,
+                )
+            raise HTTPException(
+                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                detail=f"Tempo esgotado: {exc}",
+            ) from None
         except Exception as exc:
+            if logger is not None:
+                logger.error("SESSAO %s turno 503 (worker indisponível): %s", session_id, exc)
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=f"Worker indisponível: {exc}",
             ) from None
 
         if not result.get("ok"):
+            if logger is not None:
+                logger.error(
+                    "SESSAO %s turno 502 (não concluído em %.1fs): %s",
+                    session_id,
+                    time.time() - inicio,
+                    result.get("error") or "desconhecido",
+                )
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail=f"Turno não concluído: {result.get('error') or 'desconhecido'}",
@@ -287,11 +484,37 @@ def create_app(manager: Any, *, sessions: SessionStore | None = None) -> FastAPI
         )
 
         worker = manager.status()
+        events = result.get("events", [])
+
+        if logger is not None:
+            for event in events:
+                if event.get("type") == "channel":
+                    logger.info(
+                        "CANAL %s -> %s: %s",
+                        event.get("sender"),
+                        ", ".join(event.get("recipients") or []),
+                        _log_preview(event.get("content")),
+                    )
+                else:
+                    quem = f"{event.get('agent')} " if event.get("agent") else ""
+                    logger.info(
+                        "TOOL %s%s: %s",
+                        quem,
+                        event.get("name"),
+                        _log_preview(event.get("result")),
+                    )
+            logger.info(
+                "SESSAO %s turno ok em %.1fs | usage=%s",
+                session_id,
+                time.time() - inicio,
+                result.get("usage") or {},
+            )
 
         return {
             "session_id": session_id,
             "reply": reply,
-            "events": result.get("events", []),
+            "events": events,
+            "usage": result.get("usage") or {},
             "stopped_reason": result.get("stopped_reason"),
             "worker_pid": worker.get("pid"),
         }
@@ -305,6 +528,9 @@ def run_server(
     host: str = "127.0.0.1",
     port: int = 8765,
     log_level: str = "warning",
+    sessions: SessionStore | None = None,
+    logger: Any = None,
+    history_limit: int = 40,
 ) -> int:
     """Sobe o servidor HTTP (uvicorn). Retorna código de saída."""
     try:
@@ -317,7 +543,12 @@ def run_server(
         return 1
 
     uvicorn.run(
-        create_app(manager),
+        create_app(
+            manager,
+            sessions=sessions,
+            logger=logger,
+            history_limit=history_limit,
+        ),
         host=host,
         port=port,
         log_level=log_level,

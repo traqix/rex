@@ -76,6 +76,7 @@ class RunResult:
     final_message: str
     stopped_reason: str
     tool_calls: list[str] = field(default_factory=list)
+    usage: dict[str, int] = field(default_factory=dict)
 
     @property
     def completed(self) -> bool:
@@ -136,7 +137,18 @@ class Agent:
 
         executed: list[str] = []
         last_text = ""
+        usage: dict[str, int] = {}
         turn = 0
+
+        def add_usage(message: dict[str, Any]) -> None:
+            counters = message.get("usage")
+
+            if not isinstance(counters, dict):
+                return
+
+            for key, value in counters.items():
+                if isinstance(value, int):
+                    usage[key] = usage.get(key, 0) + value
 
         while True:
             if self.max_turns is not None and turn >= self.max_turns:
@@ -145,6 +157,7 @@ class Agent:
                     final_message=last_text,
                     stopped_reason=STOP_MAX_TURNS,
                     tool_calls=executed,
+                    usage=usage,
                 )
 
             turn += 1
@@ -161,7 +174,10 @@ class Agent:
                     final_message=f"Falha ao consultar o modelo: {exc}",
                     stopped_reason=STOP_LLM_ERROR,
                     tool_calls=executed,
+                    usage=usage,
                 )
+
+            add_usage(message)
 
             self.messages.append(self._clean_assistant(message))
 
@@ -178,6 +194,7 @@ class Agent:
                     final_message=last_text,
                     stopped_reason=STOP_COMPLETED,
                     tool_calls=executed,
+                    usage=usage,
                 )
 
             for call in calls:

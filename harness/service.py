@@ -21,16 +21,21 @@ código novo estiver quebrado, o worker antigo continua atendendo.
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
 from pathlib import Path
 
 HARNESS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(HARNESS_DIR))
 
-from mini_harness.cli import configure_console  # noqa: E402
+from mini_harness.cli import configure_console, setup_logging  # noqa: E402
 from mini_harness.config import Config, ConfigError  # noqa: E402
-from mini_harness.service.manager import Watcher, WorkerManager  # noqa: E402
-from mini_harness.service.server import run_server  # noqa: E402
+from mini_harness.service.manager import (  # noqa: E402
+    Watcher,
+    WorkerManager,
+    reload_when_idle,
+)
+from mini_harness.service.server import SessionStore, run_server  # noqa: E402
 
 DEFAULT_PORT = 8765
 DEFAULT_PLUGIN = HARNESS_DIR / "plugins" / "agent_plugin.py"
@@ -67,6 +72,23 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-watch", action="store_true", help="Desliga o hot reload automático."
     )
     parser.add_argument(
+        "--max-turns",
+        type=int,
+        default=None,
+        help="Teto de iterações por turno; 0 = sem limite (padrão do .env).",
+    )
+    parser.add_argument(
+        "--turn-timeout",
+        type=float,
+        default=None,
+        help="Segundos máximos por turno (padrão: HARNESS_TURN_TIMEOUT ou 600).",
+    )
+    parser.add_argument(
+        "--sessions-dir",
+        default=None,
+        help="Onde persistir as sessões (padrão: <workspace>/.mini-harness/sessions).",
+    )
+    parser.add_argument(
         "--log-level",
         default="warning",
         choices=("critical", "error", "warning", "info", "debug"),
@@ -88,9 +110,9 @@ def _force_line_buffering() -> None:
 
 
 def build_worker_argv(
-    workspace: Path, plugin: Path, llm: str
+    workspace: Path, plugin: Path, llm: str, max_turns: int | None = None
 ) -> list[str]:
-    return [
+    argv = [
         sys.executable,
         "-m",
         "mini_harness.service.worker",
@@ -101,6 +123,11 @@ def build_worker_argv(
         "--llm",
         llm,
     ]
+
+    if max_turns is not None:
+        argv += ["--max-turns", str(max_turns)]
+
+    return argv
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -117,41 +144,81 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERRO: plugin não encontrado: {plugin}")
         return 1
 
-    if args.llm != "fake":
-        try:
-            Config.load(workspace=workspace)
-        except ConfigError as exc:
-            print(f"ERRO: {exc}")
-            return 1
+    try:
+        config = Config.load(
+            workspace=workspace, require_api_key=args.llm != "fake"
+        )
+    except ConfigError as exc:
+        print(f"ERRO: {exc}")
+        return 1
+
+    if args.max_turns is not None:
+        max_turns = args.max_turns if args.max_turns > 0 else None
+    else:
+        max_turns = config.max_turns
+
+    turn_timeout = args.turn_timeout or config.turn_timeout
+
+    # arquivo recebe tudo (DEBUG); o console fica só com avisos/erros do logger
+    # — as mensagens amigáveis do serviço saem por print(), sem duplicar.
+    log_path = setup_logging(workspace, level=logging.WARNING)
+    logger = logging.getLogger("mini-harness")
+    logger.info(
+        "SERVICE START | workspace=%s | plugin=%s | llm=%s | turn_timeout=%ss",
+        workspace,
+        plugin,
+        args.llm,
+        turn_timeout,
+    )
 
     manager = WorkerManager(
-        build_worker_argv(workspace, plugin, args.llm),
+        build_worker_argv(workspace, plugin, args.llm, max_turns),
         cwd=HARNESS_DIR,
         start_timeout=30,
+        call_timeout=turn_timeout,
+        logger=logger,
     )
 
     try:
         ready = manager.start()
     except Exception as exc:
         print(f"ERRO: não foi possível iniciar o worker: {exc}")
+        logger.error("FALHA AO INICIAR WORKER: %s", exc)
         return 1
 
     print(
         f"[service] worker pid={ready.get('pid')} modelo={ready.get('model')} "
         f"plugin={ready.get('plugin')}"
     )
+    print(f"[service] log: {log_path}")
+
+    store = SessionStore(
+        persist_dir=args.sessions_dir
+        or (workspace / ".mini-harness" / "sessions")
+    )
 
     watcher = None
 
     if not args.no_watch:
         def on_change() -> None:
-            result = manager.reload()
+            # Se houver turno em andamento, espera ele acabar (reload não
+            # interrompe nem é perdido); desiste depois de ~5 min.
+            result = reload_when_idle(
+                manager, wait_timeout=1.0, max_wait=300.0, logger=logger
+            )
 
             if result.reloaded:
                 print(
                     f"[service] hot reload OK: worker pid={result.pid} "
                     f"em {result.duration:.2f}s"
                 )
+                logger.info(
+                    "HOT RELOAD OK | worker pid=%s em %.2fs",
+                    result.pid,
+                    result.duration,
+                )
+            elif result.busy:
+                print("[service] hot reload adiado: turno longo em andamento")
             else:
                 print(
                     "[service] hot reload FALHOU (worker antigo mantido): "
@@ -163,23 +230,33 @@ def main(argv: list[str] | None = None) -> int:
             on_change=on_change,
             debounce=args.debounce,
             interval=args.interval,
+            logger=logger,
         )
         watcher.start()
-        print(
-            "[service] vigiando: "
-            + ", ".join(str(path) for path in WATCH_PATHS)
-        )
+        vigiados = ", ".join(str(path) for path in WATCH_PATHS)
+        print(f"[service] vigiando: {vigiados}")
+        logger.info("WATCH %s", vigiados)
 
     print(f"[service] ouvindo em http://{args.host}:{args.port}")
+    logger.info("SERVICE LISTEN http://%s:%s", args.host, args.port)
 
     try:
-        run_server(manager, host=args.host, port=args.port, log_level=args.log_level)
+        run_server(
+            manager,
+            host=args.host,
+            port=args.port,
+            log_level=args.log_level,
+            sessions=store,
+            logger=logger,
+            history_limit=config.history_limit,
+        )
     except KeyboardInterrupt:
         pass
     finally:
         if watcher is not None:
             watcher.stop()
         manager.stop()
+        logger.info("SERVICE END")
         print("[service] encerrado")
 
     return 0

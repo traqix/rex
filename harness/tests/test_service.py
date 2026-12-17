@@ -6,9 +6,13 @@ reais do worker e usam o TestClient do FastAPI para o HTTP.
 
 from __future__ import annotations
 
+import json
+import re
 import subprocess
 import sys
+import threading
 import time
+import types
 from io import StringIO
 from pathlib import Path
 
@@ -20,8 +24,11 @@ from mini_harness.config import Config
 from mini_harness.service.manager import (
     ReloadResult,
     Watcher,
+    WorkerCancelled,
     WorkerError,
     WorkerManager,
+    WorkerTimeout,
+    reload_when_idle,
     scan_paths,
 )
 from mini_harness.service.protocol import (
@@ -205,7 +212,7 @@ def test_fake_llm_muda_hash_quando_prompt_muda():
 # WorkerManager (subprocesso real, llm fake)
 # ----------------------------------------------------------------------
 
-def worker_argv(tmp_path: Path, plugin: Path = PLUGIN) -> list[str]:
+def worker_argv(tmp_path: Path, plugin: Path = PLUGIN, llm: str = "fake") -> list[str]:
     return [
         sys.executable,
         "-m",
@@ -215,18 +222,23 @@ def worker_argv(tmp_path: Path, plugin: Path = PLUGIN) -> list[str]:
         "--plugin",
         str(plugin),
         "--llm",
-        "fake",
+        llm,
     ]
 
 
-def job(message: str, job_id: str = "j1") -> dict:
-    return {
+def job(message: str, job_id: str = "j1", session: str | None = None) -> dict:
+    payload = {
         "type": MSG_JOB,
         "id": job_id,
         "message": message,
         "history": [],
         "options": {"auto": False},
     }
+
+    if session:
+        payload["session_id"] = session
+
+    return payload
 
 
 @pytest.fixture
@@ -402,11 +414,18 @@ class FakeManager:
     def __init__(self) -> None:
         self.jobs: list[dict] = []
         self.fail: str | None = None
+        self.fail_exc: BaseException | None = None
         self.emit_state = False
         self.reload_result = ReloadResult(True, pid=4242, duration=0.01)
+        self.cancel_result = False
+        self.cancel_calls = 0
+        self.cancel_sessions: list = []
 
     def call(self, payload, timeout=None):
         self.jobs.append(payload)
+
+        if self.fail_exc is not None:
+            raise self.fail_exc
 
         if self.fail:
             raise WorkerError(self.fail)
@@ -417,6 +436,7 @@ class FakeManager:
             "ok": True,
             "reply": f"eco: {payload['message']}",
             "events": [{"type": "tool", "name": "list_files", "result": "ok"}],
+            "usage": {"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6},
         }
 
         if self.emit_state:
@@ -443,8 +463,13 @@ class FakeManager:
 
         return result
 
-    def reload(self):
+    def reload(self, wait_timeout: float = 0.0):
         return self.reload_result
+
+    def cancel(self, session_id=None) -> bool:
+        self.cancel_calls += 1
+        self.cancel_sessions.append(session_id)
+        return self.cancel_result
 
     def status(self):
         return {"alive": True, "pid": 4242, "reloads": 1, "last_error": None}
@@ -476,7 +501,11 @@ def test_api_fluxo_de_sessao_com_historico():
     assert body["reply"] == "eco: oi"
     assert body["events"][0]["name"] == "list_files"
     assert manager.jobs[0]["message"] == "oi"
-    assert manager.jobs[0]["options"] == {"auto": True}
+    assert manager.jobs[0]["options"] == {
+        "auto": True,
+        "allow_dangerous": False,
+        "model": None,
+    }
     assert manager.jobs[0]["history"] == []
 
     history = client.get(f"/sessions/{session_id}").json()["history"]
@@ -830,7 +859,9 @@ def test_service_client_espera_servico_voltar():
 def test_retry_nao_inclui_erros_semanticos():
     from mini_harness.client import RETRY_STATUS
 
-    assert 503 in RETRY_STATUS and 504 in RETRY_STATUS
+    assert 503 in RETRY_STATUS
+    # 504 = tempo esgotado no turno: repetir poderia reexecutar o trabalho
+    assert 504 not in RETRY_STATUS
     assert 502 not in RETRY_STATUS and 409 not in RETRY_STATUS
 
 
@@ -855,22 +886,29 @@ def test_chat_repl_conversa_e_comandos_locais():
     class StubClient:
         def __init__(self) -> None:
             self.sent: list[tuple] = []
+            self.cancelled: list[str] = []
             self.url = "http://stub"
 
         def create_session(self) -> str:
             return "s1"
 
-        def send(self, session_id, message, *, auto=False, timeout=300.0):
+        def send(self, session_id, message, *, auto=False, allow_dangerous=False,
+                 model=None, timeout=None, progress=None):
             self.sent.append((session_id, message, auto))
             return {
                 "reply": "olá do serviço",
                 "events": [{"name": "list_files", "result": "FILE a.py"}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
             }
+
+        def cancel(self, session_id):
+            self.cancelled.append(session_id)
+            return False
 
         def status(self):
             return {"alive": True, "pid": 99, "reloads": 2, "service_uptime": 5.0}
 
-        def reload(self):
+        def reload(self, wait=0.0):
             return {"reloaded": True, "pid": 100, "duration": 0.2}
 
         def history(self, session_id):
@@ -951,3 +989,1065 @@ def test_entrypoints_respondem_help(script, marker):
 
     assert process.returncode == 0, process.stderr
     assert marker in process.stdout
+
+
+# ----------------------------------------------------------------------
+# Diagnóstico, timeout/cancelamento, status sem bloqueio, uso de tokens,
+# histórico limitado, allow_dangerous, modelo por turno, persistência
+# ----------------------------------------------------------------------
+
+def _cfg(tmp_path: Path, **overrides) -> Config:
+    base = Config(workspace=tmp_path, api_key="chave-teste", model="modelo-teste")
+    return base.with_overrides(**overrides) if overrides else base
+
+
+def _llm_plugin(tmp_path: Path, registry_name: str, file_name: str = "plugin.py") -> Path:
+    """Plugin cujo `build_llm` devolve o LLM registrado em `sys.modules`."""
+    plugin = tmp_path / file_name
+    plugin.write_text(
+        "import sys\n"
+        "def build_llm(config):\n"
+        f"    return sys.modules[{registry_name!r}].llm\n",
+        encoding="utf-8",
+    )
+    return plugin
+
+
+def _register_llm(monkeypatch, name: str, llm) -> None:
+    registry = types.ModuleType(name)
+    registry.llm = llm
+    monkeypatch.setitem(sys.modules, name, registry)
+
+
+class RecordingLLM:
+    """LLM falso que guarda o que recebeu e soma usage por chamada."""
+
+    def __init__(self, *replies, boom: str | None = None) -> None:
+        self.replies = list(replies) or [{"role": "assistant", "content": "ok"}]
+        self.seen: list[list[dict]] = []
+        self.boom = boom
+
+    def complete(self, messages, tools, max_tokens=8000):
+        self.seen.append([dict(m) for m in messages])
+
+        if self.boom:
+            raise RuntimeError(self.boom)
+
+        if not self.replies:
+            raise AssertionError("RecordingLLM: respostas esgotadas")
+
+        item = dict(self.replies.pop(0))
+        item.setdefault(
+            "usage",
+            {"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6},
+        )
+        return item
+
+
+def test_worker_erro_do_llm_traz_a_causa(tmp_path):
+    plugin = tmp_path / "plugin.py"
+    plugin.write_text(
+        "def build_llm(config):\n"
+        "    class L:\n"
+        "        def complete(self, messages, tools, max_tokens=8000):\n"
+        "            raise RuntimeError('401 invalid api key')\n"
+        "    return L()\n",
+        encoding="utf-8",
+    )
+
+    runner = Runner(workspace=tmp_path, config=_cfg(tmp_path), plugin_path=plugin)
+
+    result = runner.handle({"id": "e1", "message": "oi", "history": [], "options": {}})
+
+    assert result["ok"] is False
+    assert result["error"].startswith("llm_error")
+    assert "401 invalid api key" in result["error"]
+
+
+def test_worker_limita_historico_do_chat(tmp_path, monkeypatch):
+    llm = RecordingLLM()
+    _register_llm(monkeypatch, "_svc_hist_registry", llm)
+    plugin = _llm_plugin(tmp_path, "_svc_hist_registry")
+
+    runner = Runner(
+        workspace=tmp_path,
+        config=_cfg(tmp_path, history_limit=4),
+        plugin_path=plugin,
+    )
+
+    history = [
+        {"role": "user" if indice % 2 == 0 else "assistant", "content": f"m{indice}"}
+        for indice in range(10)
+    ]
+
+    result = runner.handle(
+        {"id": "h1", "message": "agora", "history": history, "options": {}}
+    )
+
+    assert result["ok"] is True
+    conteudos = [m["content"] for m in llm.seen[0]]
+    assert [c for c in conteudos if c.startswith("m")] == ["m6", "m7", "m8", "m9"]
+    assert conteudos[-1] == "agora"
+
+
+def test_worker_devolve_uso_de_tokens(tmp_path, monkeypatch):
+    llm = RecordingLLM({"role": "assistant", "content": "ok"})
+    _register_llm(monkeypatch, "_svc_usage_registry", llm)
+    plugin = _llm_plugin(tmp_path, "_svc_usage_registry")
+
+    runner = Runner(workspace=tmp_path, config=_cfg(tmp_path), plugin_path=plugin)
+
+    result = runner.handle({"id": "u1", "message": "oi", "history": [], "options": {}})
+
+    assert result["usage"] == {
+        "prompt_tokens": 4,
+        "completion_tokens": 2,
+        "total_tokens": 6,
+    }
+
+
+def _dangerous_script():
+    return RecordingLLM(
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {
+                        "name": "run_command",
+                        "arguments": json.dumps({"command": "Remove-Item .\\alvo.txt"}),
+                    },
+                }
+            ],
+        },
+        {"role": "assistant", "content": "tentei"},
+    )
+
+
+def test_worker_allow_dangerous_libera_comando_perigoso(tmp_path, monkeypatch):
+    alvo = tmp_path / "alvo.txt"
+
+    def runner_for(registry_name: str, llm) -> Runner:
+        _register_llm(monkeypatch, registry_name, llm)
+        plugin = _llm_plugin(tmp_path, registry_name, file_name=f"{registry_name}.py")
+        return Runner(workspace=tmp_path, config=_cfg(tmp_path), plugin_path=plugin)
+
+    alvo.write_text("conteudo", encoding="utf-8")
+
+    negado = runner_for("_svc_danger_sem", _dangerous_script()).handle(
+        {"id": "d1", "message": "apague", "history": [], "options": {"auto": True}}
+    )
+    assert negado["events"][0]["result"] == "Comando não autorizado pelo usuário."
+    assert alvo.exists()
+
+    liberado = runner_for("_svc_danger_com", _dangerous_script()).handle(
+        {
+            "id": "d2",
+            "message": "apague",
+            "history": [],
+            "options": {"auto": True, "allow_dangerous": True},
+        }
+    )
+    assert "EXIT CODE: 0" in liberado["events"][0]["result"], liberado["events"]
+    assert not alvo.exists()
+
+
+def test_worker_troca_modelo_por_turno(tmp_path, monkeypatch):
+    chamados: list[str] = []
+
+    class ModelLLM:
+        def __init__(self, model: str) -> None:
+            self.model = model
+
+        def complete(self, messages, tools, max_tokens=8000):
+            chamados.append(self.model)
+            return {"role": "assistant", "content": f"modelo={self.model}"}
+
+    registry = types.ModuleType("_svc_model_registry")
+    registry.build = lambda config: ModelLLM(config.model)
+    monkeypatch.setitem(sys.modules, "_svc_model_registry", registry)
+
+    plugin = tmp_path / "plugin.py"
+    plugin.write_text(
+        "import sys\n"
+        "def build_llm(config):\n"
+        "    return sys.modules['_svc_model_registry'].build(config)\n",
+        encoding="utf-8",
+    )
+
+    runner = Runner(workspace=tmp_path, config=_cfg(tmp_path), plugin_path=plugin)
+
+    padrao = runner.handle({"id": "m1", "message": "oi", "history": [], "options": {}})
+    trocado = runner.handle(
+        {"id": "m2", "message": "oi", "history": [], "options": {"model": "outro/modelo"}}
+    )
+
+    assert chamados == ["modelo-teste", "outro/modelo"]
+    assert padrao["reply"] == "modelo=modelo-teste"
+    assert trocado["reply"] == "modelo=outro/modelo"
+
+
+def test_api_timeout_vira_504_e_cancelamento_vira_409():
+    manager = FakeManager()
+    client = TestClient(create_app(manager))
+    session_id = client.post("/sessions").json()["session_id"]
+
+    manager.fail_exc = WorkerTimeout("timeout de 600s esperando 'result'")
+    assert (
+        client.post(f"/sessions/{session_id}/messages", json={"message": "oi"}).status_code
+        == 504
+    )
+
+    manager.fail_exc = WorkerCancelled("turno cancelado pelo usuário")
+    assert (
+        client.post(f"/sessions/{session_id}/messages", json={"message": "oi"}).status_code
+        == 409
+    )
+
+
+def test_api_cancel_endpoint():
+    manager = FakeManager()
+    client = TestClient(create_app(manager))
+    session_id = client.post("/sessions").json()["session_id"]
+
+    assert client.post(f"/sessions/{session_id}/cancel").json() == {
+        "session_id": session_id,
+        "cancelled": False,
+    }
+    assert manager.cancel_calls == 1
+
+    manager.cancel_result = True
+    assert client.post(f"/sessions/{session_id}/cancel").json()["cancelled"] is True
+    assert client.post("/sessions/nao-existe/cancel").status_code == 404
+
+
+def test_api_passa_allow_dangerous_model_e_devolve_usage():
+    manager = FakeManager()
+    client = TestClient(create_app(manager))
+    session_id = client.post("/sessions").json()["session_id"]
+
+    body = client.post(
+        f"/sessions/{session_id}/messages",
+        json={"message": "oi", "auto": True, "allow_dangerous": True, "model": "outro"},
+    ).json()
+
+    assert manager.jobs[0]["options"] == {
+        "auto": True,
+        "allow_dangerous": True,
+        "model": "outro",
+    }
+    assert body["usage"]["total_tokens"] == 6
+
+
+def _slow_plugin(tmp_path: Path, sleep: float) -> Path:
+    plugin = tmp_path / "slow_plugin.py"
+    plugin.write_text(
+        "import time\n"
+        "class Slow:\n"
+        "    def __init__(self, model, counter):\n"
+        "        self.model = model\n"
+        "        self.counter = counter\n"
+        "    def complete(self, messages, tools, max_tokens=8000):\n"
+        "        with open(self.counter, 'a', encoding='utf-8') as handle:\n"
+        "            handle.write('chamada\\n')\n"
+        f"        time.sleep({sleep!r})\n"
+        "        return {'role': 'assistant', 'content': 'devagar',\n"
+        "                'usage': {'total_tokens': 3}}\n"
+        "def build_llm(config):\n"
+        "    return Slow(config.model, str(config.workspace / 'chamadas.txt'))\n",
+        encoding="utf-8",
+    )
+    return plugin
+
+
+def test_manager_status_responde_durante_turno_longo(tmp_path):
+    plugin = _slow_plugin(tmp_path, 1.5)
+    manager = WorkerManager(
+        worker_argv(tmp_path, plugin, llm="plugin"),
+        cwd=HARNESS_DIR,
+        start_timeout=30,
+        call_timeout=30,
+    )
+    manager.start()
+
+    try:
+        resultado: dict = {}
+
+        def rodar() -> None:
+            try:
+                resultado["job"] = manager.call(job("demore", "lento"))
+            except Exception as exc:  # pragma: no cover - diagnóstico
+                resultado["erro"] = exc
+
+        thread = threading.Thread(target=rodar, daemon=True)
+        thread.start()
+        time.sleep(0.6)
+
+        inicio = time.time()
+        status = manager.status()
+        assert time.time() - inicio < 0.5  # não esperou o turno terminar
+        assert status["alive"] is True
+        assert status["job"] is not None
+        assert status["job"]["elapsed"] >= 0.4
+
+        # reload não fica preso: com wait=0 devolve "busy" na hora
+        busy = manager.reload(wait_timeout=0)
+        assert busy.reloaded is False
+        assert busy.busy is True
+
+        thread.join(timeout=20)
+        assert "job" in resultado, resultado.get("erro")
+        assert resultado["job"]["reply"] == "devagar"
+        assert manager.status()["job"] is None
+    finally:
+        manager.stop()
+
+
+def _suicide_plugin(tmp_path: Path, die: int) -> Path:
+    """Plugin cujo LLM derruba o próprio worker nas `die` primeiras chamadas."""
+    plugin = tmp_path / "suicide_plugin.py"
+    plugin.write_text(
+        "import os\n"
+        "class Suicide:\n"
+        "    def __init__(self, counter, die):\n"
+        "        self.counter = counter\n"
+        "        self.die = die\n"
+        "    def complete(self, messages, tools, max_tokens=8000):\n"
+        "        feitas = 0\n"
+        "        if os.path.exists(self.counter):\n"
+        "            with open(self.counter, encoding='utf-8') as handle:\n"
+        "                feitas = len(handle.read().splitlines())\n"
+        "        with open(self.counter, 'a', encoding='utf-8') as handle:\n"
+        "            handle.write('chamada\\n')\n"
+        "        if feitas < self.die:\n"
+        "            os._exit(1)\n"
+        "        return {'role': 'assistant', 'content': 'sobrevivi'}\n"
+        "def build_llm(config):\n"
+        "    return Suicide(str(config.workspace / 'mortes.txt'), %d)\n" % die,
+        encoding="utf-8",
+    )
+    return plugin
+
+
+def _tentativas(tmp_path: Path) -> list[str]:
+    arquivo = tmp_path / "mortes.txt"
+
+    if not arquivo.is_file():
+        return []
+
+    return arquivo.read_text(encoding="utf-8").splitlines()
+
+
+def test_manager_timeout_nao_repete_o_job(tmp_path):
+    plugin = _slow_plugin(tmp_path, 2.0)
+    manager = WorkerManager(
+        worker_argv(tmp_path, plugin, llm="plugin"),
+        cwd=HARNESS_DIR,
+        start_timeout=30,
+        call_timeout=0.5,
+    )
+    manager.start()
+
+    try:
+        inicio = time.time()
+
+        with pytest.raises(WorkerTimeout):
+            manager.call(job("demore", "lento"))
+
+        # depois do timeout o worker travado é morto direto (não espera
+        # desligamento educado): o 504 sai em ~0.5s, não em ~5s
+        assert time.time() - inicio < 3.0
+
+        chamadas = (tmp_path / "chamadas.txt").read_text(encoding="utf-8").splitlines()
+        assert len(chamadas) == 1  # o turno NÃO foi reexecutado
+        assert manager.status()["alive"] is False  # worker travado descartado
+    finally:
+        manager.stop()
+
+
+def test_manager_repete_uma_vez_quando_worker_morre_no_meio(tmp_path):
+    plugin = _suicide_plugin(tmp_path, die=1)
+    manager = WorkerManager(
+        worker_argv(tmp_path, plugin, llm="plugin"),
+        cwd=HARNESS_DIR,
+        start_timeout=30,
+        call_timeout=30,
+    )
+    manager.start()
+
+    try:
+        result = manager.call(job("sobreviva", "morra"))
+
+        assert result["reply"] == "sobrevivi"
+        assert len(_tentativas(tmp_path)) == 2  # caiu, subiu outro, repetiu 1x
+
+        status = manager.status()
+        assert status["retries"] == 1
+        assert status["alive"] is True
+        assert "encerrou" in (status["last_error"] or "")
+    finally:
+        manager.stop()
+
+
+def test_manager_nao_repete_em_loop_se_worker_morre_sempre(tmp_path):
+    plugin = _suicide_plugin(tmp_path, die=99)
+    manager = WorkerManager(
+        worker_argv(tmp_path, plugin, llm="plugin"),
+        cwd=HARNESS_DIR,
+        start_timeout=30,
+        call_timeout=30,
+    )
+    manager.start()
+
+    try:
+        with pytest.raises(WorkerError):
+            manager.call(job("morra", "sempre"))
+
+        assert len(_tentativas(tmp_path)) == 2  # exatamente 2 tentativas
+        assert manager.status()["retries"] == 1
+    finally:
+        manager.stop()
+
+
+def test_manager_cancel_interrompe_turno(tmp_path):
+    plugin = _slow_plugin(tmp_path, 5.0)
+    manager = WorkerManager(
+        worker_argv(tmp_path, plugin, llm="plugin"),
+        cwd=HARNESS_DIR,
+        start_timeout=30,
+        call_timeout=60,
+    )
+    manager.start()
+
+    try:
+        resultado: dict = {}
+
+        def rodar() -> None:
+            try:
+                resultado["job"] = manager.call(job("cancele", "lento"))
+            except Exception as exc:
+                resultado["erro"] = exc
+
+        thread = threading.Thread(target=rodar, daemon=True)
+        thread.start()
+        time.sleep(0.6)
+
+        assert manager.cancel() is True
+        thread.join(timeout=20)
+
+        assert isinstance(resultado.get("erro"), WorkerCancelled)
+        assert manager.status()["job"] is None
+
+        # cancelar sem turno em andamento não faz nada
+        assert manager.cancel() is False
+    finally:
+        manager.stop()
+
+
+def test_session_store_persiste_em_disco(tmp_path):
+    pasta = tmp_path / "sessions"
+    store = SessionStore(persist_dir=pasta)
+    session_id = store.create("fixa")
+
+    store.append(session_id, "user", "oi")
+    store.append(session_id, "assistant", "olá")
+    store.save_agent_state(
+        session_id,
+        {
+            "participants": ["dev"],
+            "cursors": {"dev": 1},
+            "messages": [
+                {
+                    "id": 1,
+                    "sender": "dev",
+                    "recipients": [],
+                    "content": "msg",
+                    "created_at": 1.0,
+                }
+            ],
+        },
+        {"dev": [{"role": "user", "content": "oi"}]},
+    )
+
+    recarregado = SessionStore(persist_dir=pasta)
+
+    assert recarregado.sessions() == ["fixa"]
+    assert recarregado.history("fixa") == [
+        {"role": "user", "content": "oi"},
+        {"role": "assistant", "content": "olá"},
+    ]
+    assert recarregado.channel("fixa")["messages"][0]["content"] == "msg"
+    assert recarregado.state("fixa").agent_histories == {
+        "dev": [{"role": "user", "content": "oi"}]
+    }
+
+    recarregado.clear("fixa")
+    terceiro = SessionStore(persist_dir=pasta)
+    assert terceiro.history("fixa") == []
+    assert terceiro.channel("fixa") is None
+
+
+def test_session_store_ignora_json_corrompido(tmp_path):
+    pasta = tmp_path / "sessions"
+    pasta.mkdir()
+    (pasta / "quebrada.json").write_text("{nao eh json", encoding="utf-8")
+
+    store = SessionStore(persist_dir=pasta)
+
+    assert store.exists("quebrada") is False
+    assert store.sessions() == []
+
+
+def test_session_store_nao_persiste_id_inseguro(tmp_path):
+    pasta = tmp_path / "sessions"
+    store = SessionStore(persist_dir=pasta)
+    store.create("../fora")
+    store.append("../fora", "user", "oi")
+
+    assert list(pasta.glob("*.json")) == []
+
+
+def test_service_client_send_mostra_progresso():
+    def transport(url, payload=None, *, method=None, timeout=180.0):
+        time.sleep(0.3)
+        return {"reply": "ok", "events": []}
+
+    avisos: list = []
+    client = ServiceClient("http://x", transport=transport, out=avisos.append)
+
+    resultado = client.send(
+        "s1", "oi", progress=avisos.append, poll_interval=0.05
+    )
+
+    assert resultado["reply"] == "ok"
+    assert any(isinstance(aviso, float) for aviso in avisos)
+
+
+def test_chat_repl_comandos_de_modo_sessao_e_uso():
+    class Stub:
+        def __init__(self) -> None:
+            self.url = "http://stub"
+            self.created = 0
+            self.sent: list[dict] = []
+            self.cancelled: list[str] = []
+
+        def create_session(self) -> str:
+            self.created += 1
+            return f"s{self.created}"
+
+        def send(self, session_id, message, *, auto=False, allow_dangerous=False,
+                 model=None, timeout=None, progress=None):
+            self.sent.append(
+                {
+                    "session": session_id,
+                    "message": message,
+                    "auto": auto,
+                    "danger": allow_dangerous,
+                    "model": model,
+                }
+            )
+            return {
+                "reply": "ok",
+                "events": [],
+                "usage": {"prompt_tokens": 9, "completion_tokens": 6, "total_tokens": 15},
+            }
+
+        def cancel(self, session_id: str) -> bool:
+            self.cancelled.append(session_id)
+            return True
+
+        def status(self):
+            return {
+                "alive": True,
+                "pid": 1,
+                "reloads": 0,
+                "service_uptime": 1.0,
+                "job": {"id": "j", "elapsed": 3.0},
+            }
+
+        def history(self, session_id):
+            return []
+
+        def channel(self, session_id):
+            return {"messages": []}
+
+        def clear_history(self, session_id):
+            return None
+
+        def reload(self, wait=0.0):
+            return {"reloaded": True, "pid": 2, "duration": 0.1}
+
+    stub = Stub()
+    entradas = iter(
+        [
+            "primeira",
+            "/auto on",
+            "segunda",
+            "/model outro/modelo",
+            "terceira",
+            "/danger on",
+            "quarta",
+            "/new",
+            "quinta",
+            "/cancel",
+            "/status",
+            "/exit",
+        ]
+    )
+    printed: list[str] = []
+
+    code = chat_repl(stub, read=lambda prompt: next(entradas), out=printed.append)
+
+    assert code == 0
+    assert [envio["session"] for envio in stub.sent] == ["s1", "s1", "s1", "s1", "s2"]
+    assert [envio["auto"] for envio in stub.sent] == [False, True, True, True, True]
+    assert [envio["model"] for envio in stub.sent] == [
+        None,
+        None,
+        "outro/modelo",
+        "outro/modelo",
+        "outro/modelo",
+    ]
+    assert [envio["danger"] for envio in stub.sent] == [False, False, False, True, True]
+    assert stub.cancelled == ["s2"]
+    assert any("15 tokens" in linha for linha in printed)
+    assert any("turno em andamento há 3.0s" in linha for linha in printed)
+
+
+def test_chat_repl_ctrl_c_no_turno_cancela_e_continua():
+    class Stub:
+        def __init__(self) -> None:
+            self.url = "http://stub"
+            self.cancelled: list[str] = []
+            self.sent = 0
+
+        def create_session(self) -> str:
+            return "s1"
+
+        def send(self, session_id, message, *, auto=False, allow_dangerous=False,
+                 model=None, timeout=None, progress=None):
+            self.sent += 1
+
+            if self.sent == 1:
+                raise KeyboardInterrupt  # simula Ctrl+C esperando o turno
+
+            return {"reply": "agora sim", "events": [], "usage": {}}
+
+        def cancel(self, session_id: str) -> bool:
+            self.cancelled.append(session_id)
+            return True
+
+    stub = Stub()
+    entradas = iterator = iter(["demore", "de novo", "/exit"])
+    printed: list[str] = []
+
+    code = chat_repl(stub, read=lambda prompt: next(iterator), out=printed.append)
+
+    assert code == 0
+    assert stub.cancelled == ["s1"]
+    assert stub.sent == 2  # continuou atendendo depois do Ctrl+C
+    assert any("Turno cancelado" in linha for linha in printed)
+    assert any("agora sim" in linha for linha in printed)
+
+
+def test_service_entry_argv_e_parser():
+    import service
+
+    argv = service.build_worker_argv(Path("W"), Path("P.py"), "fake", 7)
+
+    assert argv[argv.index("--max-turns") + 1] == "7"
+    assert "--max-turns" not in service.build_worker_argv(Path("W"), Path("P.py"), "fake")
+
+    args = service.build_parser().parse_args([])
+    assert args.port == 8765
+    assert args.max_turns is None
+    assert args.turn_timeout is None
+    assert args.sessions_dir is None
+
+
+# Item #2 da revisão: /health, /status e /reload não travam durante um turno.
+
+
+def test_api_health_e_reload_nao_travam_durante_turno_longo(tmp_path):
+    plugin = _slow_plugin(tmp_path, 1.5)
+    manager = WorkerManager(
+        worker_argv(tmp_path, plugin, llm="plugin"),
+        cwd=HARNESS_DIR,
+        start_timeout=30,
+        call_timeout=30,
+    )
+    manager.start()
+
+    try:
+        app = create_app(manager)
+        remetente = TestClient(app)
+        observador = TestClient(app)
+
+        session_id = remetente.post("/sessions").json()["session_id"]
+        resultado: dict = {}
+
+        def enviar() -> None:
+            try:
+                resultado["resp"] = remetente.post(
+                    f"/sessions/{session_id}/messages", json={"message": "demore"}
+                )
+            except Exception as exc:  # pragma: no cover - diagnóstico
+                resultado["erro"] = exc
+
+        thread = threading.Thread(target=enviar, daemon=True)
+        thread.start()
+        time.sleep(0.6)
+
+        inicio = time.time()
+        health = observador.get("/health")
+        status = observador.get("/status")
+        tempo = time.time() - inicio
+
+        assert health.status_code == 200
+        assert health.json()["status"] == "ok"
+        assert status.json()["job"] is not None
+        assert status.json()["job"]["elapsed"] >= 0.4
+        assert tempo < 1.0  # não esperou o turno terminar
+
+        # /reload sem `wait`: responde 409 com busy, também sem travar
+        inicio = time.time()
+        reload_resp = observador.post("/reload")
+        assert time.time() - inicio < 1.0
+        assert reload_resp.status_code == 409
+        assert reload_resp.json()["detail"]["busy"] is True
+        assert reload_resp.json()["detail"]["reloaded"] is False
+
+        thread.join(timeout=20)
+        assert "resp" in resultado, resultado.get("erro")
+        assert resultado["resp"].status_code == 200
+        assert resultado["resp"].json()["reply"] == "devagar"
+
+        # com o turno terminado, o reload volta a funcionar
+        assert observador.post("/reload").status_code == 200
+    finally:
+        manager.stop()
+
+
+def test_reload_when_idle_espera_o_turno_terminar(tmp_path):
+    plugin = _slow_plugin(tmp_path, 1.0)
+    manager = WorkerManager(
+        worker_argv(tmp_path, plugin, llm="plugin"),
+        cwd=HARNESS_DIR,
+        start_timeout=30,
+        call_timeout=30,
+    )
+    manager.start()
+
+    try:
+        resultado: dict = {}
+
+        def rodar() -> None:
+            try:
+                resultado["job"] = manager.call(job("espere", "lento"))
+            except Exception as exc:  # pragma: no cover - diagnóstico
+                resultado["erro"] = exc
+
+        thread = threading.Thread(target=rodar, daemon=True)
+        thread.start()
+        time.sleep(0.3)
+
+        result = reload_when_idle(manager, wait_timeout=0.2, max_wait=20.0)
+
+        assert result.reloaded is True
+        assert result.busy is False
+
+        thread.join(timeout=20)
+        assert "job" in resultado, resultado.get("erro")
+        assert resultado["job"]["reply"] == "devagar"  # turno não foi perdido
+    finally:
+        manager.stop()
+
+
+def _free_port() -> int:
+    import socket
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def test_service_grava_log_em_arquivo(tmp_path):
+    """Serviço real (subprocesso): o log em arquivo registra início, worker,
+    sessão, ferramenta, usage e resultado do turno."""
+    import urllib.request
+
+    port = _free_port()
+    base = f"http://127.0.0.1:{port}"
+
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            "service.py",
+            "--llm",
+            "fake",
+            "--workspace",
+            str(tmp_path),
+            "--port",
+            str(port),
+            "--no-watch",
+            "--sessions-dir",
+            str(tmp_path / "sessions"),
+        ],
+        cwd=str(HARNESS_DIR),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+    try:
+        for _ in range(80):
+            try:
+                urllib.request.urlopen(f"{base}/health", timeout=2).read()
+                break
+            except Exception:
+                time.sleep(0.5)
+        else:  # pragma: no cover - diagnóstico
+            pytest.fail("serviço não subiu")
+
+        def post(path: str, payload: dict) -> dict:
+            request = urllib.request.Request(
+                f"{base}{path}",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=60) as response:
+                return json.loads(response.read().decode("utf-8"))
+
+        session_id = post("/sessions", {})["session_id"]
+        post(f"/sessions/{session_id}/messages", {"message": "tool: liste os arquivos"})
+    finally:
+        process.terminate()
+
+        try:
+            process.wait(timeout=10)
+        except Exception:
+            process.kill()
+
+    log_path = tmp_path / ".mini-harness" / "logs" / "agent.log"
+    assert log_path.is_file()
+
+    texto = log_path.read_text(encoding="utf-8", errors="replace")
+
+    assert "SERVICE START" in texto
+    assert "worker iniciado pid=" in texto
+    assert "SERVICE LISTEN" in texto
+    assert f"SESSAO {session_id} turno inicio" in texto
+    assert "TOOL list_files:" in texto
+    assert f"SESSAO {session_id} turno ok em" in texto
+    assert "usage=" in texto
+
+    # uma linha por registro: resultado de ferramenta multi-linha é achatado
+    padrao = re.compile(
+        r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \| [A-Z]+\s*\|"
+    )
+    quebradas = [
+        linha
+        for linha in texto.splitlines()
+        if linha.strip() and not padrao.match(linha)
+    ]
+    assert quebradas == [], quebradas[:5]
+
+
+def test_cancel_e_por_sessao_e_nao_mata_turno_de_outra(tmp_path):
+    plugin = _slow_plugin(tmp_path, 2.0)
+    manager = WorkerManager(
+        worker_argv(tmp_path, plugin, llm="plugin"),
+        cwd=HARNESS_DIR,
+        start_timeout=30,
+        call_timeout=30,
+    )
+    manager.start()
+
+    try:
+        resultado: dict = {}
+
+        def rodar() -> None:
+            try:
+                resultado["job"] = manager.call(job("demore", "lento", session="s1"))
+            except Exception as exc:
+                resultado["erro"] = exc
+
+        thread = threading.Thread(target=rodar, daemon=True)
+        thread.start()
+        time.sleep(0.6)
+
+        assert manager.status()["job"]["session"] == "s1"
+
+        # cancelar por outra sessão não derruba o turno de s1
+        assert manager.cancel(session_id="s2") is False
+        assert manager.status()["job"] is not None
+
+        # quem é dono do turno consegue cancelar
+        assert manager.cancel(session_id="s1") is True
+        thread.join(timeout=20)
+
+        assert isinstance(resultado.get("erro"), WorkerCancelled)
+        assert manager.status()["job"] is None
+        assert manager.cancel(session_id="s1") is False  # não há mais turno
+    finally:
+        manager.stop()
+
+
+def test_api_cancel_de_turno_em_andamento_devolve_409_e_nao_polui_historico(tmp_path):
+    plugin = _slow_plugin(tmp_path, 2.0)
+    manager = WorkerManager(
+        worker_argv(tmp_path, plugin, llm="plugin"),
+        cwd=HARNESS_DIR,
+        start_timeout=30,
+        call_timeout=30,
+    )
+    manager.start()
+
+    try:
+        app = create_app(manager)
+        remetente = TestClient(app)
+        observador = TestClient(app)
+
+        session_id = remetente.post("/sessions").json()["session_id"]
+        resultado: dict = {}
+
+        def enviar() -> None:
+            try:
+                resultado["resp"] = remetente.post(
+                    f"/sessions/{session_id}/messages", json={"message": "demore"}
+                )
+            except Exception as exc:  # pragma: no cover - diagnóstico
+                resultado["erro"] = exc
+
+        thread = threading.Thread(target=enviar, daemon=True)
+        thread.start()
+        time.sleep(0.6)
+
+        assert observador.post(f"/sessions/{session_id}/cancel").json()["cancelled"] is True
+        thread.join(timeout=20)
+
+        assert resultado["resp"].status_code == 409
+        # turno cancelado não entra no histórico
+        assert observador.get(f"/sessions/{session_id}").json()["history"] == []
+
+        # a sessão continua utilizável: próximo turno funciona (worker é recriado)
+        depois = observador.post(
+            f"/sessions/{session_id}/messages", json={"message": "agora vai"}
+        )
+        assert depois.status_code == 200
+        assert depois.json()["reply"] == "devagar"
+    finally:
+        manager.stop()
+
+
+def test_api_limita_historico_no_payload_do_job():
+    manager = FakeManager()
+    store = SessionStore()
+    client = TestClient(create_app(manager, sessions=store, history_limit=4))
+    session_id = client.post("/sessions").json()["session_id"]
+
+    for indice in range(10):
+        store.append(
+            session_id,
+            "user" if indice % 2 == 0 else "assistant",
+            f"m{indice}",
+        )
+
+    client.post(f"/sessions/{session_id}/messages", json={"message": "agora"})
+
+    enviado = manager.jobs[0]
+
+    assert enviado["session_id"] == session_id
+    assert [m["content"] for m in enviado["history"]] == ["m6", "m7", "m8", "m9"]
+
+    # o histórico completo continua no serviço (10 + 2 do último turno)
+    assert len(client.get(f"/sessions/{session_id}").json()["history"]) == 12
+
+
+def test_tail_history_alinha_para_comecar_em_user():
+    from mini_harness.service.server import _tail_history
+
+    hist = [
+        {"role": "user", "content": "u1"},
+        {"role": "assistant", "content": "a1"},
+        {"role": "user", "content": "u2"},
+        {"role": "assistant", "content": "a2"},
+        {"role": "user", "content": "u3"},
+    ]
+
+    assert [m["content"] for m in _tail_history(hist, 3)] == ["u2", "a2", "u3"]
+    assert [m["content"] for m in _tail_history(hist, 2)] == ["u3"]
+    assert _tail_history(hist, 10) == hist
+    assert _tail_history([], 4) == []
+
+
+def test_worker_equipe_respeita_history_limit(tmp_path):
+    plugin = tmp_path / "team_plugin.py"
+    plugin.write_text(
+        "TEAM = (('dev', 'desenvolvedor'), ('qa', 'testador'))\n", encoding="utf-8"
+    )
+
+    runner = Runner(
+        workspace=tmp_path,
+        config=_cfg(tmp_path, history_limit=4),
+        plugin_path=plugin,
+        fake_llm=True,
+    )
+
+    antigos = [{"role": "user", "content": f"m{i}"} for i in range(10)]
+
+    result = runner.handle(
+        {
+            "id": "t1",
+            "message": "tarefa",
+            "history": [],
+            "histories": {"dev": antigos},
+            "options": {},
+        }
+    )
+
+    assert result["ok"] is True
+    historico_dev = result["histories"]["dev"]
+    assert len(historico_dev) == 4
+    conteudos = [item["content"] for item in historico_dev]
+    assert not any(conteudo in ("m0", "m2", "m4", "m6") for conteudo in conteudos)
+
+
+def test_reload_when_idle_desiste_se_o_turno_demorar(tmp_path):
+    plugin = _slow_plugin(tmp_path, 3.0)
+    manager = WorkerManager(
+        worker_argv(tmp_path, plugin, llm="plugin"),
+        cwd=HARNESS_DIR,
+        start_timeout=30,
+        call_timeout=30,
+    )
+    manager.start()
+
+    try:
+        resultado: dict = {}
+
+        def rodar() -> None:
+            try:
+                resultado["job"] = manager.call(job("demore", "lento"))
+            except Exception as exc:  # pragma: no cover - diagnóstico
+                resultado["erro"] = exc
+
+        thread = threading.Thread(target=rodar, daemon=True)
+        thread.start()
+        time.sleep(0.3)
+
+        inicio = time.time()
+        result = reload_when_idle(manager, wait_timeout=0.1, max_wait=0.5)
+
+        assert result.reloaded is False
+        assert result.busy is True
+        assert time.time() - inicio < 3.0  # desistiu antes do turno acabar
+
+        thread.join(timeout=20)
+        assert "job" in resultado, resultado.get("erro")
+        assert resultado["job"]["reply"] == "devagar"
+    finally:
+        manager.stop()
+

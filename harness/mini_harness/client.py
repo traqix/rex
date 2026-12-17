@@ -4,13 +4,16 @@ O worker pode estar sendo trocado (hot reload) quando uma mensagem chega.
 Por isso o cliente repete a requisição enquanto o serviço estiver
 indisponível ou reiniciando — o chat continua aberto e a próxima resposta
 já vem da versão nova.
+
+O turno em si roda numa thread: o terminal mostra um heartbeat
+("trabalhando há Ns") e Ctrl+C cancela o turno no serviço.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -21,9 +24,10 @@ from .cli import EXIT_COMMANDS, configure_console
 DEFAULT_URL = "http://127.0.0.1:8765"
 
 # Códigos em que vale a pena tentar de novo (worker trocando, sobrecarga...).
-# 502/409 ficam de fora: são respostas semânticas do serviço (turno falhou,
-# reload recusado) e repetir só faria o cliente esperar à toa.
-RETRY_STATUS = frozenset({425, 429, 503, 504})
+# 502/504/409 ficam de fora: são respostas semânticas do serviço (turno
+# falhou, tempo esgotado, reload recusado) e repetir só faria o cliente
+# esperar à toa — no caso de 504, poderia até reexecutar o turno.
+RETRY_STATUS = frozenset({425, 429, 503})
 
 
 class ServiceError(RuntimeError):
@@ -89,12 +93,14 @@ class ServiceClient:
         transport: Callable[..., dict[str, Any]] = request_json,
         retry_delay: float = 0.5,
         max_wait: float = 120.0,
+        request_timeout: float = 900.0,
         out: Callable[[str], None] = print,
     ) -> None:
         self.url = url.rstrip("/")
         self._transport = transport
         self.retry_delay = float(retry_delay)
         self.max_wait = float(max_wait)
+        self.request_timeout = float(request_timeout)
         self._out = out
 
     def _call(
@@ -148,8 +154,14 @@ class ServiceClient:
         """Estado do canal da equipe (mensagens + cursores) da sessão."""
         return self._call(f"/sessions/{session_id}/channel")
 
-    def reload(self) -> dict[str, Any]:
-        return self._call("/reload", {}, method="POST")
+    def reload(self, wait: float = 0.0) -> dict[str, Any]:
+        path = f"/reload?wait={wait}" if wait else "/reload"
+        return self._call(path, {}, method="POST")
+
+    def cancel(self, session_id: str) -> bool:
+        """Pede o cancelamento do turno em andamento."""
+        result = self._call(f"/sessions/{session_id}/cancel", {}, method="POST")
+        return bool(result.get("cancelled"))
 
     def send(
         self,
@@ -157,13 +169,50 @@ class ServiceClient:
         message: str,
         *,
         auto: bool = False,
-        timeout: float = 300.0,
+        allow_dangerous: bool = False,
+        model: Optional[str] = None,
+        timeout: Optional[float] = None,
+        progress: Optional[Callable[[float], None]] = None,
+        poll_interval: float = 5.0,
     ) -> dict[str, Any]:
-        return self._call(
-            f"/sessions/{session_id}/messages",
-            {"message": message, "auto": auto},
-            timeout=timeout,
-        )
+        """Envia a mensagem e devolve a resposta do turno.
+
+        A requisição roda numa thread para o terminal continuar vivo:
+        `progress(segundos)` é chamado a cada `poll_interval` enquanto
+        espera. Ctrl+C interrompe a espera (o chamador deve pedir `cancel`).
+        """
+        payload: dict[str, Any] = {"message": message, "auto": auto}
+
+        if allow_dangerous:
+            payload["allow_dangerous"] = True
+        if model:
+            payload["model"] = model
+
+        limit = self.request_timeout if timeout is None else float(timeout)
+        outcome: dict[str, Any] = {}
+
+        def run() -> None:
+            try:
+                outcome["result"] = self._call(
+                    f"/sessions/{session_id}/messages", payload, timeout=limit
+                )
+            except BaseException as exc:  # devolve o erro para a thread principal
+                outcome["error"] = exc
+
+        thread = threading.Thread(target=run, name="harness-send", daemon=True)
+        started = time.monotonic()
+        thread.start()
+
+        while thread.is_alive():
+            thread.join(timeout=poll_interval if progress else 0.2)
+
+            if progress and thread.is_alive():
+                progress(time.monotonic() - started)
+
+        if "error" in outcome:
+            raise outcome["error"]
+
+        return outcome["result"]
 
 
 # ----------------------------------------------------------------------
@@ -172,16 +221,54 @@ class ServiceClient:
 
 def _describe_worker(status: dict[str, Any]) -> str:
     state = "ativo" if status.get("alive") else "PARADO"
-    return (
+    text = (
         f"worker={state} pid={status.get('pid')} reloads={status.get('reloads')} "
         f"uptime={status.get('service_uptime')}s"
     )
+
+    job = status.get("job")
+
+    if job:
+        text += f" | turno em andamento há {job.get('elapsed')}s"
+
+    return text
+
+
+def _toggle(current: bool, argument: str) -> bool:
+    argument = argument.strip().lower()
+
+    if argument in ("on", "1", "true", "ligar", "sim"):
+        return True
+    if argument in ("off", "0", "false", "desligar", "nao", "não"):
+        return False
+
+    return not current
+
+
+HELP_TEXT = (
+    "Comandos locais:\n"
+    "  /exit            - sair\n"
+    "  /status          - estado do serviço, do worker e do turno em andamento\n"
+    "  /reload [wait]   - hot reload do worker (wait = segundos esperando turno)\n"
+    "  /new             - nova sessão (o histórico/canal antigos ficam na anterior)\n"
+    "  /auto [on|off]   - liberar comandos comuns neste chat\n"
+    "  /danger [on|off] - com /auto, liberar também comandos perigosos\n"
+    "  /model [nome]    - trocar o modelo dos próximos turnos (off = usar o do serviço)\n"
+    "  /cancel          - cancelar o turno em andamento\n"
+    "  /history         - mostrar histórico da sessão\n"
+    "  /channel         - mostrar o canal da equipe (mensagens entre agentes)\n"
+    "  /clear           - limpar histórico, canal e memória dos agentes\n"
+    "  /help            - esta ajuda"
+)
 
 
 def chat_repl(
     client: ServiceClient,
     *,
     auto: bool = False,
+    allow_dangerous: bool = False,
+    model: Optional[str] = None,
+    progress_interval: float = 5.0,
     read: Callable[[str], str] = input,
     out: Callable[[str], None] = print,
 ) -> int:
@@ -193,22 +280,22 @@ def chat_repl(
         out("Dica: inicie o serviço com 'python service.py' noutro terminal.")
         return 1
 
+    auto_enabled = bool(auto)
+    danger_enabled = bool(allow_dangerous)
+    model_override = (model or "").strip() or None
+
     out("\n" + "=" * 60)
     out(" MINI HARNESS — chat (serviço em background)")
     out("=" * 60)
     out(f"Serviço: {client.url}")
     out(f"Sessão: {session_id}")
-    out(f"Modo: {'AUTO' if auto else 'CONFIRMAÇÃO (comandos bloqueados)'}")
+    out(f"Modo: {'AUTO' if auto_enabled else 'CONFIRMAÇÃO (comandos bloqueados)'}")
+    out(f"Perigosos: {'liberados (/danger)' if danger_enabled else 'bloqueados'}")
+    if model_override:
+        out(f"Modelo: {model_override} (override)")
     out("=" * 60)
     out("")
-    out("Comandos locais:")
-    out("  /exit    - sair")
-    out("  /status  - estado do serviço e do worker")
-    out("  /reload  - pedir hot reload do worker")
-    out("  /history - mostrar histórico da sessão")
-    out("  /channel - mostrar o canal da equipe (mensagens entre agentes)")
-    out("  /clear   - limpar histórico, canal e memória dos agentes")
-    out("  /help    - esta ajuda")
+    out(HELP_TEXT)
 
     while True:
         try:
@@ -223,32 +310,80 @@ def chat_repl(
             continue
 
         command = text.lower()
+        name, _, argument = text.partition(" ")
+        name = name.lower()
 
         if command in EXIT_COMMANDS:
             out("Mini Harness encerrado.")
             return 0
 
-        if command == "/help":
+        if name == "/help":
+            out(HELP_TEXT)
+            continue
+
+        if name == "/auto":
+            auto_enabled = _toggle(auto_enabled, argument)
+            out(f"Modo auto: {'ON' if auto_enabled else 'OFF'}")
+            continue
+
+        if name == "/danger":
+            danger_enabled = _toggle(danger_enabled, argument)
             out(
-                "Comandos locais: /exit, /status, /reload, /history, /channel, "
-                "/clear, /help"
+                f"Comandos perigosos: {'LIBERADOS (cuidado)' if danger_enabled else 'bloqueados'}"
+            )
+            continue
+
+        if name == "/model":
+            model_override = (argument or "").strip() or None
+
+            if model_override and model_override.lower() in ("off", "padrao", "padrão"):
+                model_override = None
+
+            out(
+                f"Modelo dos próximos turnos: {model_override or 'padrão do serviço'}"
             )
             continue
 
         try:
-            if command == "/status":
+            if name == "/status":
                 out(_describe_worker(client.status()))
                 continue
 
-            if command == "/reload":
-                result = client.reload()
+            if name == "/reload":
+                wait = 0.0
+
+                try:
+                    wait = float(argument) if argument.strip() else 0.0
+                except ValueError:
+                    wait = 0.0
+
+                result = client.reload(wait)
+
+                if result.get("reloaded"):
+                    out(
+                        f"reload: novo worker pid={result.get('pid')} "
+                        f"em {result.get('duration')}s"
+                    )
+                else:
+                    out(f"reload recusado: {result.get('detail') or result}")
+
+                continue
+
+            if name == "/new":
+                session_id = client.create_session()
+                out(f"Nova sessão: {session_id}")
+                continue
+
+            if name == "/cancel":
+                cancelled = client.cancel(session_id)
                 out(
-                    f"reload: novo worker pid={result.get('pid')} "
-                    f"em {result.get('duration')}s"
+                    "Cancelamento enviado."
+                    if cancelled
+                    else "Nenhum turno em andamento."
                 )
                 continue
 
-            if command == "/history":
+            if name == "/history":
                 history = client.history(session_id)
 
                 if not history:
@@ -259,7 +394,7 @@ def chat_repl(
 
                 continue
 
-            if command == "/channel":
+            if name == "/channel":
                 canal = client.channel(session_id)
                 mensagens = canal.get("messages") or []
 
@@ -275,12 +410,34 @@ def chat_repl(
 
                 continue
 
-            if command == "/clear":
+            if name == "/clear":
                 client.clear_history(session_id)
                 out("Histórico limpo (chat, canal e memória dos agentes).")
                 continue
 
-            result = client.send(session_id, text, auto=auto)
+            try:
+                result = client.send(
+                    session_id,
+                    text,
+                    auto=auto_enabled,
+                    allow_dangerous=danger_enabled,
+                    model=model_override,
+                    progress=(
+                        (lambda segundos: out(
+                            f"  … trabalhando há {segundos:.0f}s (Ctrl+C cancela)"
+                        ))
+                        if progress_interval > 0
+                        else None
+                    ),
+                )
+            except KeyboardInterrupt:
+                cancelled = client.cancel(session_id)
+                out(
+                    "\nTurno cancelado."
+                    if cancelled
+                    else "\nEspera interrompida (nenhum turno no serviço)."
+                )
+                continue
 
             for event in result.get("events") or []:
                 kind = event.get("type")
@@ -298,6 +455,15 @@ def chat_repl(
                         f"  · ferramenta {prefixo}{event.get('name')}: "
                         f"{str(event.get('result'))[:200]}"
                     )
+
+            usage = result.get("usage") or {}
+
+            if usage.get("total_tokens"):
+                out(
+                    f"  · uso: {usage.get('total_tokens')} tokens "
+                    f"(prompt {usage.get('prompt_tokens', 0)}"
+                    f" / completion {usage.get('completion_tokens', 0)})"
+                )
 
             out("\n" + (result.get("reply") or "(resposta vazia)"))
 
@@ -318,13 +484,29 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--auto",
         action="store_true",
-        help="Deixa o serviço executar comandos comuns (perigosos seguem bloqueados).",
+        help="Deixa o serviço executar comandos comuns.",
+    )
+    parser.add_argument(
+        "--danger",
+        action="store_true",
+        help="Com --auto, libera também comandos perigosos (use com cuidado).",
+    )
+    parser.add_argument(
+        "--model",
+        default=None,
+        help="Modelo para os turnos (padrão: o do serviço).",
     )
     parser.add_argument(
         "--wait",
         type=float,
         default=120.0,
         help="Segundos que o cliente espera o serviço responder (padrão: 120).",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=900.0,
+        help="Segundos máximos por turno antes de desistir (padrão: 900).",
     )
     return parser
 
@@ -333,8 +515,15 @@ def main(argv: list[str] | None = None) -> int:
     configure_console()
     args = build_parser().parse_args(argv)
 
-    client = ServiceClient(args.url, max_wait=args.wait)
-    return chat_repl(client, auto=args.auto)
+    client = ServiceClient(
+        args.url, max_wait=args.wait, request_timeout=args.timeout
+    )
+    return chat_repl(
+        client,
+        auto=args.auto,
+        allow_dangerous=args.danger,
+        model=args.model,
+    )
 
 
 if __name__ == "__main__":

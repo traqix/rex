@@ -1,0 +1,15 @@
+# Dependências do Mini Harness (versões validadas neste ambiente).
+# Instalar:  pip install -r requirements.txt
+#
+# openai        -> cliente do OpenRouter (API compatível com OpenAI)
+# python-dotenv -> leitura do .env
+# fastapi/pydantic/uvicorn -> API HTTP do serviço
+# pytest/httpx  -> testes e TestClient
+
+fastapi==0.136.3
+pydantic==2.13.4
+uvicorn==0.48.0
+openai==3.72.0
+python-dotenv==1.2.2
+pytest==9.0.3
+httpx==0.28.1

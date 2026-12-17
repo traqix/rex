@@ -27,7 +27,7 @@ from ..bus import Channel
 from ..config import Config
 from ..llm import OpenRouterLLM
 from ..shell import Shell
-from ..team import AgentSpec, Team
+from ..team import AgentSpec, Team, trim_history
 from ..tools import ToolBox
 from ..workspace import Workspace
 from .protocol import (
@@ -133,6 +133,8 @@ class FakeLLM:
 
         used_tool = any(m.get("role") == "tool" for m in messages[last_index:])
 
+        usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+
         if last_user.startswith("tool:") and not used_tool:
             return {
                 "role": "assistant",
@@ -147,11 +149,13 @@ class FakeLLM:
                         },
                     }
                 ],
+                "usage": usage,
             }
 
         return {
             "role": "assistant",
             "content": f"echo: {first_line} | sys:{tag}",
+            "usage": usage,
         }
 
 
@@ -230,13 +234,46 @@ class Runner:
 
         return tuple(specs)
 
-    def _team_llm(self, spec: AgentSpec):
+    def _team_llm(self, spec: AgentSpec, model: str | None = None):
         builder = getattr(self.plugin, "build_team_llm", None)
 
         if callable(builder):
-            return builder(self.config, spec)
+            config = self.config.with_overrides(model=model) if model else self.config
+            return builder(config, spec)
 
-        return self.llm
+        return self._llm_for(model)
+
+    def _llm_for(self, model: str | None):
+        """LLM do job: reaproveita o do worker se o modelo não mudou."""
+        if self.fake_llm or not model:
+            return self.llm
+
+        if model == getattr(self.llm, "model", None):
+            return self.llm
+
+        builder = getattr(self.plugin, "build_llm", None)
+
+        if callable(builder):
+            return builder(self.config.with_overrides(model=model))
+
+        return OpenRouterLLM(
+            api_key=self.config.api_key,
+            model=model,
+            base_url=self.config.base_url,
+            timeout=self.config.timeout,
+            max_retries=self.config.max_retries,
+        )
+
+    @staticmethod
+    def _error_text(result: Any) -> str:
+        """Erro útil para o cliente: motivo + causa (não só o código)."""
+        text = str(getattr(result, "stopped_reason", "erro"))
+
+        final_message = getattr(result, "final_message", "") or ""
+        if final_message:
+            text = f"{text}: {final_message}"
+
+        return text[:2000]
 
     def max_rounds(self) -> int | None:
         """`MAX_ROUNDS` do plugin. Ausente, None ou <= 0 = sem limite."""
@@ -255,7 +292,10 @@ class Runner:
     def _handle_team(
         self, job: dict[str, Any], specs: tuple[AgentSpec, ...]
     ) -> dict[str, Any]:
-        auto = bool((job.get("options") or {}).get("auto", False))
+        options = job.get("options") or {}
+        auto = bool(options.get("auto", False))
+        allow_dangerous = bool(options.get("allow_dangerous", False))
+        model = (options.get("model") or "").strip() or None
         events: list[dict[str, Any]] = []
 
         def on_tool_result(who: str, tool: str, result: str) -> None:
@@ -279,14 +319,16 @@ class Runner:
         team = Team(
             specs,
             workspace=self.workspace_root,
-            llm_factory=self._team_llm,
-            approver=lambda command, dangerous: auto and not dangerous,
+            llm_factory=lambda spec: self._team_llm(spec, model),
+            approver=lambda command, dangerous: auto
+            and (not dangerous or allow_dangerous),
             max_rounds=self.max_rounds(),
             agent_max_turns=self.config.max_turns,
             max_tokens=self.config.max_tokens,
             on_tool_result=on_tool_result,
             bus=channel,
             histories=job.get("histories") or {},
+            history_limit=self.config.history_limit,
         )
 
         previous_last_id = channel.last_id
@@ -312,6 +354,16 @@ class Runner:
         # a conversa já rendeu respostas e deve aparecer no chat/histórico.
         ok = result.completed or bool(reply_lines)
 
+        usage: dict[str, int] = {}
+        for run_result in result.results.values():
+            for key, value in (run_result.usage or {}).items():
+                if isinstance(value, int):
+                    usage[key] = usage.get(key, 0) + value
+
+        error_text = None
+        if not ok:
+            error_text = f"{result.stopped_reason}: {reply[:500] or 'sem respostas dos agentes'}"
+
         return {
             "type": MSG_RESULT,
             "id": job.get("id"),
@@ -324,7 +376,8 @@ class Runner:
             "stopped_reason": result.stopped_reason,
             "channel_state": channel.to_state(),
             "histories": result.histories,
-            "error": None if ok else result.stopped_reason,
+            "usage": usage,
+            "error": error_text,
             "worker_pid": os.getpid(),
         }
 
@@ -334,8 +387,11 @@ class Runner:
         if specs:
             return self._handle_team(job, specs)
 
+        options = job.get("options") or {}
+        auto = bool(options.get("auto", False))
+        allow_dangerous = bool(options.get("allow_dangerous", False))
+        model = (options.get("model") or "").strip() or None
         events: list[dict[str, Any]] = []
-        auto = bool((job.get("options") or {}).get("auto", False))
 
         workspace = Workspace(
             self.workspace_root,
@@ -343,18 +399,19 @@ class Runner:
             max_write_bytes=self.config.max_write_bytes,
         )
 
-        # No serviço não há terminal para perguntar: comandos perigosos ficam
-        # sempre bloqueados; os comuns só passam se o cliente pedir auto.
+        # No serviço não há terminal para perguntar: comandos comuns passam
+        # com `auto`; perigosos só com `allow_dangerous` explícito.
         shell = Shell(
             workspace,
             timeout=self.config.command_timeout,
-            authorize=lambda command, dangerous: auto and not dangerous,
+            authorize=lambda command, dangerous: auto
+            and (not dangerous or allow_dangerous),
         )
 
         toolbox = ToolBox(workspace, shell, allowed=self.allowed_tools())
 
         agent = Agent(
-            self.llm,
+            self._llm_for(model),
             toolbox,
             self.system_prompt(),
             max_turns=self.config.max_turns,
@@ -368,12 +425,12 @@ class Runner:
             ),
         )
 
-        for item in job.get("history") or []:
-            role = item.get("role")
-            content = item.get("content")
-
-            if role in ("user", "assistant") and isinstance(content, str):
-                agent.messages.append({"role": role, "content": content})
+        # O modelo vê só as últimas `history_limit` mensagens do chat; o
+        # histórico completo continua guardado no serviço (GET /sessions).
+        for item in trim_history(
+            job.get("history") or [], self.config.history_limit
+        ):
+            agent.messages.append(dict(item))
 
         result = agent.run(job.get("message") or "")
 
@@ -383,7 +440,8 @@ class Runner:
             "ok": result.completed,
             "reply": result.final_message,
             "events": events,
-            "error": None if result.completed else result.stopped_reason,
+            "usage": result.usage,
+            "error": None if result.completed else self._error_text(result),
             "worker_pid": os.getpid(),
         }
 
@@ -459,8 +517,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--workspace", required=True)
     parser.add_argument("--plugin", required=True)
-    parser.add_argument("--llm", default="openrouter", choices=("openrouter", "fake"))
+    parser.add_argument(
+        "--llm",
+        default="openrouter",
+        choices=("openrouter", "fake", "plugin"),
+        help="'fake' = FakeLLM; 'plugin' = usa build_llm/build_team_llm do plugin.",
+    )
     parser.add_argument("--env-file", default=None)
+    parser.add_argument(
+        "--max-turns",
+        type=int,
+        default=None,
+        help="Teto de iterações por turno; 0 = sem limite.",
+    )
     return parser
 
 
@@ -472,8 +541,16 @@ def main(argv: list[str] | None = None) -> int:
         config = Config.load(
             workspace=args.workspace,
             env_file=args.env_file,
-            require_api_key=args.llm != "fake",
+            require_api_key=args.llm == "openrouter",
         )
+
+        if args.max_turns is not None:
+            from dataclasses import replace
+
+            config = replace(
+                config, max_turns=args.max_turns if args.max_turns > 0 else None
+            )
+
         runner = Runner(
             workspace=Path(args.workspace),
             config=config,
@@ -492,7 +569,7 @@ def main(argv: list[str] | None = None) -> int:
             "plugin": runner.plugin_path.name,
             "model": "fake" if args.llm == "fake" else config.model,
             "llm": args.llm,
-        },
+        },  # noqa: E501
     )
 
 

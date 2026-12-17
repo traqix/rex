@@ -6,7 +6,15 @@
 - server: API HTTP (sessões, mensagens, status, reload manual).
 """
 
-from .manager import ReloadResult, Watcher, WorkerError, WorkerManager
+from .manager import (
+    ReloadResult,
+    Watcher,
+    WorkerCancelled,
+    WorkerError,
+    WorkerManager,
+    WorkerTimeout,
+    reload_when_idle,
+)
 from .protocol import ProtocolError, decode, encode
 from .server import SessionStore, create_app
 
@@ -15,9 +23,12 @@ __all__ = [
     "ReloadResult",
     "SessionStore",
     "Watcher",
+    "WorkerCancelled",
     "WorkerError",
     "WorkerManager",
+    "WorkerTimeout",
     "create_app",
     "decode",
     "encode",
+    "reload_when_idle",
 ]

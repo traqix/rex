@@ -52,6 +52,27 @@ def normalize_assistant_message(message: Any) -> dict[str, Any]:
     return data
 
 
+def extract_usage(response: Any) -> dict[str, int]:
+    """Lê os contadores de tokens da resposta (dict ou objeto do SDK)."""
+    usage = getattr(response, "usage", None)
+
+    if usage is None and isinstance(response, dict):
+        usage = response.get("usage")
+
+    if usage is None:
+        return {}
+
+    data: dict[str, int] = {}
+
+    for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        value = usage.get(key) if isinstance(usage, dict) else getattr(usage, key, None)
+
+        if isinstance(value, int):
+            data[key] = value
+
+    return data
+
+
 class OpenRouterLLM:
     """Cliente real. A importação do SDK é tardia (testes não precisam dele)."""
 
@@ -107,4 +128,10 @@ class OpenRouterLLM:
         except (AttributeError, IndexError, TypeError) as exc:
             raise LLMError("Resposta do modelo sem 'choices[0].message'.") from exc
 
-        return normalize_assistant_message(message)
+        data = normalize_assistant_message(message)
+        usage = extract_usage(response)
+
+        if usage:
+            data["usage"] = usage
+
+        return data

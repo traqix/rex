@@ -44,8 +44,11 @@ O projeto tem três formas de uso, todas sobre o mesmo núcleo:
 Instalação das dependências:
 
 ```powershell
-pip install fastapi pydantic openai python-dotenv uvicorn pytest httpx
+pip install -r requirements.txt
 ```
+
+(versões validadas, presas em `requirements.txt`: fastapi 0.136.3, pydantic 2.13.4,
+uvicorn 0.48.0, openai 3.72.0, python-dotenv 1.2.2, pytest 9.0.3, httpx 0.28.1)
 
 Onde cada uma é usada:
 
@@ -81,6 +84,10 @@ MODEL=deepseek/deepseek-v4.1-flash-1214
 | `HARNESS_MAX_READ_BYTES` | `500000` | limite de leitura de arquivo |
 | `HARNESS_MAX_WRITE_BYTES` | `500000` | limite de escrita/edição de arquivo |
 | `HARNESS_COMMAND_TIMEOUT` | `120` | timeout de cada comando PowerShell (s) |
+| `HARNESS_TURN_TIMEOUT` | `600` | tempo máximo de um turno no serviço (s) — estourou, vira `504` **sem repetir** o job |
+| `HARNESS_HISTORY_LIMIT` | `40` | quantas mensagens do chat o modelo recebe — vale para o agente único e para a memória de cada agente da equipe; o payload serviço→worker já vai cortado (alinhado para começar em `user`) e o histórico completo continua em `/history` |
+
+> Existe um `.env.example` na raiz com todas as variáveis comentadas.
 
 `.gitignore` (raiz) ignora `.env`, `.mini-harness/` e os `__pycache__/` do projeto.
 
@@ -91,7 +98,9 @@ MODEL=deepseek/deepseek-v4.1-flash-1214
 ```
 MINI-HARNESS/
 ├─ .env                      (não versionado)
+├─ .env.example              modelo de configuração
 ├─ .gitignore
+├─ requirements.txt          dependências com versões presas
 ├─ mini_code.py              original de arquivo único (referência)
 ├─ README.md
 └─ harness/
@@ -121,8 +130,10 @@ MINI-HARNESS/
    │     └─ server.py        FastAPI: sessões, mensagens, status, reload
    ├─ tests/
    │  ├─ test_mini_harness.py   72 testes
-   │  ├─ test_service.py        45 testes
-   │  └─ test_team.py           40 testes
+   │  ├─ test_service.py        74 testes
+   │  ├─ test_team.py           40 testes
+   │  ├─ test_packaging.py       6 testes (requirements/.env.example/README)
+   │  └─ test_live.py            1 teste opcional (HARNESS_LIVE=1)
    └─ .mini-harness/         logs em tempo de execução (ignorado)
 ```
 
@@ -209,7 +220,12 @@ python service.py --plugin .caminho\plugin.py --workspace .. --debounce 1.5 --in
 | `--debounce` | `0.75` | segundos de estabilidade antes de recarregar |
 | `--interval` | `0.25` | intervalo entre varreduras do vigia |
 | `--no-watch` | — | desliga o hot reload automático |
+| `--max-turns` | do `.env` | teto de iterações por turno (`0` = sem limite) |
+| `--turn-timeout` | `HARNESS_TURN_TIMEOUT` / `600` | segundos máximos por turno |
+| `--sessions-dir` | `<workspace>/.mini-harness/sessions` | onde persistir as sessões em JSON |
 | `--log-level` | `warning` | log do uvicorn |
+
+O serviço grava log em `<workspace>/.mini-harness/logs/agent.log` (rotativo, 5 MB × 3): início, reloads, falhas, cancelamentos, comandos/ferramentas executados e `usage` por turno. As **sessões** (chat + canal + memória dos agentes) são persistidas em `<workspace>/.mini-harness/sessions/<id>.json` a cada turno — reiniciar o `service.py` não perde mais conversa.
 
 ### Conversar (chat cliente)
 
@@ -222,15 +238,25 @@ python client.py --url http://127.0.0.1:9000 --auto --wait 300
 |---|---|---|
 | `--url` | `http://127.0.0.1:8765` | endereço do serviço |
 | `--auto` | desligado | deixa o serviço executar comandos comuns |
-| `--wait` | `120` | segundos que o cliente espera o serviço responder |
+| `--danger` | desligado | com `--auto`, libera também comandos perigosos (cuidado) |
+| `--model` | do serviço | modelo para os turnos desta sessão |
+| `--wait` | `120` | segundos que o cliente espera o serviço voltar (retry) |
+| `--timeout` | `900` | segundos máximos de espera por um turno |
+
+Enquanto um turno roda, o chat mostra `… trabalhando há Ns (Ctrl+C cancela)` a cada 5 s; **Ctrl+C cancela o turno no serviço** (`POST /sessions/{id}/cancel`) em vez de fechar o chat. Ao fim, se o provedor informar, aparece `· uso: X tokens (prompt A / completion B)`.
 
 Comandos locais no prompt do cliente:
 
 | Comando | Efeito |
 |---|---|
 | `/exit` | encerra |
-| `/status` | estado do serviço e do worker (`pid`, `reloads`, `uptime`) |
-| `/reload` | pede hot reload do worker agora (`POST /reload`) |
+| `/status` | estado do serviço, do worker e do turno em andamento (`job.elapsed`) |
+| `/reload [wait]` | hot reload do worker agora; `wait` = segundos que espera um turno acabar |
+| `/new` | nova sessão (a anterior fica guardada com o histórico/canal dela) |
+| `/auto [on\|off]` | libera comandos comuns neste chat |
+| `/danger [on\|off]` | com `/auto`, libera também comandos perigosos |
+| `/model [nome]` | troca o modelo dos próximos turnos (`off` volta ao do serviço) |
+| `/cancel` | cancela o turno em andamento desta sessão (`POST /sessions/{id}/cancel`); Ctrl+C durante a espera faz o mesmo |
 | `/history` | histórico da sessão (chat) |
 | `/channel` | transcript do canal da equipe (mensagens entre agentes) |
 | `/clear` | limpa chat, canal e memória dos agentes |
@@ -242,7 +268,8 @@ A sessão é criada pelo cliente ao abrir (`POST /sessions`) e vive **no serviç
 
 - **Sem estado**: o worker não guarda nada. O serviço envia junto de cada job o histórico do chat, o **estado do canal** (`channel_state`) e a **memória de cada agente** (`histories`), e salva de volta o que o worker devolve. É isso que faz a conversa continuar entre mensagens do chat e sobreviver ao hot reload.
 - **Descartável**: um worker novo é iniciado, precisa responder `ready` + `ping`, e só então substitui o antigo.
-- **Retry transparente**: se o worker morrer no meio, o `WorkerManager` sobe outro e repete o job uma vez. O cliente repete em `503/504/425/429` (e em conexão recusada), avisando `[cliente] serviço ocupado/reiniciando... aguardando...`.
+- **Política de repetição**: só **morte inesperada** do worker (processo caiu no meio do turno) sobe outro e repete o job **uma** vez — e o contador `retries` em `/status` registra isso; se o worker morrer de novo, o erro sobe (não há laço). **Timeout não repete** (as ferramentas já podem ter agido): o worker travado é **morto direto** (`terminate`, sem esperar desligamento educado) e o turno vira `504` em ~`turn_timeout` s. Cancelamento nunca repete (`409`). O cliente repete apenas em `503/425/429` e em conexão recusada, avisando `[cliente] serviço ocupado/reiniciando... aguardando...`.
+- **Um turno por vez**: turnos são serializados (`_job_lock`); `status()`/`reload()` usam outro lock (`_state_lock`), curto — por isso `/health`, `/status` e `/cancel` respondem mesmo com turno longo em andamento, e o vigia espera o turno terminar antes de trocar de worker (não perde o reload).
 
 ---
 
@@ -355,16 +382,19 @@ O que **não** é recarregado: o processo do serviço (código de `server.py`/`m
 | Método | Rota | Resposta |
 |---|---|---|
 | `GET` | `/health` | `{"status": "ok" \| "degraded", "worker": {...}}` |
-| `GET` | `/status` | `alive`, `pid`, `worker_started_at`, `service_uptime`, `reloads`, `last_reload_at`, `last_error`, `plugin`, `model` |
-| `POST` | `/reload` | `200 {"reloaded": true, "pid": ..., "duration": ...}` ou `409` com `detail` do erro |
+| `GET` | `/status` | `alive`, `pid`, `worker_started_at`, `service_uptime`, `reloads`, `retries`, `last_reload_at`, `last_error`, `plugin`, `model`, `job` (`{"id", "elapsed"}` ou `null`) |
+| `POST` | `/reload?wait=N` | `200 {"reloaded": true, "pid": ..., "duration": ...}`; `409` com `detail` (`busy: true` se havia turno em andamento e `wait` esgotou, ou o erro do código novo) |
 | `POST` | `/sessions` | `201 {"session_id": "..."}` |
 | `GET` | `/sessions` | `{"sessions": [...]}` |
 | `GET` | `/sessions/{id}` | `{"session_id", "history": [{"role", "content"}...]}` ou `404` |
 | `GET` | `/sessions/{id}/channel` | `{"session_id", "participants", "cursors", "messages"}` — canal persistente da equipe |
+| `POST` | `/sessions/{id}/cancel` | `{"session_id", "cancelled": true\|false}` — cancela o turno em andamento **se ele for desta sessão** (se for de outra, devolve `cancelled: false` sem matar nada) |
 | `DELETE` | `/sessions/{id}/history` | limpa chat, canal e memória dos agentes (`200`) ou `404` |
-| `POST` | `/sessions/{id}/messages` | corpo `{"message": "...", "auto": false}` → `{"session_id", "reply", "events", "stopped_reason", "worker_pid"}` |
+| `POST` | `/sessions/{id}/messages` | corpo `{"message": "...", "auto": false, "allow_dangerous": false, "model": null}` → `{"session_id", "reply", "events", "usage", "stopped_reason", "worker_pid"}` |
 
-Códigos de erro de `/messages`: `404` sessão inexistente, `422` mensagem vazia, `503` worker indisponível, `502` turno não concluído.
+Códigos de erro de `/messages`: `404` sessão inexistente, `422` mensagem vazia, `502` turno não concluído (o `detail` traz a causa real, ex.: `llm_error: Falha ao consultar o modelo: 401 ...`), `503` worker indisponível, `504` tempo esgotado (`HARNESS_TURN_TIMEOUT`), `409` turno cancelado.
+
+`/health` e `/status` respondem na hora mesmo com turno longo rodando — trazem também `"job": {"id", "elapsed"}` quando há turno em andamento (o `elapsed` é o que o cliente usa no heartbeat).
 
 Exemplos em PowerShell:
 
@@ -411,15 +441,18 @@ Invoke-Expression/iex, Start-Process, curl|wget | iex/powershell
 
 ```powershell
 cd C:\Users\Vaio\Downloads\MINI-HARNESS\harness
-python -m pytest -q          # 157 testes
+python -m pytest -q          # 192 testes (+1 live, pulado por padrão)
 python -m pytest -q tests\test_team.py
+$env:HARNESS_LIVE = "1"; python -m pytest -q -m live   # chama o OpenRouter real (gasta tokens)
 ```
 
 | Arquivo | Testes | Cobre |
 |---|---|---|
 | `tests/test_mini_harness.py` | 72 | workspace, toolbox, shell/política, agente (inclusive **sem limite** de iterações), config, adaptador LLM, CLI/REPL |
-| `tests/test_service.py` | 45 | protocolo, worker em memória, plugin, `WorkerManager` real (subprocesso), watcher/debounce, API via `TestClient`, hot reload fim a fim, canal persistente entre mensagens + reload, cliente/retry |
+| `tests/test_service.py` | 74 | protocolo, worker em memória, plugin, `WorkerManager` real (subprocesso), watcher/debounce, API via `TestClient`, hot reload fim a fim, canal persistente, uso de tokens, histórico limitado (agente, equipe e payload do job, com alinhamento), `allow_dangerous`, modelo por turno, `/health`+`/reload` sem travar em turno longo, `reload_when_idle`, **morte no meio do turno → repete 1× (`retries`)**, **morte sempre → não entra em laço**, timeout sem retry e worker morto direto, **cancelamento por sessão** (não mata turno de outra sessão; 409 e histórico intacto; sessão segue usável) e Ctrl+C no cliente, persistência das sessões em disco, heartbeat/retry do cliente, **log do serviço em arquivo (subprocesso real: início, worker, sessão, ferramenta, usage, uma linha por registro)** |
 | `tests/test_team.py` | 40 | canal (todos/subconjunto/cursor/erros), serialização do canal, memória por agente, ferramentas de canal, orquestração de equipe, integração com worker/serviço |
+| `tests/test_live.py` | 1 | opcional (`HARNESS_LIVE=1`): 1 chamada real ao provedor + `usage` |
+| `tests/test_packaging.py` | 6 | `requirements.txt` pinado e compatível com o ambiente instalado; `.env.example` cita exatamente as variáveis do `Config` e seus padrões comentados batem com o código; README manda instalar via `requirements.txt` |
 
 O que é simulado e o que é real:
 
@@ -432,12 +465,27 @@ O que é simulado e o que é real:
 
 | Onde | Conteúdo |
 |---|---|
-| `<workspace>/.mini-harness/logs/agent.log` | log do agente único (rotativo: 5 MB × 3) |
-| stdout do `service.py` | `[service] worker pid=... modelo=... plugin=...`, `hot reload OK/FALHOU`, `[service] ouvindo em ...` |
-| `GET /status` (ou `/status` no chat) | `alive`, `pid`, `reloads`, `last_reload_at`, `last_error`, `service_uptime`, `plugin`, `model` |
+| `<workspace>/.mini-harness/logs/agent.log` | log do **agente único e do serviço** (mesmo arquivo, rotativo: 5 MB × 3; arquivo recebe `DEBUG`, console só `WARNING` do logger) |
+| `GET /status` (ou `/status` no chat) | `alive`, `pid`, `reloads`, `retries`, `last_reload_at`, `last_error`, `service_uptime`, `plugin`, `model`, `job` |
 | `stderr` do worker | usado nas mensagens de falha de reload (`stderr: ...`) |
 
-O console é forçado para UTF-8 (`configure_console()`), então acentuação aparece correta mesmo em console legado; o `service.py` também liga `line_buffering` para os logs aparecerem na hora quando o stdout é redirecionado para arquivo.
+O que o `service.py` grava no log (uma linha por evento, sempre com timestamp):
+
+| Linha | Quando |
+|---|---|
+| `SERVICE START … llm=… turn_timeout=…s` / `SERVICE END` | início e encerramento do serviço |
+| `worker iniciado pid=… modelo=… plugin=…` | worker novo (início, reload ou recuperação de queda) |
+| `WATCH <pastas>` / `SERVICE LISTEN http://…` | vigia e porta |
+| `HOT RELOAD OK \| worker pid=… em Xs` | troca de versão bem-sucedida |
+| `reload falhou: …` / `hot reload adiado: …` | rollback ou turno longo segurando o reload |
+| `SESSAO <id> turno inicio \| job=… auto=… danger=… modelo=… \| msg=…` | mensagem recebida |
+| `TOOL [agente ]<nome>: <resultado>` / `CANAL <quem> → <para>: <texto>` | cada ferramenta executada e cada mensagem do canal |
+| `SESSAO <id> turno ok em Xs \| usage={…}` | fim do turno com duração e tokens |
+| `SESSAO <id> turno 502/503/504 (…): <causa>` | falha de turno, com a causa real |
+| `CANCEL sessao=… cancelled=…` | pedido de cancelamento |
+| `turno … cancelado pelo usuário` / `timeout … job NAO repetido` / `worker caiu durante o turno … repetindo` | política de repetição/cancelamento (avisos) |
+
+Detalhes de formato: resultados multi-linha de ferramenta são **achatados em uma linha** (quebras viram espaço, e o texto é truncado em ~200 caracteres) — nenhum registro escapa do formato `AAAA-MM-DD HH:MM:SS | NÍVEL | mensagem`. O console é forçado para UTF-8 (`configure_console()`), então acentuação aparece correta mesmo em console legado; o `service.py` também liga `line_buffering` para as linhas aparecerem na hora quando o stdout é redirecionado para arquivo. O `--log-level` do serviço controla só o log do **uvicorn** (HTTP); o log do harness é sempre `DEBUG` no arquivo.
 
 ---
 
@@ -449,7 +497,10 @@ O console é forçado para UTF-8 (`configure_console()`), então acentuação ap
 | `ERRO: não consegui falar com o serviço ...` | o serviço não está rodando (ou em outra porta): suba `python service.py` ou use `--url` correto |
 | `[cliente] serviço ocupado/reiniciando... aguardando...` | worker sendo trocado ou fora do ar — o cliente espera até `--wait` |
 | `HTTP 503` | worker indisponível: veja `last_error` em `/status` |
-| `HTTP 502` | turno não concluído (ex.: `max_turns` estourado quando um teto foi definido). O cliente **não** repete 502: é resposta semântica |
+| `HTTP 502` | turno não concluído — o `detail` traz a causa real (`llm_error: Falha ao consultar o modelo: 401 ...`). O cliente **não** repete 502 |
+| `HTTP 504` | turno passou de `HARNESS_TURN_TIMEOUT`/`--turn-timeout`; o worker travado é descartado e o job **não** é repetido |
+| `HTTP 409` no `/messages` | turno cancelado (por `/cancel` ou Ctrl+C no cliente) |
+| Turno "travado", mas `/status` mostra `job.elapsed` subindo | é o turno rodando; Ctrl+C no cliente cancela, `/status` em outro terminal mostra o andamento |
 | Turno/equipe não termina | não há limite por padrão. Imponha teto: `--max-turns N` (agente), `--max-rounds N` / `MAX_ROUNDS = N` (equipe) ou `HARNESS_MAX_TURNS=N` no `.env` |
 | `HTTP 409` no reload | código novo inválido; o worker antigo foi mantido e o erro está em `detail.error` |
 | Hot reload não dispara | o vigia só olha `plugins/` e `mini_harness/`, com as extensões listadas, e exige o arquivo estável por `--debounce` s. Fora disso use `/reload` |
@@ -463,10 +514,10 @@ O console é forçado para UTF-8 (`configure_console()`), então acentuação ap
 ## Limitações conhecidas
 
 - **Sem limite por padrão**: iterações do agente (`max_turns`) e rodadas da equipe (`max_rounds`) são ilimitadas. Dois agentes que insistem em responder um ao outro podem não terminar nunca — defina `--max-turns`/`--max-rounds`/`MAX_ROUNDS`/`HARNESS_MAX_TURNS` quando quiser um teto.
-- **Canal e memória vivem no serviço (RAM)**: sobrevivem ao hot reload do worker, mas **não** a reiniciar o `service.py` — assim como as sessões, não há persistência em disco.
-- **Memória por agente é limitada a 40 mensagens** (`MAX_AGENT_HISTORY` em `team.py`), só `user`/`assistant`; chamadas de ferramenta não são reexecutadas nem guardadas.
+- **Sessões persistidas em JSON, mas não há banco**: cada sessão vira `<workspace>/.mini-harness/sessions/<id>.json` (chat + canal + memória dos agentes) a cada turno; o `service.py` recarrega esses arquivos ao subir. Escrita atômica (arquivo `.tmp` + replace); falha de escrita é ignorada para não derrubar o serviço.
+- **Sem streaming token a token**: o turno só devolve a resposta no fim; o que existe é o heartbeat a cada 5 s e o cancelamento por Ctrl+C.
+- **Memória por agente é limitada a `HARNESS_HISTORY_LIMIT` mensagens** (padrão 40; `MAX_AGENT_HISTORY` é só o padrão de `Team`), só `user`/`assistant`; chamadas de ferramenta não são reexecutadas nem guardadas. No agente único, o modelo recebe as últimas `HARNESS_HISTORY_LIMIT` mensagens do chat e o **payload serviço→worker já sai cortado** (alinhado para começar em `user`) — o histórico completo continua visível em `/history` e no JSON da sessão (que cresce sem teto; `/clear` zera).
 - **Worker sem estado**: sessões, canal e histórico ficam na memória do serviço.
-- **Sem streaming**: a resposta chega inteira ao fim do turno.
 - **Sem autenticação** na API HTTP (pensada para `127.0.0.1`).
 - **Reload não afeta o supervisor**: mudanças em `service/server.py` e `service/manager.py` exigem reiniciar o `service.py`.
 - **`TestClient`/uvicorn**: `uvicorn` e `httpx` são necessários para subir o serviço e para os testes de API.
@@ -492,14 +543,21 @@ python team.py "tarefa" --max-rounds 4           # equipe com teto de rodadas
 # equipe:  --max-rounds N       (0 = sem limite)   |  plugin: MAX_ROUNDS = N   (None/0 = sem limite)
 
 # --- testes ---
-python -m pytest -q                              # 157 testes
+python -m pytest -q                              # 192 testes (+1 live pulado)
+$env:HARNESS_LIVE = "1"; python -m pytest -q -m live   # chamada real ao provedor
 
 # --- endpoints ---
-# GET  /health   GET /status   POST /reload
+# GET  /health   GET /status   POST /reload?wait=N
 # POST /sessions   GET /sessions/{id}   GET /sessions/{id}/channel
+# POST /sessions/{id}/cancel             (cancela o turno em andamento)
 # DELETE /sessions/{id}/history          (limpa chat + canal + memória dos agentes)
-# POST /sessions/{id}/messages   {"message": "...", "auto": false}
+# POST /sessions/{id}/messages   {"message": "...", "auto": false,
+#                                 "allow_dangerous": false, "model": null}
 ```
+
+Comandos do chat cliente: `/status`, `/reload [wait]`, `/new`, `/auto [on|off]`,
+`/danger [on|off]`, `/model [nome]`, `/cancel`, `/history`, `/channel`, `/clear`,
+`/help`, `/exit`.
 
 Arquivos que você edita no dia a dia:
 

@@ -43,6 +43,14 @@ class WorkerError(RuntimeError):
     """O worker não respondeu, morreu ou não subiu."""
 
 
+class WorkerTimeout(WorkerError):
+    """O turno estourou o tempo limite (worker pode ter executado parte)."""
+
+
+class WorkerCancelled(WorkerError):
+    """O turno foi cancelado a pedido do usuário."""
+
+
 def _fingerprint(path: Path) -> tuple[int, int, str]:
     """(mtime_ns, tamanho, digest do conteúdo).
 
@@ -208,7 +216,7 @@ class WorkerProcess:
             remaining = deadline - time.time()
 
             if remaining <= 0:
-                raise WorkerError(
+                raise WorkerTimeout(
                     f"timeout de {timeout:.0f}s esperando '{kind}' do worker "
                     f"(último erro: {last_error}); stderr: {self.stderr_tail()}"
                 )
@@ -216,7 +224,7 @@ class WorkerProcess:
             try:
                 message = self._messages.get(timeout=remaining)
             except queue.Empty:
-                raise WorkerError(
+                raise WorkerTimeout(
                     f"timeout de {timeout:.0f}s esperando '{kind}' do worker; "
                     f"stderr: {self.stderr_tail()}"
                 ) from None
@@ -268,22 +276,32 @@ class WorkerProcess:
         self.call({"type": MSG_PING, "id": marker}, timeout=timeout)
         return True
 
-    def close(self, timeout: float = 5.0) -> None:
+    def close(self, timeout: float = 5.0, *, graceful: bool = True) -> None:
+        """Encerra o worker.
+
+        `graceful=True` pede `shutdown` e espera; `graceful=False` mata
+        direto (usado quando o worker está travado por timeout/cancelamento —
+        esperar o desligamento educado dele só atrasaria a resposta).
+        """
         process = self._process
 
         if process is None:
             return
 
         if process.poll() is None:
-            try:
-                process.stdin.write(encode({"type": MSG_SHUTDOWN}) + "\n")
-                process.stdin.flush()
-            except (OSError, ValueError):
-                pass
+            if graceful:
+                try:
+                    process.stdin.write(encode({"type": MSG_SHUTDOWN}) + "\n")
+                    process.stdin.flush()
+                except (OSError, ValueError):
+                    pass
 
-            try:
-                process.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
+                try:
+                    process.wait(timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    graceful = False  # cai para o caminho rápido abaixo
+
+            if not graceful:
                 process.terminate()
 
                 try:
@@ -301,10 +319,24 @@ class ReloadResult:
     error: str | None = None
     duration: float = 0.0
     at: float = field(default_factory=time.time)
+    busy: bool = False  # True = havia turno em andamento e `wait_timeout` esgotou
 
 
 class WorkerManager:
-    """Dono do worker ativo: serializa chamadas e troca de versão."""
+    """Dono do worker ativo: serializa turnos e troca de versão.
+
+    Dois locks separados, de propósito:
+
+    - `_job_lock`: segurado durante um turno inteiro (pode durar minutos).
+      Quem quer rodar outro turno espera aqui, em fila.
+    - `_state_lock`: curto, só protege os campos que `status()` lê — por
+      isso `/health` e `/status` respondem na hora, mesmo com turno longo
+      em andamento.
+
+    Política de repetição: só morte inesperada do worker sobe outro e repete
+    o job. Timeout **não** repete (as ferramentas já podem ter agido) e
+    cancelamento não repete nunca.
+    """
 
     def __init__(
         self,
@@ -313,21 +345,39 @@ class WorkerManager:
         *,
         env: dict[str, str] | None = None,
         start_timeout: float = 30.0,
-        call_timeout: float = 180.0,
+        call_timeout: float = 600.0,
+        logger: Any = None,
     ) -> None:
         self.argv = list(argv)
         self.cwd = Path(cwd)
         self.env = env
         self.start_timeout = float(start_timeout)
         self.call_timeout = float(call_timeout)
+        self.logger = logger
 
-        self._lock = threading.RLock()
+        self._job_lock = threading.RLock()
+        self._state_lock = threading.Lock()
         self._worker: WorkerProcess | None = None
+        self._running_job: dict[str, Any] | None = None
+        self._cancel_requested = threading.Event()
 
         self.service_started_at = time.time()
         self.reloads = 0
+        self.retries = 0  # quantas vezes um job foi repetido por queda do worker
         self.last_reload_at: float | None = None
         self.last_error: str | None = None
+
+    # ------------------------------------------------------------------
+    # Registro
+    # ------------------------------------------------------------------
+
+    def _log(self, level: str, message: str, *args: Any) -> None:
+        if self.logger is not None:
+            getattr(self.logger, level)(message, *args)
+
+    def _record_error(self, error: Any) -> None:
+        with self._state_lock:
+            self.last_error = str(error)
 
     # ------------------------------------------------------------------
     # Worker
@@ -339,77 +389,245 @@ class WorkerManager:
         worker.ping(self.start_timeout)
         return worker
 
+    def _swap_worker(self, new: WorkerProcess) -> WorkerProcess | None:
+        with self._state_lock:
+            old = self._worker
+            self._worker = new
+        return old
+
+    def _drop_worker(
+        self,
+        worker: WorkerProcess | None,
+        *,
+        graceful: bool = True,
+        timeout: float = 5.0,
+    ) -> None:
+        if worker is None:
+            return
+
+        with self._state_lock:
+            if self._worker is worker:
+                self._worker = None
+
+        worker.close(timeout=timeout, graceful=graceful)
+
+    def _ensure_worker(self) -> WorkerProcess:
+        worker = self._worker
+
+        if worker is not None and worker.alive:
+            return worker
+
+        if worker is not None:
+            self._drop_worker(worker)
+
+        new = self._spawn()
+        self._swap_worker(new)
+        self._log("info", "worker iniciado pid=%s", new.pid)
+        return new
+
     def start(self) -> dict[str, Any]:
-        with self._lock:
+        with self._job_lock:
             worker = self._spawn()
-            self._worker = worker
-            self.last_error = None
+            self._swap_worker(worker)
+            with self._state_lock:
+                self.last_error = None
+            self._log(
+                "info",
+                "worker iniciado pid=%s modelo=%s plugin=%s",
+                worker.pid,
+                (worker.ready or {}).get("model"),
+                (worker.ready or {}).get("plugin"),
+            )
             return worker.ready or {}
 
     def stop(self) -> None:
-        with self._lock:
-            if self._worker is not None:
-                self._worker.close()
-                self._worker = None
+        with self._state_lock:
+            worker = self._worker
+            self._worker = None
 
-    def reload(self) -> ReloadResult:
-        """Sobe um worker novo; só troca depois do handshake + ping."""
+        if worker is not None:
+            worker.close()
+
+    def reload(self, wait_timeout: float = 0.0) -> ReloadResult:
+        """Sobe um worker novo; só troca depois do handshake + ping.
+
+        `wait_timeout` diz quanto esperar por um turno em andamento. Com 0
+        (padrão) devolve na hora com `busy=True` se houver turno rodando.
+        """
         started = time.time()
 
-        with self._lock:
+        acquired = (
+            self._job_lock.acquire(timeout=wait_timeout)
+            if wait_timeout > 0
+            else self._job_lock.acquire(blocking=False)
+        )
+
+        if not acquired:
+            return ReloadResult(
+                False,
+                error="ocupado: turno em andamento",
+                duration=time.time() - started,
+                busy=True,
+            )
+
+        try:
             old = self._worker
 
             try:
                 new = self._spawn()
             except Exception as exc:
-                self.last_error = str(exc)
+                self._record_error(exc)
+                self._log("error", "reload falhou: %s", exc)
                 return ReloadResult(
                     False, error=str(exc), duration=time.time() - started
                 )
 
-            self._worker = new
-            self.reloads += 1
-            self.last_reload_at = time.time()
-            self.last_error = None
+            self._swap_worker(new)
+
+            with self._state_lock:
+                self.reloads += 1
+                self.last_reload_at = time.time()
+                self.last_error = None
 
             if old is not None:
                 old.close()
 
             return ReloadResult(True, pid=new.pid, duration=time.time() - started)
+        finally:
+            self._job_lock.release()
 
     def call(
         self, payload: dict[str, Any], timeout: float | None = None
     ) -> dict[str, Any]:
-        """Envia um job. Se o worker morrer, sobe outro e repete uma vez."""
+        """Envia um job (ver política de repetição na docstring da classe)."""
         limit = self.call_timeout if timeout is None else float(timeout)
+        job_id = payload.get("id")
+        session = payload.get("session_id")
 
-        with self._lock:
-            worker = self._worker
-
-            if worker is None or not worker.alive:
-                self._worker = self._spawn()
-                worker = self._worker
+        with self._job_lock:
+            self._cancel_requested.clear()
+            worker = self._ensure_worker()
+            self._mark_running(job_id, session)
 
             try:
                 return worker.call(payload, limit)
-            except WorkerError as first_error:
-                self.last_error = str(first_error)
-                self._worker = None
-                worker.close()
 
-            # Segunda tentativa com worker novo; se falhar de novo, propaga.
-            worker = self._spawn()
-            self._worker = worker
-            return worker.call(payload, limit)
+            except WorkerTimeout:
+                self._record_error(f"timeout do turno ({limit:.0f}s)")
+                # worker travado: mata direto para o 504 não esperar desligamento
+                self._drop_worker(worker, graceful=False, timeout=2.0)
+                self._log(
+                    "warning",
+                    "turno %s passou de %ss: worker descartado, job NAO repetido",
+                    job_id,
+                    limit,
+                )
+                raise
+
+            except WorkerError as first_error:
+                if self._cancel_requested.is_set():
+                    self._cancel_requested.clear()
+                    self._drop_worker(worker, graceful=False, timeout=2.0)
+                    self._log("warning", "turno %s cancelado pelo usuário", job_id)
+                    raise WorkerCancelled("turno cancelado pelo usuário") from None
+
+                self._record_error(first_error)
+                self._log(
+                    "warning",
+                    "worker caiu durante o turno (%s); subindo outro e repetindo",
+                    first_error,
+                )
+                self._drop_worker(worker, graceful=False, timeout=1.0)
+
+                with self._state_lock:
+                    self.retries += 1
+
+                worker = self._ensure_worker()
+                self._mark_running(job_id, session)
+
+                try:
+                    return worker.call(payload, limit)
+                except WorkerError as second_error:
+                    if self._cancel_requested.is_set():
+                        self._cancel_requested.clear()
+                        self._drop_worker(worker, graceful=False, timeout=2.0)
+                        raise WorkerCancelled(
+                            "turno cancelado pelo usuário"
+                        ) from None
+
+                    self._drop_worker(worker, graceful=False, timeout=1.0)
+                    raise second_error
+
+            finally:
+                self._clear_running()
+
+    def cancel(
+        self, *, session_id: str | None = None, timeout: float = 5.0
+    ) -> bool:
+        """Interrompe o turno em andamento, se houver.
+
+        `session_id` restringe o cancelamento: se o turno rodando é de outra
+        sessão, devolve False e não mata nada. Derruba o worker preso (é o
+        que destrava o `call` que está esperando) e garante que o job não
+        seja repetido.
+        """
+        with self._state_lock:
+            running = self._running_job
+            worker = self._worker
+
+        if running is None:
+            return False
+
+        if session_id is not None and running.get("session") not in (None, session_id):
+            self._log(
+                "warning",
+                "cancelamento ignorado: turno em andamento é de outra sessão (%s)",
+                running.get("session"),
+            )
+            return False
+
+        self._cancel_requested.set()
+        self._log("warning", "cancelamento solicitado")
+
+        if worker is not None:
+            worker.close(timeout=2.0, graceful=False)
+
+        deadline = time.time() + timeout
+
+        while time.time() < deadline:
+            with self._state_lock:
+                if self._running_job is None:
+                    break
+            time.sleep(0.05)
+
+        return True
+
+    # ------------------------------------------------------------------
+    # Controle de turno em andamento
+    # ------------------------------------------------------------------
+
+    def _mark_running(self, job_id: Any, session: Any = None) -> None:
+        with self._state_lock:
+            self._running_job = {
+                "id": job_id,
+                "session": session,
+                "started_at": time.time(),
+            }
+
+    def _clear_running(self) -> None:
+        with self._state_lock:
+            self._running_job = None
 
     # ------------------------------------------------------------------
     # Status
     # ------------------------------------------------------------------
 
     def status(self) -> dict[str, Any]:
-        with self._lock:
+        """Leitura rápida: não espera turno em andamento."""
+        with self._state_lock:
             worker = self._worker
-            ready = worker.ready if worker else (None or {})
+            running = self._running_job
+            ready = (worker.ready if worker else None) or {}
 
             return {
                 "alive": bool(worker and worker.alive),
@@ -417,11 +635,48 @@ class WorkerManager:
                 "worker_started_at": worker.started_at if worker else None,
                 "service_uptime": round(time.time() - self.service_started_at, 2),
                 "reloads": self.reloads,
+                "retries": self.retries,
                 "last_reload_at": self.last_reload_at,
                 "last_error": self.last_error,
-                "plugin": (ready or {}).get("plugin"),
-                "model": (ready or {}).get("model"),
+                "plugin": ready.get("plugin"),
+                "model": ready.get("model"),
+                "job": (
+                    {
+                        "id": running.get("id"),
+                        "session": running.get("session"),
+                        "elapsed": round(time.time() - running["started_at"], 2),
+                    }
+                    if running
+                    else None
+                ),
             }
+
+
+def reload_when_idle(
+    manager: WorkerManager,
+    *,
+    wait_timeout: float = 1.0,
+    max_wait: float = 300.0,
+    logger: Any = None,
+) -> ReloadResult:
+    """Recarrega o worker esperando um turno em andamento terminar.
+
+    Usado pelo vigia: em vez de perder o reload (ou interromper o turno),
+    tenta de novo até o turno acabar. Se o turno passar de `max_wait`,
+    desiste e devolve `busy=True` (o próximo salvamento tenta de novo).
+    """
+    deadline = time.time() + max(0.0, float(max_wait))
+    result = manager.reload(wait_timeout=wait_timeout)
+
+    while result.busy and time.time() < deadline:
+        result = manager.reload(wait_timeout=wait_timeout)
+
+    if result.busy and logger is not None:
+        logger.warning(
+            "hot reload adiado: turno em andamento há mais de %.0fs", max_wait
+        )
+
+    return result
 
 
 class Watcher:
@@ -439,11 +694,13 @@ class Watcher:
         on_change: Callable[[], None],
         debounce: float = 0.75,
         interval: float = 0.25,
+        logger: Any = None,
     ) -> None:
         self.paths = [Path(path) for path in paths]
         self.on_change = on_change
         self.debounce = float(debounce)
         self.interval = float(interval)
+        self.logger = logger
 
         self._lock = threading.Lock()
         self._applied = scan_paths(self.paths)
@@ -497,8 +754,10 @@ class Watcher:
         while not self._stop.wait(self.interval):
             try:
                 self.poll_once()
-            except Exception:
+            except Exception as exc:
                 # O vigia nunca deve morrer por causa de uma verificação.
+                if self.logger is not None:
+                    self.logger.warning("falha no vigia: %s", exc)
                 continue
 
     def stop(self, timeout: float = 2.0) -> None:
