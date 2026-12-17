@@ -1,4 +1,4 @@
-"""Serviço em background do Mini Harness.
+"""Serviço em background do Skynet.
 
 - protocol: mensagens JSON-lines entre supervisor e worker.
 - worker: subprocesso que atende os jobs do chat (sem estado).

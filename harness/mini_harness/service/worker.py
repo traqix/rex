@@ -180,7 +180,7 @@ def serve(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="worker",
-        description="Worker do Mini Harness (protocolo JSON-lines em stdin/stdout).",
+        description="Worker do Skynet (protocolo JSON-lines em stdin/stdout).",
     )
     parser.add_argument("--workspace", required=True)
     parser.add_argument("--plugin", required=True)

@@ -1,4 +1,4 @@
-# Dependências do Mini Harness (versões validadas neste ambiente).
+# Dependências do Skynet (versões validadas neste ambiente).
 # Instalar:  pip install -r requirements.txt
 #
 # openai        -> cliente do OpenRouter (API compatível com OpenAI)

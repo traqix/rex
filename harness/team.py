@@ -29,7 +29,7 @@ from mini_harness.team import DEFAULT_TEAM, AgentSpec, Team  # noqa: E402
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="team",
-        description="Equipe de agentes do Mini Harness (canal de mensagens).",
+        description="Equipe de agentes do Skynet (canal de mensagens).",
     )
     parser.add_argument(
         "--version", action="version", version=f"mini-harness {__version__}"

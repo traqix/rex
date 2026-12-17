@@ -1,4 +1,4 @@
-"""Serviço em background do Mini Harness (processo estável + hot reload).
+"""Serviço em background do Skynet (processo estável + hot reload).
 
 Uso (a partir da pasta `harness`):
 
@@ -47,7 +47,7 @@ WATCH_PATHS = (HARNESS_DIR / "plugins", HARNESS_DIR / "mini_harness")
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="service",
-        description="Serviço em background do Mini Harness (chat + hot reload).",
+        description="Serviço em background do Skynet (chat + hot reload).",
     )
     parser.add_argument(
         "--version", action="version", version=f"mini-harness {__version__}"

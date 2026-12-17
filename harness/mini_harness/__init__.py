@@ -1,4 +1,4 @@
-"""Mini Harness: agente de programação para terminal.
+"""Skynet: agente de programação para terminal.
 
 Pacote reescrito a partir de `mini_code.py` (cópia de referência na mesma
 pasta), agora dividido em módulos testáveis:

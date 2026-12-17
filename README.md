@@ -90,7 +90,7 @@ MODEL=deepseek/deepseek-v4.1-flash-1214
 | `HARNESS_COMMAND_TIMEOUT` | `120` | timeout de cada comando PowerShell (s) |
 | `HARNESS_TURN_TIMEOUT` | `600` | tempo máximo de um turno no serviço (s) — estourou, vira `504` **sem repetir** o job |
 | `HARNESS_HISTORY_LIMIT` | `40` | quantas mensagens do chat o modelo recebe — vale para o agente único e para a memória de cada agente da equipe; o payload serviço→worker já vai cortado (alinhado para começar em `user`) e o histórico completo continua em `/history` |
-| `HARNESS_MAX_TOOL_CHARS` | `8000` | teto do que **entra no contexto** por resultado de ferramenta (`read_file` pode trazer 500 KB); o resto vira `… (truncado: N caracteres omitidos)` |
+| `HARNESS_MAX_TOOL_CHARS` | `16000` | teto do que **entra no contexto** por resultado de ferramenta (`read_file` pode trazer 500 KB); o resto vira `… (truncado: N caracteres omitidos)` |
 | `HARNESS_TOOL_KEEP_FULL` | `4` | quantos resultados de ferramenta ficam **inteiros** no contexto do turno; os mais antigos viram `[resultado antigo de read_file omitido — N caracteres; chame read_file de novo se precisar]` |
 | `HARNESS_CONTEXT_BUDGET` | `40000` | teto de **caracteres** do contexto de um turno (fora o prompt de sistema). Passando disso, o contexto é compactado até caber. `0` = sem teto |
 | `HARNESS_AUTO_APPROVE` | `false` | libera **comandos comuns** por padrão (equivalente a deixar `--auto` sempre ligado). Os comandos perigosos **continuam** pedindo confirmação/bloqueados. O cliente lê esse padrão em `/status`; `--auto` liga e `/auto off` no chat desliga |

@@ -157,12 +157,22 @@ class AgentReadMixin:
         total = int(header.group(4))
         old = coverage.get(AgentReadMixin._coverage_path(path), [])
         lines: list[tuple[int, str]] = []
+        # Linhas SEM número (o aviso "… continua; use offset=N" e o "(fim do
+        # arquivo)") não são conteúdo do arquivo, mas são a única indicação de
+        # que falta ler o resto. Reconstruir a resposta só com as linhas
+        # numeradas apagava esse aviso: o modelo recebia um corte cego e
+        # ficava pedindo janelas — num turno real, 133 leituras do mesmo
+        # arquivo.
+        rodape: list[str] = []
         for line in result[header.end():].splitlines():
             match = re.match(r"(\d+): (.*)$", line)
-            if match:
-                number = int(match.group(1))
-                if not any(start <= number <= end for start, end in old):
-                    lines.append((number, line))
+            if not match:
+                if line.strip():
+                    rodape.append(line)
+                continue
+            number = int(match.group(1))
+            if not any(start <= number <= end for start, end in old):
+                lines.append((number, line))
         if not lines:
             start, end = int(header.group(2)), int(header.group(3))
             return (
@@ -193,6 +203,8 @@ class AgentReadMixin:
                 f"[{path}: linhas {group[0][0]}-{group[-1][0]} de {total}]\n"
                 + "\n".join(line for _, line in group)
             )
+        if rodape:
+            parts.append("\n".join(rodape))
         return "\n\n".join(parts)
 
     @staticmethod

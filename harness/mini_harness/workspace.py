@@ -21,11 +21,16 @@ MAX_LINE_CHARS = 220
 MAX_READ_FILES = 12
 
 # Teto de caracteres de UMA resposta de ferramenta de leitura/busca. O agente
-# corta em `HARNESS_MAX_TOOL_CHARS` (8000) — mas aí o corte é cego: o modelo
-# recebe o começo e não vê nem o aviso nem o resto, e gasta outra volta para
-# pedir de novo. Parar aqui, com aviso explícito, devolve uma resposta útil
-# (completa no que veio) na primeira tentativa.
-MAX_RESULT_CHARS = 8_000
+# corta em `HARNESS_MAX_TOOL_CHARS` — mas aí o corte é cego: o modelo recebe o
+# começo e não vê nem o aviso nem o resto, e gasta outra volta para pedir de
+# novo. Parar aqui, com aviso explícito, devolve uma resposta útil (completa no
+# que veio) na primeira tentativa.
+#
+# 16.000 = cabe um arquivo Python de ~400 linhas num resultado só. Com 8.000 um
+# módulo desse tamanho nunca cabia: o modelo lia em janelas e, a cada leitura,
+# a compactação expulsava a anterior (num turno real: 133 leituras do mesmo
+# arquivo, 97% de linhas repetidas).
+MAX_RESULT_CHARS = 16_000
 MAX_CACHED_TEXT_CHARS = 16 * 1024 * 1024
 MAX_CACHED_TEXT_FILES = 64
 

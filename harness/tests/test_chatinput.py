@@ -260,7 +260,7 @@ def test_chat_repl_paste_com_exit_no_inicio_nao_e_comando():
 
     assert code == 0
     assert stub.sent == ["/exit\nisso nao e comando"]  # colado: virou mensagem
-    assert any("Mini Harness encerrado" in linha for linha in printed)
+    assert any("Skynet encerrado" in linha for linha in printed)
 
 
 def test_chat_repl_bloco_com_cerca_vira_uma_mensagem():

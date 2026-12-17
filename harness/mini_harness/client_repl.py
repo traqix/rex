@@ -114,7 +114,7 @@ def chat_repl(
                 out=out,
             )
         except EOFError:
-            out("\nMini Harness encerrado.")
+            out("\nSkynet encerrado.")
             return 0
         except KeyboardInterrupt:
             out("\n(Ctrl+C cancela a linha; use /exit ou Ctrl+Z para sair)")
@@ -135,7 +135,7 @@ def chat_repl(
         name = "" if multilinha else name.lower()
 
         if command in EXIT_COMMANDS and not multilinha:
-            out("Mini Harness encerrado.")
+            out("Skynet encerrado.")
             return 0
 
         if name == "/help":
@@ -320,7 +320,7 @@ def chat_repl(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="client",
-        description="Chat do Mini Harness (cliente do serviço em background).",
+        description="Chat do Skynet (cliente do serviço em background).",
     )
     parser.add_argument(
         "--version", action="version", version=f"mini-harness {__version__}"

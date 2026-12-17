@@ -1,4 +1,4 @@
-"""Chat de terminal do Mini Harness — cliente do serviço em background.
+"""Chat de terminal do Skynet — cliente do serviço em background.
 
 Uso (a partir da pasta `harness`, com o serviço rodando noutro terminal):
 

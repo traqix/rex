@@ -1,4 +1,4 @@
-Vamos definir a arquitetura do Mini Harness com estas funcionalidades selecionadas:
+Vamos definir a arquitetura do Skynet com estas funcionalidades selecionadas:
 - Project Index
 - Symbol Reader
 - Nested Function Resolver

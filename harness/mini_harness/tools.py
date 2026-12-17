@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import re
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -32,6 +33,11 @@ from .tool_specs import (
     TOOL_NAMES as TOOL_NAMES,
     TOOL_SPECS,
 )
+
+# Quantos símbolos entram no mapa que acompanha uma leitura truncada (a dica
+# custa ~50 chars por linha; o resto vira "+N símbolos").
+MAX_HINT_SYMBOLS = 12
+
 
 class ToolBox:
     """Liga as especificações das ferramentas ao workspace e ao shell."""
@@ -68,9 +74,7 @@ class ToolBox:
                 workspace.list_files(path, recursive=recursive, pattern=pattern)
             ),
             "create_directory": self._create_directory,
-            "read_file": lambda path, offset=None, limit=None: workspace.read_file(
-                path, offset=offset, limit=limit
-            ),
+            "read_file": self._read_file,
             "search_text": lambda pattern, path=".", max_results=None, ignore_case=True, context=0: (
                 workspace.search_text(
                     pattern,
@@ -206,6 +210,68 @@ class ToolBox:
             references=bool(references),
             max_chars=int(max_chars or self.workspace.max_result_chars),
         )
+
+    def _read_file(
+        self, path: str, offset: int | None = None, limit: int | None = None
+    ) -> str:
+        """`read_file` + mapa de símbolos quando a resposta é CORTADA.
+
+        Um arquivo grande não cabe numa resposta: o modelo recebe o começo com
+        "… continua; use offset=N" e, se não conhece a estrutura do arquivo,
+        passa a pedir janelas — num turno real foram 133 leituras do mesmo
+        arquivo, 97% de linhas repetidas. Quando o arquivo é Python e tem
+        símbolos no índice, o corte traz a lista `nome (linhas)`: a próxima
+        chamada pode ser `read_symbol(name)` (uma leitura, com as aninhadas e as
+        dependências) em vez de mais dez `read_file`.
+        """
+        saida = self.workspace.read_file(path, offset=offset, limit=limit)
+
+        dica = self._symbol_hint(path, saida)
+
+        return saida if not dica else f"{saida}\n\n{dica}"
+
+    def _symbol_hint(self, path: str, saida: str) -> str:
+        """Mapa do que FALTA ler no arquivo — só quando a leitura foi cortada."""
+        corte = re.search(r"… continua; use offset=(\d+)", saida)
+
+        if corte is None:
+            return ""
+
+        try:
+            alvo = self.workspace.resolve(path)
+        except WorkspaceError:
+            return ""
+
+        if not alvo.is_file() or alvo.suffix.lower() != ".py":
+            return ""
+
+        relativo = self.workspace.relative(alvo)
+        simbolos = sorted(
+            (item for item in self._index().symbols() if item.path == relativo),
+            key=lambda item: item.start,
+        )
+
+        if not simbolos:
+            return ""
+
+        proxima = int(corte.group(1))
+        restantes = [item for item in simbolos if item.start >= proxima]
+        mostrados = (restantes or simbolos[-MAX_HINT_SYMBOLS:])[:MAX_HINT_SYMBOLS]
+        linhas = [
+            f"A PARTIR DA LINHA {proxima} — símbolos em {relativo} (read_symbol(name) "
+            "traz o código com as aninhadas e as dependências numa leitura só, em "
+            "vez de abrir o arquivo de novo):"
+        ]
+
+        for item in mostrados:
+            linhas.append(f"- {item.qualname}  linhas {item.span}  ({item.kind})")
+
+        resto = len(restantes) - len(mostrados)
+
+        if resto > 0:
+            linhas.append(f"(+{resto} símbolo(s): search_symbols(pattern) acha por nome)")
+
+        return "\n".join(linhas)
 
     def _create_directory(self, path: str) -> str:
         folder = self.workspace.resolve(path)

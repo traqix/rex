@@ -39,7 +39,7 @@ EXIT_COMMANDS = ("/exit", "/quit", "sair", "exit")
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agent",
-        description="Mini Harness: agente de programação no terminal.",
+        description="Skynet: agente de programação no terminal.",
     )
 
     parser.add_argument(
@@ -278,7 +278,7 @@ def repl(
                 out=out,
             )
         except EOFError:
-            out("\nMini Harness encerrado.")
+            out("\nSkynet encerrado.")
             return 0
         except KeyboardInterrupt:
             out("\n(Ctrl+C cancela a linha; use /exit ou Ctrl+Z para sair)")
@@ -297,7 +297,7 @@ def repl(
         command = "" if multilinha else text.lower()
 
         if command in EXIT_COMMANDS:
-            out("Mini Harness encerrado.")
+            out("Skynet encerrado.")
             return 0
 
         if command == "/clear":

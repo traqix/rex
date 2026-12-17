@@ -278,7 +278,7 @@ def create_app(
     """Monta a API. `manager` é qualquer objeto com call/reload/status."""
     store = sessions or SessionStore()
 
-    app = FastAPI(title="Mini Harness Service", version="0.4.0")
+    app = FastAPI(title="Skynet Service", version="0.4.0")
     app.state.manager = manager
     app.state.sessions = store
     # Padrão de comandos comuns (HARNESS_AUTO_APPROVE): o cliente lê isso em
