@@ -1,4 +1,4 @@
-# MINI-HARNESS
+# SKYNET
 
 Harness de agente de programação para terminal (Windows / PowerShell).
 
@@ -103,66 +103,49 @@ MODEL=deepseek/deepseek-v4.1-flash-1214
 
 ## Estrutura do projeto
 
-```
-MINI-HARNESS/
-├─ .env                      (não versionado)
-├─ .env.example              modelo de configuração
-├─ .gitignore
-├─ pyproject.toml            metadados do pacote (nome/versão); versão casa com __version__
-├─ requirements.txt          dependências com versões presas
-├─ .github/workflows/ci.yml  CI: Windows, Python 3.13, pytest + --version
-├─ mini_code.py              original de arquivo único (referência)
-├─ README.md
-└─ harness/
-   ├─ agent.py               entrypoint: agente único no terminal
-   ├─ service.py             entrypoint: serviço em background (HTTP + supervisor)
-   ├─ client.py              entrypoint: chat cliente do serviço
-   ├─ team.py                entrypoint: equipe multi-agente no terminal
-   ├─ mini_code.py           cópia de referência do original
-   ├─ pytest.ini             pythonpath=., testpaths=tests
-   ├─ plugins/
-   │  └─ agent_plugin.py     parte "quente": EXTRA_PROMPT, TOOLS, MODEL, TEAM, MAX_ROUNDS
-   ├─ mini_harness/
-   │  ├─ config.py           Config.load (env > .env > padrão), validação, overrides
-   │  ├─ workspace.py        operações de arquivo confinadas ao projeto
-   │  ├─ shell.py            PowerShell + política de comandos perigosos
-   │  ├─ tools.py            especificações (formato OpenAI) + ToolBox
-   │  ├─ llm.py              OpenRouterLLM + normalização da mensagem
-   │  ├─ agent.py            loop do agente (histórico, tool_calls, limites)
-   │  ├─ cli.py              argparse, logging, aprovação, REPL, console UTF-8
-   │  ├─ chatinput.py        leitura de mensagem: paste multi-linha, cerca, continuação
-   │  ├─ bus.py              Canal/Message entre agentes
-   │  ├─ team.py             AgentSpec, Team (rodadas), TeamResult
-   │  ├─ symbols.py          AST: funções/métodos/classes, aninhadas, chamadas (com receptor)
-   │  ├─ codeindex.py        ProjectIndex: índice incremental em .mini-harness/index.json,
-   │  │                      busca, resolução de chamadas (EXACT/LIKELY/UNRESOLVED), referências
-   │  ├─ symbolcontext.py    read_symbol_context: código + aninhadas + dependências + orçamento
-   │  ├─ retrieval.py       ContextPlanner: pré-carrega contexto, símbolos, linhas e testes relacionados
-   │  ├─ projectmap.py       project_map: pastas, símbolos de topo, imports locais, entradas, testes
-   │  ├─ client.py           cliente HTTP do serviço + chat de terminal (+ git_summary)
-   │  └─ service/
-   │     ├─ protocol.py      mensagens JSON-lines supervisor <-> worker
-   │     ├─ worker.py        worker (subprocesso), Runner, FakeLLM, serve()
-   │     ├─ manager.py       WorkerManager, WorkerPool, WorkerProcess, Watcher, scan_paths
-   │     └─ server.py        FastAPI: sessões, mensagens, status, reload, cancel
-   ├─ tests/
-   │  ├─ test_mini_harness.py  101 testes
-   │  ├─ test_symbols.py        37 testes (índice AST, project_map/read_symbol/search_symbols)
-   │  ├─ test_retrieval.py     20 testes (contexto inicial, cache compartilhado, bloqueio de faixas, compactação, stack trace, ferramenta composta, métricas)
-   │  ├─ test_service.py        99 testes
-   │  ├─ test_team.py           40 testes
-   │  ├─ test_packaging.py       9 testes (requirements/.env.example/README/pyproject/CI)
-   │  ├─ test_chatinput.py      23 testes (paste, cerca, continuação, Ctrl+C)
-   │  └─ test_live.py            1 teste opcional (HARNESS_LIVE=1)
-   └─ .mini-harness/         logs em tempo de execução (ignorado)
+```text
+SKYNET/
++-- pyproject.toml, requirements.txt, README.md
++-- tools/
+|   +-- refactor_python.py      AST inventory, line budget, deterministic extraction
+|   +-- split_pytests.py        split tests without rewriting test bodies
++-- mini_code.py                historical single-file reference
++-- harness/
+    +-- agent.py, service.py, client.py, team.py  compatible entrypoints
+    +-- plugins/agent_plugin.py  replaceable behavior
+    +-- mini_harness/
+    |   +-- agent/              context, reads, cache, and turn loop
+    |   +-- codeindex/          model, persistence, resolution, public facade
+    |   +-- service/            protocol, API, supervisor, pool, watcher, worker
+    |   +-- client.py           public client facade
+    |   +-- client_api.py, client_progress.py, client_repl.py
+    |   +-- tools.py, tool_specs.py
+    |   +-- retrieval.py, symbols.py, symbolcontext.py, projectmap.py
+    |   +-- workspace.py, shell.py, config.py, llm.py, team.py, bus.py
+    |   +-- chatinput.py, history.py, toolview.py
+    +-- tests/
+        +-- test_mini_harness_*.py, test_service_*.py
+        +-- test_retrieval_*.py, test_symbols_*.py, test_team_*.py
+        +-- smaller suites for loops, CLI, packaging, and tool views
 ```
 
----
+### Limite de tamanho e movimentacao sem LLM
+
+Todo arquivo Python mantido no repositorio fica limitado a **600 linhas**. O teste de empacotamento aplica essa regra a arvore do projeto; diretorios de cache e saida de execucao sao ignorados.
+
+O codemod usa AST para localizar declaracoes e decorators, mostra faixas de linhas para revisao, valida um hash da origem antes de aplicar e so grava depois de analisar sintaticamente todas as saidas. Ele move os corpos existentes, preserva a indentacao do escopo e atualiza imports/bases conforme o plano. Para destinos existentes, `destination_line` e `destination_indent` controlam a insercao, protegida pelo hash do arquivo. Para mover metodos, o plano declara `destination_class`, `source_class` e `add_base`. Para dividir testes, `split_pytests.py` move funcoes `test_*` completas e deixa fixtures/helpers no modulo de suporte. Os comandos sao:
+
+```powershell
+python tools/refactor_python.py inventory harness
+python tools/refactor_python.py check . --limit 600
+python tools/split_pytests.py plan harness/tests/test_service.py
+python tools/split_pytests.py apply harness/tests/test_service.py --limit 600
+```
 
 ## Início rápido
 
 ```powershell
-cd C:\Users\Vaio\Downloads\MINI-HARNESS\harness
+cd C:\Users\Vaio\Downloads\SKYNET\harness
 
 # Terminal 1 — serviço em background
 python service.py
@@ -187,7 +170,7 @@ python team.py "liste os arquivos do workspace" --agents dev,revisor
 ## Modo 1 — agente único no terminal
 
 ```powershell
-cd C:\Users\Vaio\Downloads\MINI-HARNESS\harness
+cd C:\Users\Vaio\Downloads\SKYNET\harness
 python agent.py                                  # confirma cada comando
 python agent.py --auto                           # libera comandos comuns
 python agent.py --workspace .. --model <modelo> --max-turns 20
@@ -224,7 +207,7 @@ cliente (client.py)  --HTTP-->  SERVIÇO (service.py, nunca reinicia)
 ### Subir o serviço
 
 ```powershell
-cd C:\Users\Vaio\Downloads\MINI-HARNESS\harness
+cd C:\Users\Vaio\Downloads\SKYNET\harness
 python service.py                            # 127.0.0.1:8765, vigia ligado
 python service.py --port 9000 --host 0.0.0.0
 python service.py --llm fake                 # worker simulado, sem rede/API key
@@ -345,7 +328,7 @@ MAX_ROUNDS = None   # None/0 = sem limite (padrão)
 ### b) Direto no terminal
 
 ```powershell
-cd C:\Users\Vaio\Downloads\MINI-HARNESS\harness
+cd C:\Users\Vaio\Downloads\SKYNET\harness
 python team.py "revise a pasta plugins" --agents dev,qa,revisor --auto
 python team.py "tarefa maior" --agents dev,qa --max-rounds 4     # com teto de rodadas
 ```
@@ -428,25 +411,25 @@ O fluxo do índice expõe três ferramentas principais:
 project_map()                      # 1ª volta: onde estou?
   PROJETO: 37 arquivo(s) .py, 841 símbolo(s)
   MÓDULOS
-  mini_harness/  (17 arquivo(s), 236 símbolo(s))
-    agent.py: _is_trivial_result, _with_note, ..., RunResult, Agent
-    codeindex.py: FileEntry, ProjectIndex
+  mini_harness/  (modulos do runtime, organizados por responsabilidade)
+    agent/: core.py, context.py, readstate.py, turn.py
+    codeindex/: model.py, index.py, storage.py, lookup.py
     ...
   IMPORTS LOCAIS (quem importa quem) — nomes relativos a `mini_harness.`
     agent -> llm, tools
     service.worker -> agent, config, llm, shell, symbolcontext, ...
   ENTRADAS (`python <arquivo>`): agent.py, service.py, client.py, team.py
-  TESTES: 7 em tests — test_service.py, test_symbols.py, ...
+  TESTES: tests/test_service_*.py, tests/test_symbols_*.py, tests/test_retrieval_*.py, ...
 
 search_symbols(pattern="compact", kind="function")
-  - harness/mini_harness/agent.py:393-...  function  def _enforce_context(self) -> None  — Mantém o contexto ...
+  - harness/mini_harness/agent/context.py:196-239  method  def _enforce_context(self) -> None  — Mantém o contexto ...
 
 read_symbol(name="_enforce_context", depth=1, references=True)
   SÍMBOLO: Agent._enforce_context  (method)
-  ARQUIVO: harness/mini_harness/agent.py  linhas 356-393
+  ARQUIVO: harness/mini_harness/agent/context.py  linhas 196-239
   ASSINATURA: def _enforce_context(self) -> None
   ANINHADAS (já dentro do código abaixo): ...
-  --- harness/mini_harness/agent.py:356-393 ---
+  --- harness/mini_harness/agent/context.py:196-239 ---
   <código>
   --- DEPENDÊNCIAS (1 nível) — 3 símbolo(s), sem repetir ---
   [1] Agent._live_tool_results  (...:340-345, EXACT — chamada direta a partir de Agent._enforce_context)
@@ -609,9 +592,9 @@ Invoke-Expression/iex, Start-Process, curl|wget | iex/powershell
 ## Testes
 
 ```powershell
-cd C:\Users\Vaio\Downloads\MINI-HARNESS\harness
-python -m pytest -q          # 309 testes (+1 live, pulado por padrão)
-python -m pytest -q tests\test_team.py
+cd C:\Users\Vaio\Downloads\SKYNET\harness
+python -m pytest -q          # 384 testes (+1 live, pulado por padrao)
+python -m pytest -q tests\test_team_*.py
 $env:HARNESS_LIVE = "1"; python -m pytest -q -m live   # chama o OpenRouter real (gasta tokens)
 ```
 
@@ -621,15 +604,20 @@ O CI (`.github/workflows/ci.yml`) roda a suíte em `windows-latest` com Python 3
 que executam PowerShell/git de verdade; o teste `live` fica fora do CI (gasta tokens).
 
 | Arquivo | Testes | Cobre |
-|---|---|---|
-| `tests/test_mini_harness.py` | 101 | workspace, toolbox, shell/política (inclusive negativa explicada, comando vazio e `HARNESS_AUTO_APPROVE`), agente (inclusive **sem limite** de iterações), **orçamento de contexto e anti-loop (corte do resultado, compactação em bloco dos resultados antigos, stub dos argumentos volumosos, `HARNESS_CONTEXT_BUDGET`, ferramenta repetida, resultado repetido, prazo do turno, teto de chars em `read_files`/`search_text`)**, `cached_tokens` no `usage`, corte em bloco do histórico, config, adaptador LLM, CLI/REPL |
-| `tests/test_service.py` | 99 | protocolo, worker em memória, plugin, `WorkerManager` real (subprocesso), watcher/debounce, API via `TestClient`, hot reload fim a fim, canal persistente, uso de tokens, histórico limitado (agente, equipe e payload do job, com alinhamento), `allow_dangerous`, negativa explicada por política, `auto_approve` no `/status` e herança do modo pelo cliente, **andamento do turno (passos `progress` do worker, `job.steps` no `/status`, impressão no chat sem repetir)**, modelo por turno, `/health`+`/reload` sem travar em turno longo, `reload_when_idle`, morte no meio do turno → repete 1× (`retries`), morte sempre → não entra em laço, timeout sem retry e worker morto direto, cancelamento por sessão (não mata turno de outra; 409 e histórico intacto; sessão segue usável) e Ctrl+C no cliente, persistência das sessões em disco, heartbeat/retry do cliente, log do serviço em arquivo (subprocesso real), **pool `--workers N`: 2 workers em paralelo (tempo), cancel só na sessão certa, reload de todos os slots, status agregado via HTTP, `kill_worker`**, **`--version` nos 4 entrypoints**, **resumo de git (`git_summary`) e banner com workspace/git** |
-| `tests/test_team.py` | 40 | canal (todos/subconjunto/cursor/erros), serialização do canal, memória por agente, ferramentas de canal, orquestração de equipe, integração com worker/serviço |
-| `tests/test_chatinput.py` | 23 | **entrada do chat**: paste multi-linha vira uma mensagem só (nos dois REPLs), bloco com cerca `"""`/`'''`/```` ``` ```` (fechar só com a mesma, truncar se não fechar), continuação com `\`, comando colado não é comando, Ctrl+C cancela a linha sem fechar o chat, EOF encerra, detector com erro/fora de console cai para linha a linha |
-| `tests/test_live.py` | 1 | opcional (`HARNESS_LIVE=1`): 1 chamada real ao provedor + `usage` |
-| `tests/test_retrieval.py` | 20 | planejador local antes do LLM, tarefa do anexo, isolamento por tarefa, cache compartilhado, bloqueio de faixas, compactação, stack trace, ferramenta composta e métricas |
-| `tests/test_symbols.py` | 37 | índice AST (funções/métodos/classes/aninhadas), resolução de chamadas com confiança (aninhada, mesmo arquivo, `self.`, import relativo, nome único, receptor desconhecido), referências, contexto com orçamento e deduplicação, indexação incremental + cache em disco, arquivo com erro de sintaxe, **`project_map` (pastas, símbolos de topo, imports locais, entradas, testes resumidos, escopo por `path`, orçamento)**, `search_symbols`/`read_symbol` no `ToolBox` e regressão do "agente cego" (último resultado nunca é compactado; orçamento não conta o histórico) |
-| `tests/test_packaging.py` | 9 | `requirements.txt` pinado e compatível com o ambiente instalado; `.env.example` cita exatamente as variáveis do `Config` e seus padrões comentados batem com o código; README manda instalar via `requirements.txt`; `pyproject.toml` casa com `mini_harness.__version__` e usa as mesmas versões pinadas; `.github/workflows/ci.yml` roda a suíte no Windows com `--version` |
+|---|---:|---|
+| `tests/test_mini_harness_*.py` | 104 | workspace, ferramentas, agente, compactacao, limites, cache, configuracao e CLI |
+| `tests/test_service_*.py` | 99 | worker, supervisor, reload, API, sessao, cliente e progresso |
+| `tests/test_team_*.py` | 40 | canal, memoria e orquestracao multiagente |
+| `tests/test_symbols_*.py` | 40 | indice AST, resolucao, referencias e contexto de simbolo |
+| `tests/test_retrieval_*.py` | 28 | contexto local, cache, leituras e cobertura |
+| `tests/test_loops.py` | 25 | estagnacao, limites explicitos e progresso |
+| `tests/test_chatinput.py` | 23 | entrada multi-linha, continuacao e cancelamento |
+| `tests/test_toolview.py` | 11 | apresentacao de chamadas e progresso |
+| `tests/test_packaging.py` | 10 | dependencias, configuracao, CI e teto de 600 linhas |
+| `tests/test_refactor_tooling.py` | 4 | extra??o AST e divisao deterministica de testes |
+| `tests/test_live.py` | 1 | chamada real opcional ao provedor |
+
+Total: **385 testes coletados**; 384 rodam por padrao e o teste live e ignorado sem `HARNESS_LIVE=1`.
 
 O que é simulado e o que é real:
 
@@ -716,7 +704,7 @@ Detalhes de formato: resultados multi-linha de ferramenta são **achatados em um
 ## Referência rápida
 
 ```powershell
-cd C:\Users\Vaio\Downloads\MINI-HARNESS\harness
+cd C:\Users\Vaio\Downloads\SKYNET\harness
 
 # --- iniciar ---
 python agent.py                                  # agente único (cwd = workspace)
@@ -742,7 +730,7 @@ python agent.py --version   # (idem service.py, client.py, team.py) -> mini-harn
 # chat: /auto on | off  e  /danger on | off     agente: --auto (pergunta nos perigosos)
 
 # --- testes ---
-python -m pytest -q                              # 309 testes (+1 live pulado)
+python -m pytest -q                              # 384 testes (+1 live pulado)
 python -m pytest -q tests/test_packaging.py      # requirements/.env.example/pyproject/CI
 $env:HARNESS_LIVE = "1"; python -m pytest -q -m live   # chamada real ao provedor
 

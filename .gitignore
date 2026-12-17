@@ -6,3 +6,6 @@ harness/mini_harness/__pycache__/
 harness/mini_harness/tests/__pycache__/
 harness/mini_harness/service/__pycache__/
 harness/plugins/__pycache__/
+harness/mini_harness/agent/__pycache__/
+harness/mini_harness/codeindex/__pycache__/
+__pycache__/

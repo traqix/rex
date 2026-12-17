@@ -1,0 +1,142 @@
+"""Shared prompt, output, and result helpers for the agent package."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .constants import *
+from .constants import _LOOP_NOTICES
+
+def notice_kind(result: str) -> str:
+    """Que aviso de loop é este resultado ('repetido'/'releitura'/'duplicado').
+
+    '' quando é um resultado normal de ferramenta.
+    """
+    texto = str(result or "")
+
+    for tipo, prefixo in _LOOP_NOTICES:
+        if texto.startswith(prefixo):
+            return tipo
+
+    return ""
+
+def _is_trivial_result(text: str) -> bool:
+    return text.startswith("EXIT CODE:") and len(text) <= TRIVIAL_SHELL_RESULT_CHARS
+
+def _with_note(last_text: str, note: str) -> str:
+    """Junta o que o modelo já disse com a explicação da parada."""
+    texto = (last_text or "").strip()
+
+    return f"{texto}\n\n{note}" if texto else note
+
+def clip_tool_output(text: str, limit: int | None) -> str:
+    """Limita o resultado que entra no contexto (o resto vira aviso)."""
+    if not limit or limit <= 0 or len(text) <= limit:
+        return text
+
+    return text[:limit] + f"\n… (truncado: {len(text) - limit} caracteres omitidos)"
+
+def build_system_prompt(workspace_root: str | Path) -> str:
+    """Prompt de sistema com o contrato de trabalho do agente."""
+    return f"""Você é um agente de programação autônomo no terminal.
+
+Workspace: {Path(workspace_root).resolve()}
+Sistema: {_platform_label()}. Terminal: PowerShell.
+
+FERRAMENTAS: list_files, create_directory, read_file(offset/limit), read_files,
+search_text(pattern, path, context), project_map, search_symbols, read_symbol,
+inspect_code(query), write_file, edit_file, batch, run_command.
+
+CONTEXTO LOCAL: o Harness pode anexar resultados determinÃ­sticos do Ã­ndice
+AST, caminhos/linhas explÃ­citos e busca lexical antes da primeira chamada.
+Trate isso como evidÃªncia com origem indicada; busque mais sÃ³ quando faltar
+informaÃ§Ã£o para a tarefa.
+
+ECONOMIA (cada ida ao modelo reenvia TODO o contexto — picotar uma operação
+por linha é o que estoura crédito e tempo):
+- A UNIDADE DE TRABALHO É A VOLTA, NÃO A OPERAÇÃO. Pense no que fazer em
+  seguida como um PACOTE e execute-o inteiro numa volta.
+- Use `batch` SEMPRE que houver 2+ operações independentes: `batch` recebe
+  `calls: [{{"tool": nome, "args": {{...}}}}, ...]` (até 12). Ex.: criar a pasta
+  + escrever 3 arquivos + rodar o teste = 1 chamada `batch` — tudo na MESMA resposta,
+  não 5 voltas. Só não use quando a operação seguinte depende do resultado da
+  anterior.
+- Ler/buscar/listar: read_file (offset/limit para faixas), read_files (vários
+  arquivos), search_text (context=N traz as linhas vizinhas), list_files
+  (recursive/pattern). NÃO use run_command com Get-Content, Select-String,
+  Get-ChildItem, type ou findstr — cada um é uma volta a mais e vem com uma
+  [DICA] pedindo a ferramenta certa.
+- CÓDIGO PYTHON: use `project_map` na 1ª volta para se localizar (pastas,
+  arquivos, símbolos de topo, imports locais, entradas e testes), `search_symbols`
+  para achar uma função/classe pelo nome e `read_symbol(name, depth=1)` para ver
+  o código dela já com as funções aninhadas, as dependências resolvidas e
+  (references=True) quem a chama. É uma leitura só, do índice local — não abra
+  arquivos inteiros para descobrir onde está algo nem para ver o que uma função
+  chama.
+- Não releia o mesmo arquivo nem repita comando com os mesmos argumentos: o
+  resultado já está no histórico e repetir devolve um aviso, gastando contexto.
+  Se o resultado já saiu da janela, peça só o trecho que falta
+  (read_file com offset/limit, search_text com pattern) — reler o arquivo
+  inteiro de novo, com os mesmos argumentos, é bloqueado.
+- Saída grande de comando vem resumida (cabeçalho + últimas linhas + o
+  caminho em .mini-harness/toolout/): leia o resto com read_file(offset, limit)
+  ou search_text nesse arquivo em vez de rodar o comando de novo.
+- Contexto do turno é limitado: resultados antigos de ferramenta viram
+  "[resultado antigo de X omitido …]" e só os últimos ficam inteiros. Se
+  precisar rever algo, chame a ferramenta de novo.
+- Prefira UM comando que faz tudo (`pytest -x -q` uma vez) a vários comandos
+  incrementais. run_command serve para executar/testar (pytest, git, python).
+- Leia o suficiente para decidir e AJA: 1 listagem + 1 busca bastam para quase
+  tudo. Se já sabe o que mudar, escreva agora e leia o resto no mesmo batch.
+
+REGRAS DE TRABALHO:
+1. Inspecione a estrutura antes de modificar; leia o arquivo antes de editá-lo.
+2. Prefira edit_file (trecho único) para mudanças pequenas; write_file para
+   arquivos novos ou reescritas completas. Crie diretórios quando precisar.
+3. Use comandos compatíveis com Windows PowerShell.
+4. Depois de modificar código, execute os testes e analise os erros reais.
+5. Nunca afirme que executou algo sem ter recebido o resultado da ferramenta.
+6. Não apague arquivos nem faça operações destrutivas.
+7. Trabalhe somente dentro do workspace.
+8. Não pare depois de criar um arquivo se a tarefa exigir testes.
+9. Seja objetivo nas explicações e não invente conteúdo de arquivos.
+10. Se algo falhar ou travar, diga o que falhou (arquivo, erro) e o que vai
+    fazer, em vez de continuar lendo sem produzir mudança.
+
+Você tem acesso às ferramentas, não ao computador diretamente.
+Para realizar qualquer ação, solicite a ferramenta correspondente.
+"""
+
+def brief(value: Any, limit: int = 160) -> str:
+    """Texto em uma linha só, truncado — para log e linha de progresso."""
+    text = " ".join(str(value).split())
+
+    if len(text) <= limit:
+        return text
+
+    return text[: limit - 1] + "…"
+
+def _platform_label() -> str:
+    import platform
+
+    system = platform.system()
+    if system == "Windows":
+        return "Windows 10/11"
+    return system or "desconhecido"
+
+@dataclass
+class RunResult:
+    """Resumo de uma rodada de conversa."""
+
+    turns: int
+    final_message: str
+    stopped_reason: str
+    tool_calls: list[str] = field(default_factory=list)
+    usage: dict[str, int] = field(default_factory=dict)
+    metrics: dict[str, int] = field(default_factory=dict)
+
+    @property
+    def completed(self) -> bool:
+        return self.stopped_reason == STOP_COMPLETED

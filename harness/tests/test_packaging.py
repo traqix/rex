@@ -17,7 +17,7 @@ import pytest
 
 from mini_harness.config import Config, DEFAULT_BASE_URL, DEFAULT_MODEL
 
-ROOT = Path(__file__).resolve().parents[2]  # MINI-HARNESS/
+ROOT = Path(__file__).resolve().parents[2]  # SKYNET/
 REQUIREMENTS = ROOT / "requirements.txt"
 ENV_EXAMPLE = ROOT / ".env.example"
 README = ROOT / "README.md"
@@ -234,3 +234,19 @@ def test_readme_manda_instalar_por_requirements():
 
     assert "pip install -r requirements.txt" in texto
     assert ".env.example" in texto
+
+
+def test_arquivos_python_do_projeto_respeitam_teto_de_600_linhas():
+    ignorados = {
+        ".git", ".mini-harness", ".pytest_cache", ".venv", "__pycache__",
+        "build", "dist", "venv",
+    }
+    excedidos = []
+    for arquivo in ROOT.rglob("*.py"):
+        if any(parte in ignorados for parte in arquivo.parts):
+            continue
+        linhas = len(arquivo.read_text(encoding="utf-8").splitlines())
+        if linhas > 600:
+            excedidos.append(f"{arquivo.relative_to(ROOT)}: {linhas}")
+
+    assert not excedidos, "Arquivos acima de 600 linhas:\n" + "\n".join(excedidos)

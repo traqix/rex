@@ -1,0 +1,239 @@
+"""Agent context/cache helpers."""
+
+from __future__ import annotations
+
+from .constants import *
+
+import re
+from typing import Any
+
+
+from typing import Any
+from ..workspace import WorkspaceError
+
+class AgentContextMixin:
+    def _live_tool_results(self) -> int:
+        """Quantos resultados de ferramenta ainda estão inteiros no contexto."""
+        return sum(
+            1
+            for message in self.messages
+            if message.get("role") == "tool"
+            and not str(message.get("content") or "").startswith(STUB_PREFIX)
+        )
+
+    def _context_chars(self) -> int:
+        """Tamanho do contexto do TURNO (fora o prompt de sistema e o histórico).
+
+        Só conta o que a compactação controla: as mensagens criadas desde a
+        última mensagem do usuário. Se o histórico do chat entrasse na conta,
+        uma conversa longa (perto de `HARNESS_HISTORY_LIMIT`) estouraria o
+        orçamento em toda iteração — e a compactação passaria a apagar
+        resultado de ferramenta que o modelo acabou de receber.
+        """
+        total = 0
+
+        for message in self.messages[self._turn_start :]:
+            content = message.get("content")
+            if isinstance(content, str):
+                total += len(content)
+
+            for call in message.get("tool_calls") or []:
+                function = call.get("function") or {}
+                total += len(str(function.get("arguments") or ""))
+
+        return total
+
+    def _result_source_versions(
+        self, name: str, arguments: dict[str, Any], content: str
+    ) -> dict[str, tuple[str, tuple[int, ...]]] | None:
+        """Return file versions that make a cached tool result valid."""
+        paths: set[str] = set()
+        if name == "read_file":
+            if arguments.get("path"):
+                paths.add(str(arguments["path"]))
+        elif name == "read_files":
+            paths.update(str(path) for path in arguments.get("paths", []) if path)
+        elif name == "search_text":
+            target = str(arguments.get("path") or ".")
+            try:
+                resolved = self.toolbox.workspace.resolve(target)
+            except WorkspaceError:
+                return None
+            if not resolved.is_file():
+                return None
+            paths.add(self.toolbox.workspace.relative(resolved))
+        elif name in {"read_symbol", "inspect_code"}:
+            paths.update(
+                match.group(1).replace("\\", "/")
+                for match in re.finditer(r"--- ([^\r\n:]+):\d+-\d+ ---", content)
+            )
+        else:
+            return None
+
+        if not paths:
+            return None
+        versions: dict[str, tuple[str, tuple[int, ...]]] = {}
+        for path in paths:
+            normalized = path.replace("\\", "/")
+            signature = self.toolbox.workspace.file_version(normalized)
+            if signature is None:
+                return None
+            versions[self._coverage_path(normalized)] = (normalized, signature)
+        return versions
+
+    def _cache_result(
+        self,
+        key: tuple[str, str],
+        content: str,
+        versions: dict[str, tuple[str, tuple[int, ...]]] | None,
+    ) -> None:
+        if versions is None or len(content) > MAX_CACHED_TOOL_CHARS:
+            self._drop_cached_result(key)
+            return
+        self._drop_cached_result(key)
+        self._result_cache[key] = content
+        self._result_cache_versions[key] = versions
+        self._result_cache_chars += len(content)
+        while self._result_cache and (
+            len(self._result_cache) > MAX_CACHED_TOOL_RESULTS
+            or self._result_cache_chars > MAX_CACHED_TOOL_CHARS
+        ):
+            oldest = next(iter(self._result_cache))
+            self._drop_cached_result(oldest)
+
+    def _drop_cached_result(self, key: tuple[str, str]) -> None:
+        old = self._result_cache.pop(key, None)
+        if old is not None:
+            self._result_cache_chars -= len(old)
+        self._result_cache_versions.pop(key, None)
+
+    def _cached_result_is_current(self, key: tuple[str, str]) -> bool:
+        versions = self._result_cache_versions.get(key)
+        return bool(versions) and all(
+            self.toolbox.workspace.file_version(path) == signature
+            for path, signature in versions.values()
+        )
+
+    def _compact(self, manter: int, proteger_desde: int | None = None) -> None:
+        """Compacta o contexto: só os últimos `manter` resultados ficam inteiros.
+
+        A compactação acontece em BLOCOS (ver `_enforce_context`): cortar a
+        cada nova iteração mudaria o prefixo do prompt em cada volta e o
+        provedor não consegueria reaproveitar nada do cache.
+
+        `proteger_desde` é o índice da primeira mensagem da volta atual: o que
+        o modelo ainda NÃO viu nunca vira stub (ver `run`).
+        """
+        indices = [
+            index
+            for index, message in enumerate(self.messages)
+            if message.get("role") == "tool"
+        ]
+
+        for index in indices[: max(0, len(indices) - manter)]:
+            if proteger_desde is not None and index >= proteger_desde:
+                continue
+
+            message = self.messages[index]
+            conteudo = message.get("content") or ""
+
+            if conteudo.startswith(STUB_PREFIX):
+                continue
+
+            ident = message.get("tool_call_id") or ""
+            nome = self._tool_names.get(ident, "ferramenta")
+            chave = self._call_keys.get(ident)
+
+            if chave is not None:
+                self._stubbed_keys.add(chave)
+                call = self._call_arguments.get(ident)
+                if call is not None:
+                    self._cache_result(
+                        chave, conteudo, self._call_versions.get(ident)
+                    )
+
+            message["content"] = (
+                f"[resultado antigo de {nome} omitido — {len(conteudo)} "
+                f"caracteres; repita a chamada para rever (o resultado sai do "
+                f"cache, sem reexecutar a ferramenta), ou use "
+                f"read_file com offset/search_text para o trecho específico]"
+            )
+
+        self._stub_old_arguments(manter, proteger_desde)
+
+    def _stub_old_arguments(
+        self, manter: int, proteger_desde: int | None = None
+    ) -> None:
+        """Encolhe os argumentos volumosos das chamadas já fora da janela.
+
+        `role: tool` só carrega o RESULTADO. O conteúdo que o modelo escreveu
+        (`write_file`/`edit_file`) e as listas de `batch` vêm nos argumentos
+        do assistente e ficavam no contexto até o fim do turno — reenviados
+        inteiros a cada iteração, mesmo já gravados em disco.
+        """
+        pendentes = [
+            index
+            for index, message in enumerate(self.messages)
+            if message.get("role") == "assistant" and message.get("tool_calls")
+        ]
+
+        for index in pendentes[: max(0, len(pendentes) - manter)]:
+            if proteger_desde is not None and index >= proteger_desde:
+                continue
+
+            for call in self.messages[index].get("tool_calls") or []:
+                function = call.get("function") or {}
+                arguments = str(function.get("arguments") or "")
+
+                if len(arguments) <= ARG_STUB_THRESHOLD:
+                    continue
+
+                function["arguments"] = OMITTED_ARGS.format(
+                    name=function.get("name") or "ferramenta",
+                    chars=len(arguments),
+                )
+
+    def _enforce_context(self, proteger_desde: int | None = None) -> None:
+        """Mantém o contexto do turno sob controle (em blocos, não a cada volta).
+
+        Duas réguas, para não gastar duas vezes o mesmo token:
+
+        - **quantidade**: enquanto houver menos de `keep + bloco` resultados
+          inteiros, nada é tocado; passando disso, tudo menos os últimos
+          `tool_keep_full` vira stub de uma linha. Como o corte acontece de
+          bloco em bloco, o prefixo enviado ao modelo fica estável entre os
+          cortes e o cache de prompt continua batendo.
+        - **orçamento**: se o total passar de `context_budget` caracteres, a
+          janela encolhe (último recurso) até caber.
+
+        `proteger_desde` blinda as mensagens da volta atual (ver `run`).
+        """
+        if self.tool_keep_full <= 0:
+            return
+
+        bloco = max(2, self.tool_keep_full)
+        estourou_quantidade = (
+            self._live_tool_results() > self.tool_keep_full + bloco
+        )
+        estourou_orcamento = (
+            self.context_budget > 0
+            and self._context_chars() > self.context_budget
+        )
+
+        if not (estourou_quantidade or estourou_orcamento):
+            return
+
+        manter = self.tool_keep_full
+        self._compact(manter, proteger_desde)
+
+        # Orçamento estourado: aperta a janela até caber — mas NUNCA abaixo de
+        # 1. Zero aqui significava apagar também o resultado que o modelo
+        # acabou de receber: ele ficava sem ver nada do que pediu (só o
+        # marcador de "omitido") e repetia a chamada para sempre.
+        while (
+            self.context_budget > 0
+            and self._context_chars() > self.context_budget
+            and manter > 1
+        ):
+            manter -= 1
+            self._compact(manter, proteger_desde)

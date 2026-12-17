@@ -7,7 +7,6 @@ chama?", "quem usa X?") — com deduplicação e um teto de caracteres.
 
 from __future__ import annotations
 
-from typing import Iterable, Sequence
 
 from .codeindex import ProjectIndex
 from .symbols import EXACT, Symbol

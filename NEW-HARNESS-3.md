@@ -63,7 +63,7 @@ Eu utilizaria uma arquitetura modular, mas manteria tudo em um único processo P
 A estrutura proposta:
 
 ```
-MINI-HARNESS/
+SKYNET/
 │
 ├── mini_code.py
 ├── pyproject.toml

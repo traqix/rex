@@ -1,0 +1,130 @@
+"""Named policy limits and stop reasons used by the agent runtime."""
+
+from __future__ import annotations
+
+from typing import Any, Callable
+
+STOP_COMPLETED = "completed"
+STOP_MAX_TURNS = "max_turns"
+STOP_LLM_ERROR = "llm_error"
+# Parada "macias": o turno termina com uma resposta explicando o motivo
+# (não é falha — o serviço devolve isso como turno concluído).
+STOP_DEADLINE = "deadline"
+STOP_STAGNATED = "stagnated"
+STOP_TURN_CEILING = "turn_ceiling"
+STOP_TOKEN_BUDGET = "token_budget"
+STOP_CALL_BUDGET = "call_budget"
+
+SOFT_STOPS = frozenset(
+    {STOP_DEADLINE, STOP_STAGNATED, STOP_TURN_CEILING, STOP_TOKEN_BUDGET, STOP_CALL_BUDGET}
+)
+
+# Orçamento de contexto (ver Config.max_tool_chars / Config.tool_keep_full).
+TOOL_KEEP_FULL = 4
+
+# Teto de caracteres do contexto de UM turno (fora o prompt de sistema). É o
+# freio de emergência: num turno longo, o contexto é redistribuído para não
+# reenviar centenas de KB ao modelo a cada iteração. 0 = sem teto.
+CONTEXT_BUDGET = 40_000
+
+# Argumentos maiores que isso (conteúdo de write_file, listas de batch) viram
+# stub quando a mensagem já está fora da janela — o conteúdo está no disco
+# (resultado da ferramenta), não precisa voltar inteiro em cada chamada.
+ARG_STUB_THRESHOLD = 600
+
+# Marca dos resultados já compactados (usada para não recomputar e para
+# permitir reler o que saiu do contexto).
+STUB_PREFIX = "[resultado antigo"
+
+# Mensagem que substitui os argumentos de uma chamada antiga e volumosa.
+OMITTED_ARGS = (
+    '{{"omitido": "argumentos de {name} omitidos do contexto '
+    '({chars} caracteres)"}}'
+)
+
+# Nada aqui limita iterações: o agente roda até o modelo responder sem
+# ferramenta (ou até `max_turns`, se alguém definir). As travas abaixo são só
+# de repetição — servem para não gastar duas vezes o mesmo token — mais o
+# freio de estagnação (STAGNATION_LIMIT), que fecha o turno quando as voltas
+# param de trazer informação nova.
+
+REPEAT_TOOL_MESSAGE = (
+    "Você já chamou {name} com estes mesmos argumentos nesta mensagem e o "
+    "resultado está acima no histórico — repetir não muda nada. Use outro "
+    "argumento, faça a mudança (write_file/edit_file) ou responda ao usuário."
+)
+
+DUPLICATE_RESULT_MESSAGE = (
+    "Resultado idêntico ao de uma chamada anterior nesta mensagem ({name}): "
+    "nada mudou. Siga com outra ação ou responda ao usuário."
+)
+
+STALE_TOOL_MESSAGE = (
+    "Você já releu {name} com estes mesmos argumentos nesta mensagem e o "
+    "resultado voltou a sair do contexto — reler de novo não acrescenta nada. "
+    "Se precisa de um trecho específico, chame com outros argumentos "
+    "(read_file com offset/limit, search_text com pattern) ou faça a mudança "
+    "(write_file/edit_file) e responda ao usuário."
+)
+
+# Cache de resultados já vistos pelo modelo. Replays são permitidos quando a
+# compactação removeu o conteúdo, mas o cache tem limites de memória.
+MAX_CACHED_TOOL_RESULTS = 64
+MAX_CACHED_TOOL_CHARS = 8 * 1024 * 1024
+
+# Voltas seguidas sem NENHUMA informação nova (só avisos de repetição/duplicado):
+# freio para o turno terminar com uma resposta em vez de ser cancelado no meio.
+# 0 = sem freio.
+STAGNATION_LIMIT = 10
+
+STAGNATION_STOP_MESSAGE = (
+    "Parei porque as últimas voltas não trouxeram dados novos nem uma ação "
+    "que alterasse o trabalho. O que já foi feito continua no histórico; "
+    "peça para continuar de onde parou."
+)
+
+# Sem teto de iterações por padrão. `max_turns`/`turn_ceiling` continuam
+# disponíveis como limites explícitos; estagnação barra apenas ciclos sem
+# informação ou ação nova.
+TURN_CEILING: int | None = None
+
+TURN_CEILING_MESSAGE = (
+    "Parei no teto de {limit} voltas deste turno para não rodar em círculo. "
+    "O que já foi feito está no histórico — peça para continuar de onde parou "
+    "(ou defina HARNESS_MAX_TURNS para um limite próprio)."
+)
+TOKEN_BUDGET_MESSAGE = (
+    "Parei ao atingir o orçamento de {limit} tokens neste turno. "
+    "O histórico e o trabalho concluído foram preservados."
+)
+CALL_BUDGET_MESSAGE = (
+    "Parei ao atingir o limite de {limit} chamadas ao modelo neste turno. "
+    "O histórico e o trabalho concluído foram preservados."
+)
+
+# Avisos de loop: prefixo -> tipo. Servem para o andamento do turno (chat/log)
+# dizer "repetido: lendo X" em vez de um "leu X (0.0s)" que esconde o loop.
+_LOOP_NOTICES: tuple[tuple[str, str], ...] = (
+    ("repetido", REPEAT_TOOL_MESSAGE.split("{name}")[0]),
+    ("releitura", STALE_TOOL_MESSAGE.split("{name}")[0]),
+    ("duplicado", DUPLICATE_RESULT_MESSAGE.split("{name}")[0]),
+)
+
+TRIVIAL_SHELL_RESULT_CHARS = 40
+
+DEADLINE_STOP_MESSAGE = (
+    "Parei antes do limite de tempo do turno para não ser cortado no meio. "
+    "O que já foi feito está no histórico — peça para continuar de onde parou."
+)
+
+OnAssistant = Callable[[str], None]
+
+OnError = Callable[[Exception], None]
+
+OnIteration = Callable[[int], None]
+
+OnToolCall = Callable[[str, dict[str, Any]], None]
+
+OnToolResult = Callable[[str, str], None]
+
+OnToolSkip = Callable[[str, dict[str, Any], str], None]
