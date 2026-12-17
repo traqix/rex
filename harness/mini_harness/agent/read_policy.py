@@ -47,8 +47,16 @@ def build_read_interceptor(
             state["calls"] += 1
         if name == "read_files":
             return intercept_read_files(arguments, execute)
-        policy_coverage = state["coverage"] if state is not None else read_coverage
-        policy_totals = state["totals"] if state is not None else read_totals
+        # `read_coverage` é o HISTÓRICO do turno (base das métricas), não o que
+        # está visível. Sem `state` (chamada fora do laço do turno), o que vale
+        # é o que as mensagens ainda mostram — não o histórico.
+        if state is not None:
+            policy_coverage = state["coverage"]
+            policy_totals = state["totals"]
+        else:
+            policy_coverage, policy_totals = agent._visible_read_state(
+                context_coverage, context_totals
+            )
         requested = agent._read_file_range(arguments, policy_totals)
         if requested:
             path, start, end = requested
@@ -128,8 +136,13 @@ def build_read_interceptor(
             metrics["tool_executions"] += 1
             return raw
         state = state_holder["current"]
-        policy_coverage = state["coverage"] if state is not None else read_coverage
-        policy_totals = state["totals"] if state is not None else read_totals
+        if state is not None:
+            policy_coverage = state["coverage"]
+            policy_totals = state["totals"]
+        else:
+            policy_coverage, policy_totals = agent._visible_read_state(
+                context_coverage, context_totals
+            )
         requested: list[tuple[str, int, int]] = []
         for path in paths:
             item = agent._read_file_range(

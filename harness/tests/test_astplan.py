@@ -333,8 +333,14 @@ def test_cobertura_de_leitura_nao_sobrevive_a_compactacao(tmp_path):
         ManyReadsLLM(), toolbox, build_system_prompt(tmp_path), stagnation_limit=5
     ).run("leia as linhas do módulo")
 
-    # a releitura do trecho que a compactação tirou do contexto é informação
-    # nova (sem isso ela contava como sobreposição, mesmo fora do prompt).
+    # a releitura do trecho que a compactação tirou do contexto continua
+    # LIBERADA (quem decide o que está visível é `_visible_read_state`, lido das
+    # mensagens vivas) — mas as MÉTRICAS contam o fato como ele é: as mesmas
+    # linhas foram entregues outra vez neste turno. Antes o histórico era rolado
+    # para trás junto com a compactação, e um arquivo de 12 linhas reportava 11
+    # "linhas novas" em 10 releituras — o loop de releitura ficava invisível no
+    # log e nos indicadores.
     assert result.metrics["tool_executions"] == len(alvos)
-    assert result.metrics["read_lines_overlap"] == 0
-    assert result.metrics["read_lines_unique"] == 11
+    assert result.metrics["read_lines_requested"] == 11
+    assert result.metrics["read_lines_unique"] == 9
+    assert result.metrics["read_lines_overlap"] == 2

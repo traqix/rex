@@ -25,7 +25,17 @@ TOOL_KEEP_FULL = 4
 # Teto de caracteres do contexto de UM turno (fora o prompt de sistema). É o
 # freio de emergência: num turno longo, o contexto é redistribuído para não
 # reenviar centenas de KB ao modelo a cada iteração. 0 = sem teto.
-CONTEXT_BUDGET = 40_000
+#
+# 600.000 = medida, não chute: a política se propõe a manter 4 resultados
+# inteiros (`TOOL_KEEP_FULL`, ~20k num módulo de 500 linhas lido em faixas de
+# 120) MAIS os pins (`TOOL_PIN_TOTAL_SHARE` = 60% do orçamento). Com 40.000
+# essa soma passava do próprio teto e o "último recurso" de `_enforce_context`
+# soltava TODOS os pins em toda volta: o contexto do turno virava um serrote
+# (lia 480 linhas, voltava para 200, relia, voltava para 200) e o turno rodou
+# 220 voltas no mesmo arquivo. Em reprodução com os dois módulos do log real
+# (tools.py 481 linhas + tool_specs.py 238), o turno só convergia a partir de
+# ~45.000; 600.000 dá a folga de uma volta inteira de leituras.
+CONTEXT_BUDGET = 600_000
 
 # Argumentos maiores que isso (conteúdo de write_file, listas de batch) viram
 # stub quando a mensagem já está fora da janela — o conteúdo está no disco
@@ -50,9 +60,15 @@ ARG_STUB_THRESHOLD = 600
 # um turno de 217 voltas reenviando o prompt inteiro custa muito mais caro que
 # manter o arquivo em estudo no contexto. Apertou o orçamento, os pins são
 # soltos (`AgentContextMixin._enforce_context`). `TOOL_PIN_FILES = 0` desliga.
+#
+# `TOOL_PIN_FILE_CHARS` tem de comportar um módulo inteiro JÁ NUMERADO (o
+# `read_file` devolve `N: linha`, ~+5 chars por linha): `tools.py` (481 linhas)
+# tem 18.149 chars crus e ~20.6k numerado — o teto antigo de 18.000 era MENOR
+# que o arquivo em estudo, então o arquivo inteiro nunca cabia num pin e as
+# faixas expulsas voltavam a ser pedidas em círculo.
 TOOL_PIN_FILES = 3
 TOOL_PIN_MIN_CHARS = 1_200
-TOOL_PIN_FILE_CHARS = 18_000
+TOOL_PIN_FILE_CHARS = 240_000
 TOOL_PIN_FILE_RESULTS = 8
 TOOL_PIN_TOTAL_SHARE = 0.6
 

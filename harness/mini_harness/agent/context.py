@@ -84,12 +84,19 @@ class AgentContextMixin:
         uma conversa longa (perto de `HARNESS_HISTORY_LIMIT`) estouraria o
         orçamento em toda iteração — e a compactação passaria a apagar
         resultado de ferramenta que o modelo acabou de receber.
+
+        Stub NÃO conta. O stub é o aviso de que um resultado já foi embora; ele
+        fica na lista de mensagens para sempre (a mensagem não é removida) e
+        custa ~260 chars cada. Contando-o, o orçamento era consumido pelo
+        registro do que se perdeu, não pelo conteúdo: no log real, na volta 99
+        os 193 stubs já somavam 40.144 chars — o orçamento inteiro — e a janela
+        colapsava para o último resultado, o que garantia a releitura seguinte.
         """
         total = 0
 
         for message in self.messages[self._turn_start :]:
             content = message.get("content")
-            if isinstance(content, str):
+            if isinstance(content, str) and not content.startswith(STUB_PREFIX):
                 total += len(content)
 
             for call in message.get("tool_calls") or []:

@@ -8,7 +8,7 @@ import time
 from typing import Any
 
 from .constants import *
-from .inspection import attach_inspection_plan, drop_evicted_coverage
+from .inspection import attach_inspection_plan
 from .read_policy import build_read_interceptor
 from .support import (
     RunResult, _is_trivial_result, _with_note, clip_tool_output,
@@ -56,6 +56,10 @@ class AgentTurnMixin:
         }
         read_coverage: dict[str, list[tuple[int, int]]] = {}
         read_totals: dict[str, int] = {}
+        # (read_coverage é o HISTÓRICO do turno: acumula toda faixa já entregue
+        # ao modelo e é a base das métricas `read_lines_unique/overlap` e das
+        # versões por arquivo. A compactação NÃO o rola para trás — o que está
+        # visível é recalculado a cada leitura por `_visible_read_state`.)
         read_versions: dict[str, tuple[int, ...]] = {}
         context_coverage: dict[str, list[tuple[int, int]]] = {}
         context_totals: dict[str, int] = {}
@@ -128,20 +132,25 @@ class AgentTurnMixin:
         read_call_versions: dict[
             tuple[str, str], dict[str, tuple[str, tuple[int, ...]]]
         ] = {}
-        # Resultados já devolvidos nesta mensagem (digest -> nome da ferramenta):
-        # o mesmo texto de novo = nenhuma informação nova.
+        # O que está visível no prompt agora (recalculado a cada leitura por
+        # `_visible_read_state`, ver `read_policy`): é contra ISTO que a trava
+        # de releitura compara, e não contra o histórico do turno.
         read_state_holder: dict[str, Any] = {"current": None}
         intercept_read_file = build_read_interceptor(
             self, metrics, read_coverage, read_totals, read_versions,
             context_coverage, context_totals, read_call_versions, seen_calls,
             read_state_holder,
         )
+        # Resultados já devolvidos nesta mensagem (digest -> nome da ferramenta):
+        # o mesmo texto de novo = nenhuma informação nova.
         seen_results: dict[str, str] = {}
         # Voltas seguidas sem informação nova (freio de estagnação).
         stagnant = 0
-        # Faixas de linhas que a compactação tirou do contexto nesta volta
-        # (ver `_compact`): saem da cobertura, senão o harness continua dizendo
-        # "já foi entregue e está visível" para um trecho que virou stub.
+        # Faixas que a compactação tirou do contexto (ver `_compact`). Ficam
+        # registradas só para o relatório; o histórico (`read_coverage`) não é
+        # rolado para trás — senão as métricas passam a contar como "novas"
+        # linhas que o modelo já tinha lido (3x de over-count no log real) e o
+        # loop de releitura fica invisível.
         self._evicted_ranges = []
 
         def add_usage(message: dict[str, Any]) -> None:
@@ -511,9 +520,11 @@ class AgentTurnMixin:
             # todos os resultados dela (compactar no meio da volta, com 2+
             # chamadas na mesma resposta, apagava irmãs ainda não lidas).
             self._enforce_context(proteger_desde=primeira_da_volta)
-            # Cobertura sincronizada com a compactação: o que saiu do contexto
-            # deixa de contar como "entregue e visível".
-            drop_evicted_coverage(self, read_coverage)
+            # O histórico do turno (`read_coverage`) NÃO é rolado para trás:
+            # quem decide o que está visível é `_visible_read_state`, lido das
+            # mensagens vivas a cada leitura. Aqui só se descarta o registro
+            # das faixas expulsas (já cumpriu seu papel de relatório).
+            self._evicted_ranges = []
 
             stagnant = stagnant + 1 if sem_novidade else 0
 

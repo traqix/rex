@@ -203,7 +203,10 @@ def test_config_le_harness_context_budget(tmp_path):
         environ={"OPENROUTER_API_KEY": "x"},
     )
 
-    assert padrao.context_budget == 40_000
+    # 60.000: a soma que a política se propõe a reter (4 resultados inteiros +
+    # os pins de 60% do orçamento) tem de caber no teto — com 40.000 não cabia
+    # e o turno virava serrote de releitura (ver agent/constants.py).
+    assert padrao.context_budget == 60_000
 
     apertado = Config.load(
         workspace=tmp_path,
