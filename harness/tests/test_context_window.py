@@ -81,23 +81,26 @@ def _arquivo_grande(tmp_path, nome):
 # ----------------------------------------------------------------------
 
 def test_leitura_grande_de_cada_arquivo_fica_inteira_fora_da_janela(tmp_path):
-    for indice in range(4):
+    quantos = TOOL_PIN_FILES + 1
+    for indice in range(quantos):
         assert _arquivo_grande(tmp_path, f"g{indice}.py")
 
     respostas = [
-        _chamada(f"g{indice}.py", f"c{indice}") for indice in range(4)
+        _chamada(f"g{indice}.py", f"c{indice}") for indice in range(quantos)
     ]
     respostas.append({"role": "assistant", "content": "li tudo"})
 
     agent, llm = _agent(tmp_path, respostas, tool_keep_full=1)
-    agent.run("leia os quatro arquivos")
+    agent.run("leia os arquivos")
 
     tools = _textos(llm)
     inteiros = [
         texto for texto in tools if not texto.startswith("[resultado antigo")
     ]
 
-    # a janela era 1; a retenção por arquivo segura um resultado por arquivo
+    # a janela era 1; a retenção por arquivo segura um resultado por arquivo,
+    # até `TOOL_PIN_FILES` arquivos — o mais antigo (mesmo peso de cobertura)
+    # fica de fora
     assert len(inteiros) == TOOL_PIN_FILES
     assert tools[0].startswith("[resultado antigo de read_file omitido")
     assert all(texto.startswith("# g") for texto in inteiros)
@@ -148,9 +151,10 @@ def test_orcamento_apertado_solta_os_pins_de_leitura(tmp_path):
 def test_faixas_do_mesmo_arquivo_ficam_retidas_e_a_releitura_e_barrada(tmp_path):
     """Caso do log real: o arquivo é lido em faixas e o modelo volta na 1ª.
 
-    Sem retenção por arquivo, a 1ª faixa já teria virado stub quando a 4ª
-    chegasse — e a releitura seria executada de novo (mais uma volta ao LLM,
-    para sempre).
+    Duas voltas depois de começar a ler o mesmo arquivo, o harness lê o arquivo
+    inteiro (bloco `ARQUIVO EM ESTUDO`, em `messages[0]`, que a compactação não
+    apaga) e o resto das faixas passa a ser barrado como já entregue — o modelo
+    não fica pedindo a mesma janela a cada volta.
     """
     (tmp_path / "grande.py").write_text(
         "".join(f"valor_{numero:03d} = {numero:07d}\n" for numero in range(280)),
@@ -176,10 +180,20 @@ def test_faixas_do_mesmo_arquivo_ficam_retidas_e_a_releitura_e_barrada(tmp_path)
     )
     result = agent.run("leia o arquivo em faixas")
 
-    assert result.metrics["tool_executions"] == 4
-    assert result.metrics["tool_repeats_blocked"] == 2
-    assert vistas[4].startswith("LEITURA BLOQUEADA:")
+    # só as 2 primeiras faixas foram executadas: depois delas o arquivo inteiro
+    # entrou no prompt de sistema
+    assert result.metrics["tool_executions"] == 2
+    assert result.metrics["file_materialized"] == 1
+    assert result.metrics["file_materialized_chars"] > 0
+    assert result.metrics["tool_repeats_blocked"] == 4
+    assert vistas[2].startswith("LEITURA BLOQUEADA:")
     assert vistas[5].startswith("Você já chamou")
+
+    # o bloco com o arquivo inteiro está no prompt de sistema
+    sistema = llm.calls[-1][0]["content"]
+    assert "== ARQUIVO EM ESTUDO (grande.py, 280 linhas)" in sistema
+    assert "1: valor_000" in sistema
+    assert "280: valor_279" in sistema
 
 
 def test_pin_evita_reentrega_do_arquivo_que_acabou_de_ser_lido(tmp_path):
@@ -204,6 +218,57 @@ def test_pin_evita_reentrega_do_arquivo_que_acabou_de_ser_lido(tmp_path):
 
     ultima = _textos(llm)[-1]
     assert ultima.startswith("Você já chamou")
+
+
+# ----------------------------------------------------------------------
+# Sobreposição informada
+# ----------------------------------------------------------------------
+
+def test_pino_fica_com_o_arquivo_em_estudo_e_nao_com_os_ultimos_lidos(tmp_path):
+    """Log real: o arquivo estudado perdeu TODOS os pinos para os mais recentes.
+
+    `_pinned_tool_results` preenchia os `TOOL_PIN_FILES` slots de trás para
+    frente: bastava abrir 3 outros arquivos (testes, uma cópia, um vizinho) para
+    `astplan.py` — o arquivo em estudo, lido em 7 janelas — virar stub inteiro,
+    a cobertura cair e a releitura da mesma faixa ser liberada. Agora o pino vai
+    para quem tem mais linhas entregues no turno.
+    """
+    (tmp_path / "estudo.txt").write_text(
+        "".join(f"valor_{numero:03d} = {numero:07d}\n" for numero in range(300)),
+        encoding="utf-8",
+    )
+
+    for indice in range(TOOL_PIN_FILES):
+        (tmp_path / f"a{indice}.txt").write_text(
+            "".join(
+                f"outro_{indice}_{numero:03d} = {numero:07d}\n"
+                for numero in range(80)
+            ),
+            encoding="utf-8",
+        )
+
+    respostas = [
+        _chamada("estudo.txt", "e1", offset=1, limit=50),
+        _chamada("estudo.txt", "e2", offset=51, limit=50),
+        _chamada("estudo.txt", "e3", offset=101, limit=50),
+    ]
+    respostas += [_chamada(f"a{indice}.txt", f"a{indice}") for indice in range(TOOL_PIN_FILES)]
+    respostas.append({"role": "assistant", "content": "ok"})
+
+    agent, llm = _agent(tmp_path, respostas, tool_keep_full=1)
+    agent.run("estude o primeiro arquivo e depois olhe os outros")
+
+    tools = _textos(llm)
+    estudo = [texto for texto in tools if "valor_" in texto]
+    stubs = [texto for texto in tools if texto.startswith("[resultado antigo")]
+
+    # as 3 janelas do arquivo em estudo continuam inteiras...
+    assert len(estudo) == 3
+    # ...e quem ficou fora da retenção foi o primeiro dos arquivos abertos
+    # depois (mesmo peso de cobertura entre eles, o mais antigo perde)
+    assert len(stubs) == 1
+    assert not any(texto.startswith("outro_0_") for texto in tools)
+    assert any(texto.startswith("outro_1_") for texto in tools)
 
 
 # ----------------------------------------------------------------------

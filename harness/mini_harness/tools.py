@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from .astplan import InspectionPlan, plan_inspection
+from .readplan import FILE_PLAN_CHARS, plan_named_files
 from .bus import Channel, ChannelError
 from .codeindex import ProjectIndex
 from .projectmap import DEFAULT_MAP_CHARS, project_map_text
@@ -142,18 +143,46 @@ class ToolBox:
         return self._context_planner.prepare(query)
 
     def inspection_plan(
-        self, query: str, *, refresh: bool = False, max_chars: int | None = None
+        self,
+        query: str,
+        *,
+        refresh: bool = False,
+        max_chars: int | None = None,
+        skip: Iterable[str] = (),
     ) -> InspectionPlan:
         """Pré-leitura estrutural por AST, sem gastar volta ao modelo.
 
         Não depende de o modelo escolher `read_symbol`/`search_symbols`: o
         índice local é consultado pelo próprio harness quando o pedido é de
         inspeção de código (`astplan.looks_like_code_inspection`).
+
+        `skip` são qualnames já entregues ao prompt (contexto lexical, arquivo
+        citado): ficam de fora para o plano não repetir o mesmo código.
         """
         return plan_inspection(
             self._index(refresh=refresh),
             query,
             max_chars=int(max_chars or min(6_000, self.workspace.max_result_chars)),
+            skip=skip,
+        )
+
+    def file_plan(
+        self, query: str, *, refresh: bool = False, max_chars: int | None = None
+    ) -> InspectionPlan:
+        """Arquivos `.py` citados no pedido, lidos pelo harness (sem LLM).
+
+        O contexto lexical tem teto de 6.000 chars e é gasto em busca textual:
+        o arquivo citado pelo nome entrava com 0 linhas. Aqui ele é lido
+        inteiro (`FILE_PLAN_CHARS`), numerado, com o mapa de símbolos do que
+        faltar quando não couber — e a faixa entregue volta em `ranges` para
+        registrar na cobertura do turno.
+        """
+        return plan_named_files(
+            self.workspace,
+            self._index(refresh=refresh),
+            query,
+            max_chars=int(max_chars or FILE_PLAN_CHARS),
+            hint_for=self._symbol_hint,
         )
 
     def _inspect_code(self, query: str, max_chars: int | None = None) -> str:

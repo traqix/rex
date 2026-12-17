@@ -66,11 +66,28 @@ ARG_STUB_THRESHOLD = 600
 # tem 18.149 chars crus e ~20.6k numerado — o teto antigo de 18.000 era MENOR
 # que o arquivo em estudo, então o arquivo inteiro nunca cabia num pin e as
 # faixas expulsas voltavam a ser pedidas em círculo.
-TOOL_PIN_FILES = 3
+TOOL_PIN_FILES = 6
 TOOL_PIN_MIN_CHARS = 1_200
 TOOL_PIN_FILE_CHARS = 240_000
 TOOL_PIN_FILE_RESULTS = 8
 TOOL_PIN_TOTAL_SHARE = 0.6
+
+# Arquivo EM ESTUDO (aquisição sob demanda, ver `agent/inspection.py`): quando o
+# turno já pediu pelo menos `STUDIED_FILE_MIN_RESULTS` faixas do mesmo arquivo e
+# elas cobrem `STUDIED_FILE_MIN_SHARE` dele, o harness lê o arquivo inteiro UMA
+# vez e injeta no prompt de sistema (`messages[0]`), que a compactação nunca
+# apaga; os resultados antigos daquele arquivo viram stub. É o que fecha o ciclo
+# do log real: o modelo lia `astplan.py` em 7 janelas sobrepostas, cada uma
+# apagada pela compactação, e pedia a mesma faixa de novo (24 leituras, 14
+# subfaixas de faixas já pedidas).
+#
+# Só vale para arquivo de código de tamanho útil (`STUDIED_FILE_MIN_CHARS`):
+# arquivo pequeno já volta inteiro numa leitura só, e duplicá-lo no prompt
+# gastaria tokens sem ganho.
+STUDIED_FILE_MIN_RESULTS = 2
+STUDIED_FILE_MIN_SHARE = 0.25
+STUDIED_FILE_MIN_CHARS = 2_000
+STUDIED_FILE_MAX = 3
 
 # Marca dos resultados já compactados (usada para não recomputar e para
 # permitir reler o que saiu do contexto).

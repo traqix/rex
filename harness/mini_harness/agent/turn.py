@@ -8,7 +8,7 @@ import time
 from typing import Any
 
 from .constants import *
-from .inspection import attach_inspection_plan
+from .inspection import attach_inspection_plan, materialize_studied_files
 from .read_policy import build_read_interceptor
 from .support import (
     RunResult, _is_trivial_result, _with_note, clip_tool_output,
@@ -46,6 +46,13 @@ class AgentTurnMixin:
             "inspection_plan": 0,
             "inspection_plan_symbols": 0,
             "inspection_plan_ranges": 0,
+            "inspection_plan_chars": 0,
+            "file_plan": 0,
+            "file_plan_files": 0,
+            "file_plan_ranges": 0,
+            "file_plan_chars": 0,
+            "file_materialized": 0,
+            "file_materialized_chars": 0,
             "index_files_parsed": 0,
             "index_directories_scanned": 0,
             "index_traversal_truncated": 0,
@@ -108,13 +115,19 @@ class AgentTurnMixin:
                     f"\n\nContexto local indispon\u00edvel nesta tarefa: {exc}"
                 )
 
-        # Garantia arquitetural: pedido de inspeção de código SEM alvo lexical
-        # não pode depender de o modelo descobrir `read_symbol` por tentativa e
-        # erro. O harness consulta o índice (AST, com as aninhadas), monta o
-        # plano e já registra na cobertura as faixas que entregou.
+        # Garantia arquitetural: o harness lê o que o pedido nomeia (arquivo
+        # `.py` citado) e consulta o índice (AST, com as aninhadas) sem esperar
+        # que o modelo descubra `read_symbol` por tentativa e erro. O que ele
+        # entrega aqui já entra na cobertura de leitura.
         if prepare_context:
             attach_inspection_plan(
-                self, text, pack, context_coverage, read_versions, metrics
+                self,
+                text,
+                pack,
+                context_coverage,
+                read_versions,
+                metrics,
+                context_totals,
             )
 
         self.messages.append({"role": "user", "content": text})
@@ -519,6 +532,20 @@ class AgentTurnMixin:
             # ficam inteiros dentro do turno — e UMA vez por volta, depois de
             # todos os resultados dela (compactar no meio da volta, com 2+
             # chamadas na mesma resposta, apagava irmãs ainda não lidas).
+            #
+            # Antes de compactar: se o turno já está estudando um arquivo em
+            # faixas, o harness lê o arquivo INTEIRO e injeta no prompt de
+            # sistema (que a compactação não apaga). Sem isso, a janela expulsa,
+            # a cobertura cai e o modelo pede a mesma faixa para sempre.
+            materialize_studied_files(
+                self,
+                read_coverage,
+                read_totals,
+                context_coverage,
+                read_versions,
+                metrics,
+                context_totals,
+            )
             self._enforce_context(proteger_desde=primeira_da_volta)
             # O histórico do turno (`read_coverage`) NÃO é rolado para trás:
             # quem decide o que está visível é `_visible_read_state`, lido das

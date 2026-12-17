@@ -216,11 +216,18 @@ class AgentContextMixin:
     def _pinned_tool_results(self) -> set[int]:
         """Resultados que ficam inteiros mesmo fora da janela de compactação.
 
-        Retenção por ARQUIVO: guarda os resultados substanciais mais recentes de
-        até `TOOL_PIN_FILES` arquivos, respeitando `TOOL_PIN_FILE_RESULTS` e
-        `TOOL_PIN_FILE_CHARS` por arquivo. É o que evita o ciclo "leu uma faixa
-        do arquivo → a janela expulsou → pediu a mesma faixa de novo": cada
-        releitura custa uma volta inteira ao modelo.
+        Retenção por ARQUIVO, mas a escolha dos arquivos é por **cobertura
+        entregue no turno**, não por recência. Era o defeito do log real: os
+        `TOOL_PIN_FILES` slots eram preenchidos de trás para frente, então
+        bastava o modelo abrir 3 outros arquivos (testes, uma cópia
+        `.mini-harness/_snap_*.py`, um módulo vizinho) para o arquivo em estudo
+        perder TODOS os pinos — a compactação trocava as janelas dele por stub,
+        a cobertura caía e a releitura da mesma faixa era liberada (24 leituras
+        de `astplan.py` no turno, 14 delas subfaixas de faixas já pedidas).
+
+        Agora quem recebe pino primeiro é o arquivo com mais linhas entregues
+        neste turno (empate: o mais recente); dentro dele, os resultados mais
+        recentes, respeitando `TOOL_PIN_FILE_RESULTS` e `TOOL_PIN_FILE_CHARS`.
         """
         if TOOL_PIN_FILES <= 0:
             return set()
@@ -236,14 +243,10 @@ class AgentContextMixin:
             if message.get("role") == "tool"
         ]
         por_arquivo: dict[str, list[int]] = {}
-        chars: dict[str, int] = {}
-        pinados: set[int] = set()
-        retido = 0
+        conteudo_por_indice: dict[int, str] = {}
+        linhas_entregues: dict[str, int] = {}
 
-        for index in reversed(indices):
-            if retido >= total_pin:
-                break
-
+        for index in indices:
             message = self.messages[index]
             conteudo = str(message.get("content") or "")
 
@@ -256,27 +259,42 @@ class AgentContextMixin:
             if dono is None:
                 continue
 
-            if dono not in por_arquivo:
-                if len(por_arquivo) >= TOOL_PIN_FILES:
+            por_arquivo.setdefault(dono, []).append(index)
+            conteudo_por_indice[index] = conteudo
+            linhas_entregues[dono] = linhas_entregues.get(dono, 0) + sum(
+                max(1, end - start + 1)
+                for path, start, end in self._ranges_of_result(ident, conteudo)
+                if path == dono
+            )
+
+        ordem = sorted(
+            por_arquivo,
+            key=lambda dono: (-linhas_entregues.get(dono, 0), -max(por_arquivo[dono])),
+        )
+        teto_arquivo = min(TOOL_PIN_FILE_CHARS, total_pin)
+        pinados: set[int] = set()
+        retido = 0
+
+        for dono in ordem[: max(1, int(TOOL_PIN_FILES))]:
+            chars = 0
+            guardados = 0
+
+            for index in reversed(por_arquivo[dono]):
+                conteudo = conteudo_por_indice[index]
+
+                if guardados >= TOOL_PIN_FILE_RESULTS:
+                    break
+
+                if chars + len(conteudo) > teto_arquivo:
                     continue
-                por_arquivo[dono] = []
-                chars[dono] = 0
 
-            if len(por_arquivo[dono]) >= TOOL_PIN_FILE_RESULTS:
-                continue
+                if retido + len(conteudo) > total_pin:
+                    break
 
-            teto_arquivo = min(TOOL_PIN_FILE_CHARS, total_pin)
-
-            if chars[dono] + len(conteudo) > teto_arquivo:
-                continue
-
-            if retido + len(conteudo) > total_pin:
-                continue
-
-            por_arquivo[dono].append(index)
-            chars[dono] += len(conteudo)
-            retido += len(conteudo)
-            pinados.add(index)
+                pinados.add(index)
+                chars += len(conteudo)
+                retido += len(conteudo)
+                guardados += 1
 
         return pinados
 

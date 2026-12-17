@@ -15,9 +15,10 @@ escolher a ferramenta certa:
   funções aninhadas** (`symbols.py`) — e monta o código de cada um com
   `read_symbol_context`, dentro de um orçamento de caracteres.
 - `prefetch_reads(plan, coverage)`: faixas que o plano já entregou e que ainda
-  não estão na cobertura de leitura. O harness registra essas faixas na mesma
-  cobertura usada por `read_file`, então a leitura repetida é barrada **antes**
-  de o modelo gastar a volta pedindo.
+  não estão na cobertura de leitura (`readplan.py`, junto com a leitura dos
+  arquivos `.py` citados pelo nome no pedido). O harness registra essas faixas
+  na mesma cobertura usada por `read_file`, então a leitura repetida é barrada
+  **antes** de o modelo gastar a volta pedindo.
 
 Nada aqui chama o LLM nem executa ferramenta: é algoritmo determinístico.
 """
@@ -27,10 +28,17 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Iterable
 
 from .codeindex import ProjectIndex
 from .symbolcontext import read_symbol_context
 from .symbols import Symbol, show_in_map
+from .astrank import (
+    MIN_SCORE as MIN_SCORE,
+    _rank_symbols as _rank_symbols,
+    _raridade as _raridade,
+    _terms as _terms,
+)
 
 # Teto padrão do plano (alinhado ao contexto local pré-carregado).
 DEFAULT_PLAN_CHARS = 6_000
@@ -42,15 +50,11 @@ MAX_PLAN_REFERENCES = 2
 # Sem casamento lexical nenhum, o plano vira uma listagem compacta do índice.
 MAX_MAP_SYMBOLS = 30
 
-# Teto de faixas devolvidas para registro na cobertura de leitura.
-MAX_PREFETCH_READS = 6
-
 # Piso do orçamento por símbolo: cabeçalho + assinatura + rodapé do
 # `read_symbol_context` já gastam ~1.000 chars.
 MIN_SYMBOL_CHARS = 1_500
 
 _CODE_RANGE = re.compile(r"--- ([^\r\n:]+):(\d+)-(\d+) ---")
-_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{2,}")
 _PY_PATH = re.compile(r"[\w./\\-]+\.py\b", re.IGNORECASE)
 _SNAKE = re.compile(r"\b_?[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+")
 _CAMEL = re.compile(r"\b[a-z][A-Za-z0-9]*[A-Z][A-Za-z0-9]*\b")
@@ -99,23 +103,6 @@ _CODE_KEYWORDS = re.compile(
     re.IGNORECASE,
 )
 
-# Palavras que aparecem no pedido mas não são nome de símbolo: se entrassem no
-# ranking, casariam com o docstring de meio projeto.
-_STOP_WORDS = frozenset(
-    """a ao aos as com como da das de do dos e em entre esse essa esta este eu
-    foi isso ja mais mas meu minha nao nos nossa o os ou para pela pelo por que
-    quero se sem sobre tarefa tenho um uma voce vou
-    funcionar funciona explica explicar explique explicacao analise analisar
-    investigue investigar entender entenda descreva descrever documente
-    revisar revise mapear mapeie rastrear localize localizar descubra descobrir
-    identifique identificar procure procurar busque buscar encontre encontrar
-    mostre mostrar veja ver
-    arquivo arquivos codigo funcao funcoes classe classes metodo metodos modulo
-    modulos simbolo simbolos mecanismo mecanismos linha linhas
-    codigos fonte projeto projetos tudo todos parte partes trecho trechos
-    explique-me favor preciso gostaria queria ajude ajudar
-    """.split()
-)
 
 
 @dataclass(frozen=True)
@@ -203,123 +190,6 @@ def looks_like_code_inspection(query: str) -> bool:
     return bool(
         _INSPECTION_VERBS.search(texto) or _QUESTION.search(texto)
     )
-
-
-# ----------------------------------------------------------------------
-# Plano
-# ----------------------------------------------------------------------
-
-def _terms(query: str) -> list[str]:
-    """Identificadores distintivos do pedido (o resto é ruído em português).
-
-    Siglas em maiúsculas (`AST`, `SQL`) contam como pista mesmo sendo curtas.
-    """
-    terms: list[str] = []
-
-    for token in _IDENTIFIER.findall(query or ""):
-        if token.lower() in _STOP_WORDS:
-            continue
-
-        sigla = len(token) >= 2 and token.isupper()
-
-        if not sigla and len(token) < 4:
-            continue
-
-        if (
-            not sigla
-            and "_" not in token
-            and not any(char.isupper() for char in token[1:])
-            and len(token) < 7
-        ):
-            continue
-
-        if token not in terms:
-            terms.append(token)
-
-    return terms[:8]
-
-
-def _name_variants(name: str, qualname: str) -> tuple[set[str], set[str]]:
-    """Nome/qualname em minúsculas, aceitando o privado sem o `_` inicial.
-
-    O pedido diz `read_symbol` e o símbolo indexado é `ToolBox._read_symbol`:
-    sem essa tolerância, justamente as funções internas ficariam de fora.
-    """
-    nomes = {name.lower()}
-    qualnames = {qualname.lower()} if qualname else set()
-
-    if name.startswith("_"):
-        nomes.add(name.lower().lstrip("_"))
-
-    if qualname:
-        prefixo, _, ultimo = qualname.rpartition(".")
-        if ultimo.startswith("_"):
-            limpo = ultimo.lower().lstrip("_")
-            qualnames.add(f"{prefixo.lower()}.{limpo}" if prefixo else limpo)
-
-    return nomes, qualnames
-
-
-def _rank_symbols(
-    index: ProjectIndex, query: str, terms: list[str], *, limit: int
-) -> list[Symbol]:
-    """Símbolos mais prováveis para o pedido (aninhadas incluídas)."""
-    lowered = query.lower()
-    term_set = {term.lower() for term in terms}
-    ranked: list[tuple[int, Symbol]] = []
-
-    for symbol in index.symbols():
-        nomes, qualnames = _name_variants(symbol.name, symbol.qualname)
-        score = 0
-
-        if any(
-            re.search(rf"(?<![\w]){re.escape(alvo)}(?![\w])", lowered)
-            for alvo in qualnames
-        ):
-            score += 30
-        elif any(
-            re.search(rf"(?<![\w]){re.escape(alvo)}(?![\w])", lowered)
-            for alvo in nomes
-        ):
-            score += 22
-
-        symbol_tokens = {
-            token.lower()
-            for token in _IDENTIFIER.findall(
-                f"{symbol.name} {symbol.qualname} {symbol.signature} {symbol.doc}"
-            )
-        }
-        score += 5 * len(term_set & symbol_tokens)
-
-        # O arquivo citado no pedido puxa os vizinhos dele (onde ficam as
-        # funções aninhadas e os chamadores próximos).
-        if term_set & {
-            token.lower() for token in _IDENTIFIER.findall(Path(symbol.path).stem)
-        }:
-            score += 12
-
-        if score >= 10:
-            ranked.append((score, symbol))
-
-    ranked.sort(key=lambda item: (-item[0], item[1].path, item[1].start))
-
-    selected: list[Symbol] = []
-    for _, symbol in ranked:
-        # Aninhada já vem dentro do código do pai: não repetir.
-        if any(
-            parent.path == symbol.path
-            and parent.start <= symbol.start
-            and symbol.end <= parent.end
-            for parent in selected
-        ):
-            continue
-
-        selected.append(symbol)
-
-        if len(selected) >= max(1, limit):
-            break
-
-    return selected
 
 
 def _map_chunk(
@@ -460,11 +330,17 @@ def plan_inspection(
     *,
     max_symbols: int = MAX_PLAN_SYMBOLS,
     max_chars: int = DEFAULT_PLAN_CHARS,
+    skip: Iterable[str] = (),
 ) -> InspectionPlan:
     """Plano de leitura para uma tarefa de inspeção de código.
 
     Com casamento lexical: código dos símbolos mais prováveis (o 1º e o 2º com
     "USADO POR"). Sem casamento: listagem do índice, com as aninhadas.
+
+    `skip` = qualnames já entregues ao prompt (contexto lexical e/ou arquivo
+    citado): ficam de fora para o plano não repetir o mesmo código. Quando o
+    único casamento possível já está no prompt, o plano volta vazio — nada de
+    listagem genérica no lugar.
     """
     consulta = (query or "").strip()
 
@@ -473,7 +349,13 @@ def plan_inspection(
 
     orcamento = max(800, int(max_chars))
     terms = _terms(consulta)
-    selected = _rank_symbols(index, consulta, terms, limit=max_symbols)
+    ignorar = frozenset(str(item).lower() for item in skip if item)
+    selected = _rank_symbols(
+        index, consulta, terms, limit=max_symbols, skip=ignorar
+    )
+
+    if not selected and ignorar:
+        return InspectionPlan()
 
     if not selected:
         text, files, symbols = _map_chunk(index, limit=MAX_MAP_SYMBOLS)
@@ -521,51 +403,3 @@ def plan_inspection(
     return InspectionPlan(
         text=packed, symbols=symbols, files=files, ranges=ranges, matched=True
     )
-
-
-# ----------------------------------------------------------------------
-# Cobertura de leitura
-# ----------------------------------------------------------------------
-
-def coverage_key(path: str) -> str:
-    """Mesma normalização usada por `AgentReadMixin._coverage_path`."""
-    normalized = str(path or "").replace("\\", "/")
-
-    while normalized.startswith("./"):
-        normalized = normalized[2:]
-
-    return normalized.casefold()
-
-
-def _covered(
-    coverage: dict[str, list[tuple[int, int]]], path: str, start: int, end: int
-) -> bool:
-    return any(
-        old_start <= start and old_end >= end
-        for old_start, old_end in coverage.get(coverage_key(path), [])
-    )
-
-
-def prefetch_reads(
-    plan: InspectionPlan,
-    coverage: dict[str, list[tuple[int, int]]],
-    *,
-    max_reads: int = MAX_PREFETCH_READS,
-) -> list[dict[str, object]]:
-    """Faixas que o plano já entregou e que ainda não estão na cobertura.
-
-    O harness registra essas faixas na mesma cobertura usada por `read_file`:
-    o trecho já está no prompt, então pedi-lo de novo é volta perdida.
-    """
-    pendentes: list[dict[str, object]] = []
-
-    for path, start, end in plan.ranges:
-        if end < start or _covered(coverage, path, start, end):
-            continue
-
-        pendentes.append({"path": path, "start": int(start), "end": int(end)})
-
-        if len(pendentes) >= max(1, int(max_reads)):
-            break
-
-    return pendentes

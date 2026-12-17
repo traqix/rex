@@ -14,11 +14,12 @@ import json
 
 from mini_harness.agent import Agent, build_system_prompt
 from mini_harness.agent.context import drop_evicted
-from mini_harness.astplan import (
+from mini_harness.astplan import looks_like_code_inspection, plan_inspection
+from mini_harness.readplan import (
     coverage_key,
-    looks_like_code_inspection,
-    plan_inspection,
+    plan_named_files,
     prefetch_reads,
+    totals_from_text,
 )
 from mini_harness.codeindex import ProjectIndex
 from mini_harness.shell import Shell
@@ -251,6 +252,142 @@ def test_agente_nao_duplica_plano_quando_o_contexto_lexical_achou_alvo(tmp_path)
 
     assert result.metrics["context_symbols"] >= 1
     assert result.metrics["inspection_plan"] == 0
+
+    # O arquivo citado entra inteiro pelo bloco de arquivos (ler pelo harness,
+    # não pela LLM) e o plano AST não repete os mesmos símbolos.
+    assert result.metrics["file_plan"] == 1
+    assert result.metrics["file_plan_files"] == 1
+    assert result.metrics["file_plan_ranges"] >= 1
+
+
+# ----------------------------------------------------------------------
+# Aquisição pelo harness: arquivo citado no pedido
+# ----------------------------------------------------------------------
+
+def test_arquivo_citado_entra_no_prompt_sem_o_modelo_ler(tmp_path):
+    _project(tmp_path)
+    prompts: list[str] = []
+
+    class NaoLeLLM:
+        def complete(self, messages, tools, max_tokens=8000):
+            prompts.append(messages[0]["content"])
+            return {"role": "assistant", "content": "ok"}
+
+    workspace = Workspace(tmp_path)
+    toolbox = ToolBox(workspace, Shell(workspace), symbol_index=ProjectIndex(tmp_path))
+    result = Agent(
+        NaoLeLLM(),
+        toolbox,
+        build_system_prompt(tmp_path),
+        context_builder=toolbox.build_context,
+    ).run("o que faz pkg/service.py?")
+
+    assert result.metrics["file_plan"] == 1
+    assert result.metrics["file_plan_chars"] > 0
+    assert "ARQUIVO(S) CITADO(S) NO PEDIDO" in prompts[0]
+    assert "[pkg/service.py: linhas 1-5 de 5]" in prompts[0]
+    assert "1: def process_request(value):" in prompts[0]
+    assert result.metrics["tool_executions"] == 0
+
+
+def test_leitura_do_arquivo_citado_e_barrada_depois_do_plano(tmp_path):
+    _project(tmp_path)
+
+    class LeArquivoCitadoLLM:
+        def __init__(self):
+            self.calls = 0
+
+        def complete(self, messages, tools, max_tokens=8000):
+            self.calls += 1
+            if self.calls == 1:
+                return {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{
+                        "id": "read-citado",
+                        "type": "function",
+                        "function": {
+                            "name": "read_file",
+                            "arguments": json.dumps({"path": "pkg/service.py"}),
+                        },
+                    }],
+                }
+            return {"role": "assistant", "content": "já está no contexto"}
+
+    observed: list[str] = []
+    workspace = Workspace(tmp_path)
+    toolbox = ToolBox(workspace, Shell(workspace), symbol_index=ProjectIndex(tmp_path))
+    result = Agent(
+        LeArquivoCitadoLLM(),
+        toolbox,
+        build_system_prompt(tmp_path),
+        context_builder=toolbox.build_context,
+        on_tool_result=lambda name, text: observed.append(text),
+    ).run("revise pkg/service.py")
+
+    assert result.metrics["file_plan"] == 1
+    assert observed[0].startswith("LEITURA BLOQUEADA:")
+    assert result.metrics["tool_executions"] == 0
+    assert result.metrics["tool_repeats_blocked"] == 1
+
+
+def test_arquivo_citado_cortado_pelo_orcamento_registra_so_o_entregue(tmp_path):
+    (tmp_path / "grande.py").write_text(
+        "\n".join(f"valor_{numero} = {numero}" for numero in range(1, 201)) + "\n",
+        encoding="utf-8",
+    )
+    workspace = Workspace(tmp_path)
+
+    plano = plan_named_files(workspace, None, "veja grande.py", max_chars=1_200)
+
+    assert plano.files == ("grande.py",)
+    (caminho, inicio, fim) = plano.ranges[0]
+    assert caminho == "grande.py" and inicio == 1 and fim < 200
+    assert f"linhas 1-{fim} de 200" in plano.text
+    assert "continua; use offset=" in plano.text
+    assert totals_from_text(plano.text) == {"grande.py": 200}
+
+
+# ----------------------------------------------------------------------
+# Plano AST: roda mesmo com contexto lexical e não repete o que já entrou
+# ----------------------------------------------------------------------
+
+def test_plano_ast_pula_o_que_ja_esta_no_prompt(tmp_path):
+    _project(tmp_path)
+    indice = _index(tmp_path)
+    consulta = "explique process_request em pkg/service.py"
+
+    completo = plan_inspection(indice, consulta)
+    assert completo.symbols
+
+    novo = plan_inspection(indice, consulta, skip=completo.symbols)
+
+    # nada novo para dizer: volta vazio em vez de repetir o código ou cair na
+    # listagem genérica do índice (que gastaria tokens sem informação nova)
+    assert novo.text == ""
+    assert novo.symbols == ()
+    assert novo.ranges == ()
+
+
+def test_plano_ast_mantem_os_simbolos_que_faltam(tmp_path):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "service.py").write_text(
+        "def process_request(value):\n    return value\n", encoding="utf-8"
+    )
+    (tmp_path / "pkg" / "fila.py").write_text(
+        "def enfileirar(item):\n    return item\n", encoding="utf-8"
+    )
+    indice = _index(tmp_path)
+
+    plano = plan_inspection(
+        indice,
+        "explique process_request e enfileirar",
+        skip=["process_request"],
+    )
+
+    assert "process_request" not in plano.symbols
+    assert any("enfileirar" in nome for nome in plano.symbols)
+    assert "enfileirar" in plano.text
 
 
 def test_leitura_da_faixa_que_o_plano_ja_entregou_e_barrada(tmp_path):
