@@ -40,6 +40,31 @@ class AgentReadMixin:
             normalized = normalized[2:]
         return normalized.casefold()
 
+    def _materialized_read(self, name: str, arguments: dict[str, Any]) -> bool:
+        """O `read_file` pedido já está inteiro no prompt de sistema?
+
+        Verdadeiro quando o arquivo foi injetado em `messages[0]` (bloco
+        ARQUIVO EM ESTUDO / ARQUIVO(S) CITADO(S)) **e** a versão em disco ainda
+        é a mesma: nesse caso reviver o resultado do cache só duplicaria o
+        mesmo texto no prompt. Se o arquivo mudou, a assinatura não bate e a
+        leitura roda de novo (como deve).
+        """
+        if name != "read_file":
+            return False
+
+        caminho = str(arguments.get("path") or "")
+
+        if not caminho:
+            return False
+
+        materializados = getattr(self, "_materialized_files", None) or {}
+        assinatura = materializados.get(self._coverage_path(caminho))
+
+        if assinatura is None:
+            return False
+
+        return assinatura == self.toolbox.workspace.file_version(caminho)
+
     @staticmethod
     def _merge_coverage(
         coverage: dict[str, list[tuple[int, int]]], path: str, start: int, end: int

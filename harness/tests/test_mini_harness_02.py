@@ -535,9 +535,14 @@ def test_ferramenta_repetida_com_os_mesmos_argumentos_nao_reexecuta(tmp_path):
     ultimas = [m for m in llm.calls[-1]["messages"] if m.get("role") == "tool"]
     assert ultimas[-1]["content"] == REPEAT_TOOL_MESSAGE.format(name="read_file")
 
-def test_so_leitura_nao_tem_teto_nem_aviso_no_meio_do_turno(tmp_path):
-    # Nada de limite: o agente lê o que precisar e só para quando o modelo
-    # responde sem ferramenta. Nenhum "AVISO" artificial é injetado.
+def test_so_leitura_para_na_maratona_sem_aviso_no_meio_do_turno(tmp_path):
+    # Maratona de leitura: 30 voltas só lendo (nada escrito/editado/executado)
+    # fecham no freio `READ_MARATHON_LIMIT` — o turno real foi a 41 chamadas ao
+    # modelo (2,3 M de tokens de prompt) lendo 55 faixas sem produzir mudança.
+    # Continua sem "AVISO" artificial no meio do turno: a parada vem como
+    # resposta final explicando o motivo.
+    from mini_harness.agent import READ_MARATHON_LIMIT, STOP_READ_MARATHON
+
     for indice in range(30):
         (tmp_path / f"f{indice}.txt").write_text(f"c{indice}", encoding="utf-8")
 
@@ -551,8 +556,9 @@ def test_so_leitura_nao_tem_teto_nem_aviso_no_meio_do_turno(tmp_path):
 
     resultado = agent.run("leia tudo")
 
-    assert resultado.completed is True
-    assert resultado.turns == 31
+    assert resultado.stopped_reason == STOP_READ_MARATHON
+    assert resultado.turns == READ_MARATHON_LIMIT
+    assert "só leram/buscaram" in resultado.final_message
 
     avisos = [
         m

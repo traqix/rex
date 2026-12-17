@@ -142,8 +142,11 @@ def test_comando_bloqueado_repetido_avisa_sem_parar_o_turno(tmp_path):
     assert ultimas[0].startswith("Comando não autorizado")
     assert ultimas[-1] == DUPLICATE_RESULT_MESSAGE.format(name="run_command")
 
-def test_listar_muitas_vezes_resultados_distintos_nao_para(tmp_path):
-    # sem teto de leitura: 30 iterações de listagem (resultados distintos)
+def test_listar_muitas_vezes_resultados_distintos_para_na_maratona(tmp_path):
+    # 30 iterações de listagem (resultados distintos, nenhuma ação): fecha no
+    # freio de maratona de leitura em vez de rodar até o modelo cansar.
+    from mini_harness.agent import READ_MARATHON_LIMIT, STOP_READ_MARATHON
+
     respostas = []
 
     for indice in range(30):
@@ -160,8 +163,8 @@ def test_listar_muitas_vezes_resultados_distintos_nao_para(tmp_path):
 
     resultado = agent.run("liste")
 
-    assert resultado.completed is True
-    assert resultado.turns == 31
+    assert resultado.stopped_reason == STOP_READ_MARATHON
+    assert resultado.turns == READ_MARATHON_LIMIT
 
 def test_prazo_do_turno_fecha_antes_do_timeout(tmp_path):
     import time as _time

@@ -14,9 +14,17 @@ STOP_STAGNATED = "stagnated"
 STOP_TURN_CEILING = "turn_ceiling"
 STOP_TOKEN_BUDGET = "token_budget"
 STOP_CALL_BUDGET = "call_budget"
+STOP_READ_MARATHON = "read_marathon"
 
 SOFT_STOPS = frozenset(
-    {STOP_DEADLINE, STOP_STAGNATED, STOP_TURN_CEILING, STOP_TOKEN_BUDGET, STOP_CALL_BUDGET}
+    {
+        STOP_DEADLINE,
+        STOP_STAGNATED,
+        STOP_TURN_CEILING,
+        STOP_TOKEN_BUDGET,
+        STOP_CALL_BUDGET,
+        STOP_READ_MARATHON,
+    }
 )
 
 # Orçamento de contexto (ver Config.max_tool_chars / Config.tool_keep_full).
@@ -133,6 +141,27 @@ MAX_CACHED_TOOL_CHARS = 8 * 1024 * 1024
 # freio para o turno terminar com uma resposta em vez de ser cancelado no meio.
 # 0 = sem freio.
 STAGNATION_LIMIT = 10
+
+# Maratona de leitura: voltas SEGUIDAS que só LEEM/BUSCAM — nada é escrito,
+# editado ou executado. O freio de estagnação não pega isso: cada volta traz
+# linhas novas, então conta como progresso. O turno real foi a 41 chamadas ao
+# modelo (2,3 M de tokens de prompt) lendo 55 faixas sem produzir mudança
+# nenhuma. Passando este número de voltas sem AÇÃO, o turno fecha explicando.
+# 0 = sem freio.
+READ_MARATHON_LIMIT = 16
+
+# Ferramentas que contam como AÇÃO (mudam o mundo): só leitura/busca/listagem
+# não encerra a maratona.
+ACTION_TOOLS = frozenset(
+    {"write_file", "edit_file", "create_directory", "run_command", "send_message"}
+)
+
+READ_MARATHON_MESSAGE = (
+    "Parei: as últimas {limit} voltas só leram/buscaram código e nada foi "
+    "escrito, editado ou executado. O que já foi lido continua no histórico — "
+    "decida e aja (write_file/edit_file/run_command) ou responda ao usuário; "
+    "peça para continuar se precisar de mais leitura."
+)
 
 STAGNATION_STOP_MESSAGE = (
     "Parei porque as últimas voltas não trouxeram dados novos nem uma ação "

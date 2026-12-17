@@ -269,6 +269,76 @@ def test_pino_vai_para_o_arquivo_com_mais_cobertura_e_nao_para_o_mais_recente(tm
 # Sobreposição informada
 # ----------------------------------------------------------------------
 
+def test_revivencia_repetida_do_cache_vira_aviso_e_nao_ping_pong(tmp_path):
+    """Log real: 22 revivências em 66 execuções — o mesmo texto voltando ao
+    prompt a cada volta, cada uma custando uma ida ao LLM.
+
+    Uma revivência é útil (o resultado saiu da janela). A segunda, do mesmo
+    trecho, é laço: vira `Você já releu …` e conta como repetição barrada.
+    """
+    for nome in ("a.txt", "b.txt", "c.txt"):
+        (tmp_path / nome).write_text(nome[0] * 1300, encoding="utf-8")
+
+    respostas = [
+        _chamada("a.txt", "c1"),
+        _chamada("b.txt", "c2"),
+        _chamada("a.txt", "c3"),   # 1ª revivência: vem do cache
+        _chamada("c.txt", "c4"),
+        _chamada("a.txt", "c5"),   # 2ª: laço
+        _chamada("a.txt", "c6"),
+        {"role": "assistant", "content": "fim"},
+    ]
+    vistas: list[str] = []
+    agent, llm = _agent(
+        tmp_path,
+        respostas,
+        tool_keep_full=1,
+        context_budget=1_000,
+        on_tool_result=lambda nome, texto: vistas.append(texto),
+    )
+
+    result = agent.run("leia")
+
+    assert result.metrics["tool_cache_hits"] == 1
+    assert result.metrics["tool_repeats_blocked"] == 2
+    assert vistas[2].startswith("a" * 10)          # a revivência legítima veio
+    assert vistas[4].startswith("Você já releu")
+    assert vistas[5].startswith("Você já releu")
+
+
+def test_leitura_ja_materializada_nao_e_revivida_do_cache(tmp_path):
+    """Arquivo inteiro no prompt de sistema: repetir não restaura do cache."""
+    (tmp_path / "a.txt").write_text("a" * 1300, encoding="utf-8")
+    (tmp_path / "b.txt").write_text("b" * 1300, encoding="utf-8")
+
+    respostas = [
+        _chamada("a.txt", "c1"),
+        _chamada("b.txt", "c2"),
+        _chamada("a.txt", "c3"),
+        {"role": "assistant", "content": "fim"},
+    ]
+    vistas: list[str] = []
+    agent, llm = _agent(
+        tmp_path,
+        respostas,
+        tool_keep_full=1,
+        context_budget=1_000,
+        on_tool_result=lambda nome, texto: vistas.append(texto),
+    )
+    agent._materialized_files = {
+        agent._coverage_path("a.txt"): agent.toolbox.workspace.file_version("a.txt")
+    }
+
+    result = agent.run("leia")
+
+    assert result.metrics["tool_cache_hits"] == 0
+    assert vistas[2].startswith("Você já chamou")
+
+
+# ----------------------------------------------------------------------
+# Sobreposição informada
+# ----------------------------------------------------------------------
+
 def test_sobreposicao_parcial_diz_quais_faixas_ja_foram_entregues(tmp_path):
     (tmp_path / "linhas.py").write_text(
         "".join(f"valor_{numero} = {numero}\n" for numero in range(1, 21)),

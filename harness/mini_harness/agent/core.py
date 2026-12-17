@@ -98,6 +98,9 @@ class Agent(AgentContextMixin, AgentReadMixin, AgentTurnMixin):
             str, dict[str, tuple[str, tuple[int, ...]]]
         ] = {}
         self._stubbed_keys: set[tuple[str, str]] = set()
+        # Quantas vezes cada resultado já foi "revivido" do cache (ver
+        # `AgentTurnMixin.run`): uma revivência é útil, a segunda é laço.
+        self._revived: dict[tuple[str, str], int] = {}
         # Resultado integral das chamadas que já saíram da janela do contexto.
         # Rever uma chamada stubada devolve ISTO, sem reexecutar a ferramenta:
         # reler o mesmo arquivo do disco daria o mesmo texto e custaria mais
@@ -118,6 +121,7 @@ class Agent(AgentContextMixin, AgentReadMixin, AgentTurnMixin):
         self._call_arguments.clear()
         self._call_versions.clear()
         self._stubbed_keys.clear()
+        self._revived.clear()
         self._result_cache.clear()
         self._result_cache_versions.clear()
         self._result_cache_chars = 0

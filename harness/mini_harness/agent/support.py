@@ -38,6 +38,49 @@ def clip_tool_output(text: str, limit: int | None) -> str:
 
     return text[:limit] + f"\n… (truncado: {len(text) - limit} caracteres omitidos)"
 
+def initial_metrics() -> dict[str, int]:
+    """Contadores zerados de um turno (chaves estáveis: o chat e o log somam).
+
+    Fica aqui (e não no meio de `turn.py`) para o laço do turno caber no teto de
+    linhas do projeto e para as chaves terem um lugar óbvio de consulta.
+    """
+    return {
+        "llm_calls": 0,
+        "progress_events": 0,
+        "tool_calls": 0,
+        "tool_executions": 0,
+        "tool_cache_hits": 0,
+        "tool_repeats_blocked": 0,
+        "read_requests": 0,
+        "read_lines_requested": 0,
+        "read_lines_unique": 0,
+        "read_lines_overlap": 0,
+        "search_requests": 0,
+        "tool_output_chars": 0,
+        "context_chars": 0,
+        "context_files": 0,
+        "context_symbols": 0,
+        "context_search_hits": 0,
+        "inspection_plan": 0,
+        "inspection_plan_symbols": 0,
+        "inspection_plan_ranges": 0,
+        "inspection_plan_chars": 0,
+        "file_plan": 0,
+        "file_plan_files": 0,
+        "file_plan_ranges": 0,
+        "file_plan_chars": 0,
+        "file_materialized": 0,
+        "file_materialized_chars": 0,
+        "index_files_parsed": 0,
+        "index_directories_scanned": 0,
+        "index_traversal_truncated": 0,
+        "search_files_scanned": 0,
+        "search_bytes_scanned": 0,
+        "search_time_ms": 0,
+        "search_truncated": 0,
+    }
+
+
 def build_system_prompt(workspace_root: str | Path) -> str:
     """Prompt de sistema com o contrato de trabalho do agente."""
     return f"""Você é um agente de programação autônomo no terminal.

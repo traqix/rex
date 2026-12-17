@@ -9,9 +9,10 @@ from typing import Any
 
 from .constants import *
 from .inspection import attach_inspection_plan, materialize_studied_files
+from .marathon import is_action, marathon_result
 from .read_policy import build_read_interceptor
 from .support import (
-    RunResult, _is_trivial_result, _with_note, clip_tool_output,
+    RunResult, _is_trivial_result, _with_note, clip_tool_output, initial_metrics,
 )
 
 class AgentTurnMixin:
@@ -26,41 +27,7 @@ class AgentTurnMixin:
         if self.messages and self.messages[0].get("role") == "system":
             self.messages[0]["content"] = self.system_prompt
 
-        metrics: dict[str, int] = {
-            "llm_calls": 0,
-            "progress_events": 0,
-            "tool_calls": 0,
-            "tool_executions": 0,
-            "tool_cache_hits": 0,
-            "tool_repeats_blocked": 0,
-            "read_requests": 0,
-            "read_lines_requested": 0,
-            "read_lines_unique": 0,
-            "read_lines_overlap": 0,
-            "search_requests": 0,
-            "tool_output_chars": 0,
-            "context_chars": 0,
-            "context_files": 0,
-            "context_symbols": 0,
-            "context_search_hits": 0,
-            "inspection_plan": 0,
-            "inspection_plan_symbols": 0,
-            "inspection_plan_ranges": 0,
-            "inspection_plan_chars": 0,
-            "file_plan": 0,
-            "file_plan_files": 0,
-            "file_plan_ranges": 0,
-            "file_plan_chars": 0,
-            "file_materialized": 0,
-            "file_materialized_chars": 0,
-            "index_files_parsed": 0,
-            "index_directories_scanned": 0,
-            "index_traversal_truncated": 0,
-            "search_files_scanned": 0,
-            "search_bytes_scanned": 0,
-            "search_time_ms": 0,
-            "search_truncated": 0,
-        }
+        metrics: dict[str, int] = initial_metrics()
         read_coverage: dict[str, list[tuple[int, int]]] = {}
         read_totals: dict[str, int] = {}
         # (read_coverage é o HISTÓRICO do turno: acumula toda faixa já entregue
@@ -159,6 +126,8 @@ class AgentTurnMixin:
         seen_results: dict[str, str] = {}
         # Voltas seguidas sem informação nova (freio de estagnação).
         stagnant = 0
+        # Voltas seguidas só LENDO/BUSCANDO, sem ação (freio da maratona).
+        maratona = 0
         # Faixas que a compactação tirou do contexto (ver `_compact`). Ficam
         # registradas só para o relatório; o histórico (`read_coverage`) não é
         # rolado para trás — senão as métricas passam a contar como "novas"
@@ -318,6 +287,8 @@ class AgentTurnMixin:
             # (só avisos de repetição/duplicado); `stagnant` conta quantas
             # delas aconteceram em seguida.
             sem_novidade = True
+            # A volta mexeu no mundo (escrita/edição/comando)? Ver `marathon`.
+            acao_da_volta = False
 
             # Onde começa o que esta volta produziu. Compactar daqui para
             # frente apagaria resultados que o modelo ainda nem viu: era o
@@ -357,6 +328,13 @@ class AgentTurnMixin:
                     # restaurar um snapshot ainda válido ou executar a leitura
                     # de novo caso o arquivo tenha mudado.
                     revivendo = chave in self._stubbed_keys
+
+                    # Arquivo já INTEIRO no prompt de sistema (ARQUIVO EM ESTUDO
+                    # / ARQUIVO(S) CITADO(S)): reviver do cache só duplicaria o
+                    # mesmo texto — cai na trava normal de repetição.
+                    if revivendo and self._materialized_read(name, arguments):
+                        revivendo = False
+
                     if (
                         revivendo
                         and chave in self._result_cache
@@ -376,6 +354,20 @@ class AgentTurnMixin:
                             "repetido", name, arguments, REPEAT_TOOL_MESSAGE
                         )
                         metrics["tool_repeats_blocked"] += 1
+                    elif (
+                        revivendo
+                        and chave in self._result_cache
+                        and self._revived.get(chave, 0) >= 1
+                    ):
+                        # Revivência repetida: o texto já voltou do cache uma
+                        # vez e o modelo pediu de novo o mesmo trecho — é laço.
+                        # O log real teve 22 revivências em 66 execuções, cada
+                        # uma devolvendo o mesmo texto ao prompt e custando uma
+                        # volta inteira ao LLM.
+                        result = self._loop_notice(
+                            "releitura", name, arguments, STALE_TOOL_MESSAGE
+                        )
+                        metrics["tool_repeats_blocked"] += 1
                     elif revivendo and chave in self._result_cache:
                         # Restaura o snapshot que saiu do prompt. A versão do
                         # arquivo foi validada acima; a leitura de disco não roda.
@@ -388,6 +380,7 @@ class AgentTurnMixin:
                         )
                         result = self._result_cache[chave]
                         self._result_cache.move_to_end(chave)
+                        self._revived[chave] = self._revived.get(chave, 0) + 1
                         metrics["tool_cache_hits"] += 1
 
                         # Nada foi executado: quem olha o chat precisa ver que
@@ -428,6 +421,7 @@ class AgentTurnMixin:
                             read_state_holder["current"] = None
 
                         metrics_result = str(result)
+                        acao_da_volta = acao_da_volta or is_action(name, arguments)
                         batch_calls = arguments.get("calls") if name == "batch" else None
                         if isinstance(batch_calls, list):
                             metrics["tool_executions"] += sum(
@@ -554,6 +548,7 @@ class AgentTurnMixin:
             self._evicted_ranges = []
 
             stagnant = stagnant + 1 if sem_novidade else 0
+            maratona = 0 if acao_da_volta else maratona + 1
 
             if self.stagnation_limit and stagnant >= self.stagnation_limit:
                 # Freio: o turno fecha com uma resposta explicando a parada em
@@ -567,3 +562,15 @@ class AgentTurnMixin:
                     usage=usage,
                     metrics=metrics,
                 )
+
+            parada = marathon_result(
+                streak=maratona,
+                last_text=last_text,
+                turns=turn,
+                executed=executed,
+                usage=usage,
+                metrics=metrics,
+            )
+
+            if parada is not None:
+                return parada
