@@ -7,6 +7,8 @@ from .constants import *
 import re
 from typing import Any, Callable
 
+from ..tool_specs import SEARCH_CODE_MARKER
+
 
 import re
 from typing import Any, Callable
@@ -340,10 +342,19 @@ class AgentReadMixin:
                 for match in re.finditer(r"--- ([^\r\n:]+):(\d+)-(\d+) ---", result)
             )
         elif name == "search_text":
+            # As ocorrências vêm antes do bloco de código anexado pelo harness
+            # (`SEARCH_CODE_MARKER`): contá-las no texto inteiro pegaria as
+            # linhas numeradas do código como se fossem `arquivo:linha:`.
+            cabeca, _, cauda = result.partition(SEARCH_CODE_MARKER)
             hits: dict[str, set[int]] = {}
-            for match in re.finditer(r"(?:^|\n)([^\r\n:]+):(\d+):", result):
+            for match in re.finditer(r"(?:^|\n)([^\r\n:]+):(\d+):", cabeca):
                 hits.setdefault(match.group(1).replace("\\", "/"), set()).add(int(match.group(2)))
             ranges.extend((path, line, line) for path, lines in hits.items() for line in lines)
+            if cauda and "cortado em " not in cauda:
+                ranges.extend(
+                    (match.group(1).replace("\\", "/"), int(match.group(2)), int(match.group(3)))
+                    for match in re.finditer(r"--- ([^\r\n:]+):(\d+)-(\d+) ---", cauda)
+                )
 
         if not ranges:
             return 0 if name == "search_text" and result.lower().startswith("nenhuma ocorr") else None

@@ -60,6 +60,20 @@ ECONOMIA (cada ida ao modelo reenvia TODO o contexto — picotar uma operação
 por linha é o que estoura crédito e tempo):
 - A UNIDADE DE TRABALHO É A VOLTA, NÃO A OPERAÇÃO. Pense no que fazer em
   seguida como um PACOTE e execute-o inteiro numa volta.
+- PLANEJE A SEQUÊNCIA INTEIRA ANTES DE RESPONDER: escreva (em uma linha) os
+  passos que a tarefa exige e devolva na MESMA resposta TODAS as chamadas que
+  já pode fazer — não uma por mensagem. Só deixe para a próxima volta o que
+  DEPENDE do resultado de uma chamada desta (ex.: editar depois de ler).
+- O HARNESS JÁ ANTECIPA O ÓBVIO — não repita esses passos:
+  · `read_file` de faixa grande devolve a MAIOR faixa contígua que cabe no
+    orçamento (não exatamente `limit` linhas) e, se o arquivo continuar
+    cortado, o arquivo inteiro vem no bloco ARQUIVO EM ESTUDO, no início deste
+    contexto. Não peça "o resto" nem reabra o arquivo: ele já está aqui;
+  · `search_text` já traz o CÓDIGO dos símbolos que contêm as ocorrências
+    (bloco CÓDIGO RELACIONADO) — não faça `read_symbol` do que acabou de
+    aparecer na busca;
+  · `read_file` cortado já vem com o mapa dos símbolos que faltam.
+  Peça só o que ainda NÃO está no contexto.
 - Use `batch` SEMPRE que houver 2+ operações independentes: `batch` recebe
   `calls: [{{"tool": nome, "args": {{...}}}}, ...]` (até 12). Ex.: criar a pasta
   + escrever 3 arquivos + rodar o teste = 1 chamada `batch` — tudo na MESMA resposta,

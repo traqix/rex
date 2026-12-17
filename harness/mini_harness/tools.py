@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import copy
-import re
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -11,6 +10,7 @@ from typing import Any, Callable, Iterable
 
 from .astplan import InspectionPlan, plan_inspection
 from .readplan import FILE_PLAN_CHARS, plan_named_files
+from .readtools import read_file_text, search_text_text, symbol_hint
 from .bus import Channel, ChannelError
 from .codeindex import ProjectIndex
 from .projectmap import DEFAULT_MAP_CHARS, project_map_text
@@ -35,9 +35,6 @@ from .tool_specs import (
     TOOL_SPECS,
 )
 
-# Quantos símbolos entram no mapa que acompanha uma leitura truncada (a dica
-# custa ~50 chars por linha; o resto vira "+N símbolos").
-MAX_HINT_SYMBOLS = 12
 
 
 class ToolBox:
@@ -76,15 +73,7 @@ class ToolBox:
             ),
             "create_directory": self._create_directory,
             "read_file": self._read_file,
-            "search_text": lambda pattern, path=".", max_results=None, ignore_case=True, context=0: (
-                workspace.search_text(
-                    pattern,
-                    path,
-                    max_results or 60,
-                    ignore_case,
-                    context,
-                )
-            ),
+            "search_text": self._search_text,
             "read_files": lambda paths, limit=120: workspace.read_files(
                 paths, limit=limit
             ),
@@ -240,67 +229,33 @@ class ToolBox:
             max_chars=int(max_chars or self.workspace.max_result_chars),
         )
 
+    def _search_text(
+        self,
+        pattern: str,
+        path: str = ".",
+        max_results: int | None = None,
+        ignore_case: bool = True,
+        context: int = 0,
+    ) -> str:
+        """`search_text` + o código dos símbolos encontrados (`readtools.py`).
+
+        A próxima volta do modelo depois de uma busca costuma ser "read_symbol
+        do que apareceu": o harness já anexa esse código, do índice local, e as
+        faixas entregues entram na cobertura de leitura.
+        """
+        return search_text_text(
+            self, pattern, path, max_results, ignore_case, context
+        )
+
     def _read_file(
         self, path: str, offset: int | None = None, limit: int | None = None
     ) -> str:
-        """`read_file` + mapa de símbolos quando a resposta é CORTADA.
-
-        Um arquivo grande não cabe numa resposta: o modelo recebe o começo com
-        "… continua; use offset=N" e, se não conhece a estrutura do arquivo,
-        passa a pedir janelas — num turno real foram 133 leituras do mesmo
-        arquivo, 97% de linhas repetidas. Quando o arquivo é Python e tem
-        símbolos no índice, o corte traz a lista `nome (linhas)`: a próxima
-        chamada pode ser `read_symbol(name)` (uma leitura, com as aninhadas e as
-        dependências) em vez de mais dez `read_file`.
-        """
-        saida = self.workspace.read_file(path, offset=offset, limit=limit)
-
-        dica = self._symbol_hint(path, saida)
-
-        return saida if not dica else f"{saida}\n\n{dica}"
+        """`read_file` com ampliação antecipada e mapa de símbolos (`readtools`)."""
+        return read_file_text(self, path, offset=offset, limit=limit)
 
     def _symbol_hint(self, path: str, saida: str) -> str:
-        """Mapa do que FALTA ler no arquivo — só quando a leitura foi cortada."""
-        corte = re.search(r"… continua; use offset=(\d+)", saida)
-
-        if corte is None:
-            return ""
-
-        try:
-            alvo = self.workspace.resolve(path)
-        except WorkspaceError:
-            return ""
-
-        if not alvo.is_file() or alvo.suffix.lower() != ".py":
-            return ""
-
-        relativo = self.workspace.relative(alvo)
-        simbolos = sorted(
-            (item for item in self._index().symbols() if item.path == relativo),
-            key=lambda item: item.start,
-        )
-
-        if not simbolos:
-            return ""
-
-        proxima = int(corte.group(1))
-        restantes = [item for item in simbolos if item.start >= proxima]
-        mostrados = (restantes or simbolos[-MAX_HINT_SYMBOLS:])[:MAX_HINT_SYMBOLS]
-        linhas = [
-            f"A PARTIR DA LINHA {proxima} — símbolos em {relativo} (read_symbol(name) "
-            "traz o código com as aninhadas e as dependências numa leitura só, em "
-            "vez de abrir o arquivo de novo):"
-        ]
-
-        for item in mostrados:
-            linhas.append(f"- {item.qualname}  linhas {item.span}  ({item.kind})")
-
-        resto = len(restantes) - len(mostrados)
-
-        if resto > 0:
-            linhas.append(f"(+{resto} símbolo(s): search_symbols(pattern) acha por nome)")
-
-        return "\n".join(linhas)
+        """Mapa do que falta ler quando a leitura foi cortada (`readtools`)."""
+        return symbol_hint(self, path, saida)
 
     def _create_directory(self, path: str) -> str:
         folder = self.workspace.resolve(path)

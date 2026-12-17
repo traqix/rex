@@ -236,3 +236,8 @@ TOOLOUT_DIR = ".mini-harness/toolout"
 
 # Quantas linhas do delta de um comando repetido voltam para o contexto.
 DELTA_TAIL_LINES = 20
+
+# Marca do bloco de código que o `search_text` anexa (AST local) depois das
+# ocorrências. Serve ao modelo (separação visual) e à medição de cobertura, que
+# precisa ler as ocorrências ANTES do bloco e as faixas de código DEPOIS dele.
+SEARCH_CODE_MARKER = "\n\n--- CÓDIGO RELACIONADO (AST, sem LLM) ---"

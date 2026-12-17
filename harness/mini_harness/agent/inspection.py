@@ -182,10 +182,11 @@ def attach_inspection_plan(
 # Arquivo em estudo: aquisição sob demanda DURANTE o turno
 # ----------------------------------------------------------------------
 
-def _turn_reads(agent) -> tuple[dict[str, str], dict[str, int]]:
-    """Caminho real e nº de resultados de leitura, por chave de cobertura."""
+def _turn_reads(agent) -> tuple[dict[str, str], dict[str, int], set[str]]:
+    """Caminho real, nº de leituras e quais vieram CORTADAS (continua depois)."""
     caminhos: dict[str, str] = {}
     contagem: dict[str, int] = {}
+    truncados: set[str] = set()
 
     for mensagem in agent.messages[agent._turn_start :]:
         if mensagem.get("role") != "tool":
@@ -205,6 +206,8 @@ def _turn_reads(agent) -> tuple[dict[str, str], dict[str, int]]:
         else:
             continue
 
+        cortado = "… continua; use offset=" in str(mensagem.get("content") or "")
+
         for alvo in alvos:
             if not alvo:
                 continue
@@ -213,7 +216,10 @@ def _turn_reads(agent) -> tuple[dict[str, str], dict[str, int]]:
             caminhos.setdefault(chave, alvo)
             contagem[chave] = contagem.get(chave, 0) + 1
 
-    return caminhos, contagem
+            if cortado:
+                truncados.add(chave)
+
+    return caminhos, contagem, truncados
 
 
 def _stub_turn_results(agent, chave: str) -> int:
@@ -289,7 +295,7 @@ def materialize_studied_files(
     if len(materializados) >= STUDIED_FILE_MAX:
         return 0
 
-    caminhos, contagem = _turn_reads(agent)
+    caminhos, contagem, truncados = _turn_reads(agent)
     workspace = agent.toolbox.workspace
     dica = getattr(agent.toolbox, "_symbol_hint", None)
     injetados = 0
@@ -303,12 +309,18 @@ def materialize_studied_files(
         if not total:
             continue
 
-        if contagem.get(chave, 0) < STUDIED_FILE_MIN_RESULTS:
+        # Dois gatilhos: (1) o turno já voltou 2+ vezes ao arquivo cobrindo 25%
+        # dele; (2) a leitura veio CORTADA ("… continua; use offset=N") — o
+        # próximo passo do modelo seria pedir o resto, então o harness lê o
+        # arquivo inteiro agora, na mesma volta.
+        cortado = chave in truncados
+
+        if contagem.get(chave, 0) < STUDIED_FILE_MIN_RESULTS and not cortado:
             continue
 
         entregues = sum(max(0, fim - inicio + 1) for inicio, fim in ranges)
 
-        if entregues / max(1, total) < STUDIED_FILE_MIN_SHARE:
+        if not cortado and entregues / max(1, total) < STUDIED_FILE_MIN_SHARE:
             continue
 
         path = caminhos.get(chave)

@@ -151,10 +151,10 @@ def test_orcamento_apertado_solta_os_pins_de_leitura(tmp_path):
 def test_faixas_do_mesmo_arquivo_ficam_retidas_e_a_releitura_e_barrada(tmp_path):
     """Caso do log real: o arquivo é lido em faixas e o modelo volta na 1ª.
 
-    Duas voltas depois de começar a ler o mesmo arquivo, o harness lê o arquivo
-    inteiro (bloco `ARQUIVO EM ESTUDO`, em `messages[0]`, que a compactação não
-    apaga) e o resto das faixas passa a ser barrado como já entregue — o modelo
-    não fica pedindo a mesma janela a cada volta.
+    A 1ª leitura já é ANTECIPADA: o harness entrega a maior faixa contígua que
+    cabe no orçamento (aqui, o arquivo inteiro) em vez das 70 linhas pedidas, e
+    as janelas seguintes passam a ser barradas como já entregues — o modelo não
+    fica pedindo a mesma janela a cada volta.
     """
     (tmp_path / "grande.py").write_text(
         "".join(f"valor_{numero:03d} = {numero:07d}\n" for numero in range(280)),
@@ -180,20 +180,16 @@ def test_faixas_do_mesmo_arquivo_ficam_retidas_e_a_releitura_e_barrada(tmp_path)
     )
     result = agent.run("leia o arquivo em faixas")
 
-    # só as 2 primeiras faixas foram executadas: depois delas o arquivo inteiro
-    # entrou no prompt de sistema
-    assert result.metrics["tool_executions"] == 2
-    assert result.metrics["file_materialized"] == 1
-    assert result.metrics["file_materialized_chars"] > 0
-    assert result.metrics["tool_repeats_blocked"] == 4
-    assert vistas[2].startswith("LEITURA BLOQUEADA:")
+    # só a 1ª leitura rodou; o resto virou bloqueio (4 faixas) + repetição (1)
+    assert result.metrics["tool_executions"] == 1
+    assert result.metrics["tool_repeats_blocked"] == 5
+    assert vistas[1].startswith("LEITURA BLOQUEADA:")
     assert vistas[5].startswith("Você já chamou")
 
-    # o bloco com o arquivo inteiro está no prompt de sistema
-    sistema = llm.calls[-1][0]["content"]
-    assert "== ARQUIVO EM ESTUDO (grande.py, 280 linhas)" in sistema
-    assert "1: valor_000" in sistema
-    assert "280: valor_279" in sistema
+    # a antecipação: o arquivo inteiro numa leitura só, com a nota
+    assert "1: valor_000" in vistas[0]
+    assert "280: valor_279" in vistas[0]
+    assert "[harness] pedido original: offset=1, limit=70" in vistas[0]
 
 
 def test_pin_evita_reentrega_do_arquivo_que_acabou_de_ser_lido(tmp_path):
@@ -224,7 +220,7 @@ def test_pin_evita_reentrega_do_arquivo_que_acabou_de_ser_lido(tmp_path):
 # Sobreposição informada
 # ----------------------------------------------------------------------
 
-def test_pino_fica_com_o_arquivo_em_estudo_e_nao_com_os_ultimos_lidos(tmp_path):
+def test_pino_vai_para_o_arquivo_com_mais_cobertura_e_nao_para_o_mais_recente(tmp_path):
     """Log real: o arquivo estudado perdeu TODOS os pinos para os mais recentes.
 
     `_pinned_tool_results` preenchia os `TOOL_PIN_FILES` slots de trás para
@@ -232,43 +228,41 @@ def test_pino_fica_com_o_arquivo_em_estudo_e_nao_com_os_ultimos_lidos(tmp_path):
     `astplan.py` — o arquivo em estudo, lido em 7 janelas — virar stub inteiro,
     a cobertura cair e a releitura da mesma faixa ser liberada. Agora o pino vai
     para quem tem mais linhas entregues no turno.
+
+    O teste monta as mensagens direto (a política de pinos não depende do laço).
     """
-    (tmp_path / "estudo.txt").write_text(
-        "".join(f"valor_{numero:03d} = {numero:07d}\n" for numero in range(300)),
-        encoding="utf-8",
+    agent, _ = _agent(tmp_path, [])
+
+    def bloco(nome: str, inicio: int, fim: int, total: int) -> str:
+        linhas = [f"{numero}: valor_{numero:03d} = 0000000" for numero in range(inicio, fim + 1)]
+        return f"[{nome}: linhas {inicio}-{fim} de {total}]\n" + "\n".join(linhas)
+
+    leituras = [("estudo.py", offset, 60) for offset in (1, 61, 121)]
+    leituras += [(f"a{indice}.py", 1, 80) for indice in range(TOOL_PIN_FILES)]
+    posicoes: dict[str, list[int]] = {}
+
+    for posicao, (nome, inicio, tamanho) in enumerate(leituras):
+        ident = f"c{posicao}"
+        argumentos = {"path": nome, "offset": inicio, "limit": tamanho}
+        agent._call_arguments[ident] = ("read_file", argumentos)
+        agent._tool_names[ident] = "read_file"
+        agent.messages.append({
+            "role": "tool",
+            "tool_call_id": ident,
+            "content": bloco(nome, inicio, inicio + tamanho - 1, 300),
+        })
+        posicoes.setdefault(nome, []).append(len(agent.messages) - 1)
+
+    pinados = agent._pinned_tool_results()
+
+    # o arquivo em estudo (180 linhas entregues em 3 janelas) fica retido...
+    assert all(indice in pinados for indice in posicoes["estudo.py"])
+    # ...e quem sobra fora é o primeiro dos arquivos abertos depois (mesmo peso
+    # de cobertura entre eles, o mais antigo perde)
+    assert not any(indice in pinados for indice in posicoes["a0.py"])
+    assert any(
+        indice in pinados for indice in posicoes[f"a{TOOL_PIN_FILES - 1}.py"]
     )
-
-    for indice in range(TOOL_PIN_FILES):
-        (tmp_path / f"a{indice}.txt").write_text(
-            "".join(
-                f"outro_{indice}_{numero:03d} = {numero:07d}\n"
-                for numero in range(80)
-            ),
-            encoding="utf-8",
-        )
-
-    respostas = [
-        _chamada("estudo.txt", "e1", offset=1, limit=50),
-        _chamada("estudo.txt", "e2", offset=51, limit=50),
-        _chamada("estudo.txt", "e3", offset=101, limit=50),
-    ]
-    respostas += [_chamada(f"a{indice}.txt", f"a{indice}") for indice in range(TOOL_PIN_FILES)]
-    respostas.append({"role": "assistant", "content": "ok"})
-
-    agent, llm = _agent(tmp_path, respostas, tool_keep_full=1)
-    agent.run("estude o primeiro arquivo e depois olhe os outros")
-
-    tools = _textos(llm)
-    estudo = [texto for texto in tools if "valor_" in texto]
-    stubs = [texto for texto in tools if texto.startswith("[resultado antigo")]
-
-    # as 3 janelas do arquivo em estudo continuam inteiras...
-    assert len(estudo) == 3
-    # ...e quem ficou fora da retenção foi o primeiro dos arquivos abertos
-    # depois (mesmo peso de cobertura entre eles, o mais antigo perde)
-    assert len(stubs) == 1
-    assert not any(texto.startswith("outro_0_") for texto in tools)
-    assert any(texto.startswith("outro_1_") for texto in tools)
 
 
 # ----------------------------------------------------------------------
