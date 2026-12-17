@@ -9,7 +9,9 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from .bus import Channel, ChannelError
+from .codeindex import ProjectIndex
 from .shell import Shell
+from .symbolcontext import read_symbol_context, search_symbols_text
 from .workspace import Workspace, WorkspaceError
 
 
@@ -81,6 +83,30 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
             "context": {"type": "integer", "description": "Linhas de contexto."},
         },
         ["pattern"],
+    ),
+    _spec(
+        "search_symbols",
+        "Procura funções/métodos/classes no índice do projeto (AST), por nome "
+        "— sem abrir arquivo.",
+        {
+            "pattern": {"type": "string", "description": "Nome ou pedaço do nome."},
+            "kind": {"type": "string", "description": "function|method|class"},
+            "max_results": {"type": "integer"},
+        },
+        ["pattern"],
+    ),
+    _spec(
+        "read_symbol",
+        "Lê UMA função/classe pelo NOME: o código (aninhadas inclusas) + as "
+        "dependências locais que ela chama + quem a usa. Use ANTES de "
+        "read_file para 'onde está / como funciona X'.",
+        {
+            "name": {"type": "string", "description": "nome ou Classe.metodo"},
+            "depth": {"type": "integer", "description": "níveis (1 = diretas)"},
+            "references": {"type": "boolean", "description": "lista quem chama"},
+            "max_chars": {"type": "integer"},
+        },
+        ["name"],
     ),
     _spec(
         "read_files",
@@ -221,6 +247,9 @@ class ToolBox:
         # última saída vista por comando, para devolver só o delta na repetição
         self._last_command: dict[str, str] = {}
 
+        # Índice de símbolos (AST): criado na primeira ferramenta de código.
+        self._symbol_index: ProjectIndex | None = None
+
         self._handlers: dict[str, Callable[..., str]] = {
             "list_files": lambda path=".", recursive=False, pattern=None: (
                 workspace.list_files(path, recursive=recursive, pattern=pattern)
@@ -247,6 +276,8 @@ class ToolBox:
             ),
             "run_command": self._run_command,
             "batch": self._batch,
+            "search_symbols": self._search_symbols,
+            "read_symbol": self._read_symbol,
         }
 
         if bus is not None and agent_name:
@@ -259,6 +290,55 @@ class ToolBox:
                 for name, handler in self._handlers.items()
                 if name in self.allowed
             }
+
+    # ------------------------------------------------------------------
+    # Código (índice de símbolos)
+    # ------------------------------------------------------------------
+
+    def _index(self) -> ProjectIndex:
+        """Índice de símbolos do workspace, atualizado a cada consulta."""
+        if self._symbol_index is None:
+            self._symbol_index = ProjectIndex(
+                self.workspace.root,
+                cache_path=(
+                    Path(self.workspace.root) / ".mini-harness" / "index.json"
+                ),
+            )
+
+        self._symbol_index.refresh()
+
+        return self._symbol_index
+
+    def _search_symbols(
+        self,
+        pattern: str,
+        kind: str | None = None,
+        regex: bool = False,
+        max_results: int = 25,
+    ) -> str:
+        return search_symbols_text(
+            self._index(),
+            pattern,
+            kind=kind,
+            regex=bool(regex),
+            limit=max(1, int(max_results or 25)),
+            max_chars=min(4_000, self.workspace.max_result_chars),
+        )
+
+    def _read_symbol(
+        self,
+        name: str,
+        depth: int = 1,
+        references: bool = False,
+        max_chars: int | None = None,
+    ) -> str:
+        return read_symbol_context(
+            self._index(),
+            name,
+            depth=max(1, int(depth or 1)),
+            references=bool(references),
+            max_chars=int(max_chars or self.workspace.max_result_chars),
+        )
 
     def _create_directory(self, path: str) -> str:
         folder = self.workspace.resolve(path)

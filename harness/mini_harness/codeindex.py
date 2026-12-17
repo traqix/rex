@@ -1,0 +1,549 @@
+"""Índice de símbolos do workspace: busca, resolução de chamadas e referências.
+
+O índice é incremental: cada arquivo só é reprocessado quando muda
+(`mtime_ns` + tamanho, com digest blake2b para não cair em gravação rápida de
+mesmo tamanho). O resultado fica em `<workspace>/.mini-harness/index.json`,
+então reiniciar o serviço/worker não reindexa o projeto inteiro.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Iterator
+
+from .symbols import (
+    EXACT,
+    LIKELY,
+    UNRESOLVED,
+    Symbol,
+    index_source,
+    module_name,
+)
+from .workspace import IGNORED_NAMES
+
+# Versão do formato do cache: mudou a estrutura dos símbolos? Sobe aqui e o
+# cache antigo é descartado (reindexação completa e automática).
+INDEX_VERSION = 1
+
+# Tetos de segurança do indexador.
+MAX_INDEXED_FILES = 2_000
+MAX_INDEXED_FILE_BYTES = 1_000_000
+
+
+@dataclass
+class FileEntry:
+    """O que o índice sabe de UM arquivo."""
+
+    path: str
+    mtime_ns: int
+    size: int
+    digest: str = ""
+    module: str = ""
+    is_package: bool = False
+    symbols: list[Symbol] = field(default_factory=list)
+    imports: dict[str, str] = field(default_factory=dict)
+    error: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "mtime_ns": self.mtime_ns,
+            "size": self.size,
+            "digest": self.digest,
+            "module": self.module,
+            "is_package": self.is_package,
+            "symbols": [item.to_dict() for item in self.symbols],
+            "imports": self.imports,
+            "error": self.error,
+        }
+
+    @classmethod
+    def from_dict(cls, path: str, data: dict[str, Any]) -> "FileEntry":
+        return cls(
+            path=path,
+            mtime_ns=int(data.get("mtime_ns") or 0),
+            size=int(data.get("size") or 0),
+            digest=str(data.get("digest") or ""),
+            module=str(data.get("module") or ""),
+            is_package=bool(data.get("is_package")),
+            symbols=[
+                Symbol.from_dict(item) for item in (data.get("symbols") or [])
+            ],
+            imports=dict(data.get("imports") or {}),
+            error=str(data.get("error") or ""),
+        )
+
+
+class ProjectIndex:
+    """Índice de símbolos do workspace, incremental e persistido em disco."""
+
+    def __init__(
+        self,
+        root: str | Path,
+        *,
+        cache_path: str | Path | None = None,
+        max_files: int = MAX_INDEXED_FILES,
+    ) -> None:
+        self.root = Path(root).resolve()
+        self.cache_path = (
+            Path(cache_path)
+            if cache_path is not None
+            else self.root / ".mini-harness" / "index.json"
+        )
+        self.max_files = int(max_files)
+
+        self._files: dict[str, FileEntry] = {}
+        self._by_name: dict[str, list[Symbol]] = {}
+        self._by_qualname: dict[str, Symbol] = {}
+        self._modules: dict[str, str] = {}
+        self._loaded = False
+        # Quantos arquivos foram realmente reprocessados (AST) no último refresh.
+        self.files_parsed = 0
+        self.refreshes = 0
+
+    # ------------------------------------------------------------------
+    # Construção
+    # ------------------------------------------------------------------
+
+    def refresh(self) -> None:
+        """Reindexa só o que mudou (stat por arquivo; AST só nos alterados)."""
+        if not self._loaded:
+            self._load_cache()
+            self._loaded = True
+
+        self.files_parsed = 0
+        self.refreshes += 1
+        vistos: set[str] = set()
+        mudou = False
+
+        for caminho in self._iter_python_files():
+            if len(vistos) >= self.max_files:
+                break
+
+            relativo = caminho.relative_to(self.root).as_posix()
+
+            try:
+                stat = caminho.stat()
+            except OSError:
+                continue
+
+            vistos.add(relativo)
+            atual = self._files.get(relativo)
+
+            if (
+                atual is not None
+                and atual.mtime_ns == stat.st_mtime_ns
+                and atual.size == stat.st_size
+                and not atual.error
+            ):
+                continue
+
+            entrada = self._index_file(caminho, relativo, stat)
+
+            if entrada is not None:
+                self._files[relativo] = entrada
+                self.files_parsed += 1
+                mudou = True
+
+        for relativo in list(self._files):
+            if relativo not in vistos:
+                del self._files[relativo]
+                mudou = True
+
+        if mudou or not self._by_name:
+            self._rebuild()
+
+        if mudou:
+            self._save_cache()
+
+    def _iter_python_files(self) -> Iterator[Path]:
+        for caminho in sorted(self.root.rglob("*.py")):
+            if not caminho.is_file():
+                continue
+
+            partes = caminho.relative_to(self.root).parts
+
+            if IGNORED_NAMES & set(partes):
+                continue
+
+            yield caminho
+
+    def _index_file(self, caminho: Path, relativo: str, stat) -> FileEntry | None:
+        base = {
+            "path": relativo,
+            "mtime_ns": stat.st_mtime_ns,
+            "size": stat.st_size,
+        }
+
+        if stat.st_size > MAX_INDEXED_FILE_BYTES:
+            return FileEntry(
+                **base,
+                error=f"grande demais para indexar ({stat.st_size} bytes)",
+            )
+
+        try:
+            bruto = caminho.read_bytes()
+        except OSError as exc:
+            return FileEntry(**base, error=f"não foi possível ler: {exc}")
+
+        digest = hashlib.blake2b(bruto, digest_size=16).hexdigest()
+
+        try:
+            texto = bruto.decode("utf-8")
+        except UnicodeDecodeError:
+            return FileEntry(**base, digest=digest, error="arquivo não é UTF-8")
+
+        symbols, imports, erro = index_source(relativo, texto)
+        modulo, eh_pacote = module_name(relativo)
+
+        return FileEntry(
+            **base,
+            digest=digest,
+            module=modulo,
+            is_package=eh_pacote,
+            symbols=symbols,
+            imports=imports,
+            error=erro,
+        )
+
+    def _rebuild(self) -> None:
+        por_nome: dict[str, list[Symbol]] = {}
+        por_qualname: dict[str, Symbol] = {}
+        modulos: dict[str, str] = {}
+
+        for entrada in self._files.values():
+            if entrada.module:
+                modulos[entrada.module] = entrada.path
+
+            for simbolo in entrada.symbols:
+                por_nome.setdefault(simbolo.name, []).append(simbolo)
+                por_qualname.setdefault(simbolo.qualname, simbolo)
+
+        self._by_name = por_nome
+        self._by_qualname = por_qualname
+        self._modules = modulos
+
+    def _load_cache(self) -> None:
+        try:
+            data = json.loads(self.cache_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+
+        if not isinstance(data, dict) or data.get("version") != INDEX_VERSION:
+            return
+
+        for relativo, bruto in (data.get("files") or {}).items():
+            try:
+                self._files[relativo] = FileEntry.from_dict(relativo, bruto)
+            except (TypeError, ValueError):
+                continue
+
+    def _save_cache(self) -> None:
+        try:
+            self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return
+
+        payload = {
+            "version": INDEX_VERSION,
+            "files": {
+                relativo: entrada.to_dict()
+                for relativo, entrada in self._files.items()
+            },
+        }
+
+        temporario = self.cache_path.with_name(
+            f"{self.cache_path.name}.{id(self)}.tmp"
+        )
+
+        try:
+            temporario.write_text(
+                json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+            )
+            temporario.replace(self.cache_path)
+        except OSError:
+            try:
+                temporario.unlink()
+            except OSError:
+                pass
+
+    # ------------------------------------------------------------------
+    # Consultas
+    # ------------------------------------------------------------------
+
+    def symbols(self) -> list[Symbol]:
+        return [
+            simbolo
+            for entrada in self._files.values()
+            for simbolo in entrada.symbols
+        ]
+
+    def entries(self) -> list[FileEntry]:
+        return list(self._files.values())
+
+    def broken(self) -> list[FileEntry]:
+        """Arquivos que não puderam ser indexados (sintaxe ilegível etc.)."""
+        return [entrada for entrada in self._files.values() if entrada.error]
+
+    def stats(self) -> dict[str, int]:
+        return {
+            "arquivos": len(self._files),
+            "arquivos_com_erro": len(self.broken()),
+            "simbolos": sum(len(entrada.symbols) for entrada in self._files.values()),
+            "funcoes": sum(
+                1
+                for simbolo in self.symbols()
+                if simbolo.kind in ("function", "method")
+            ),
+            "classes": sum(1 for s in self.symbols() if s.kind == "class"),
+        }
+
+    def find(
+        self,
+        query: str,
+        *,
+        kind: str | None = None,
+        regex: bool = False,
+        limit: int = 40,
+    ) -> list[Symbol]:
+        """Busca por nome/qualname (texto ou regex), do mais provável ao menos.
+
+        `query` vazio devolve os símbolos maiores do projeto (um mapa rápido).
+        """
+        texto = (query or "").strip()
+        alvo_kind = (kind or "").strip().lower() or None
+
+        if alvo_kind and alvo_kind not in SYMBOL_KINDS and alvo_kind != "any":
+            alvo_kind = None
+
+        candidatos: list[tuple[int, Symbol]] = []
+        padrao = None
+
+        if texto:
+            try:
+                padrao = re.compile(
+                    texto if regex else re.escape(texto), re.IGNORECASE
+                )
+            except re.error as exc:
+                raise ValueError(f"Regex inválida: {exc}") from None
+
+        for simbolo in self.symbols():
+            if alvo_kind and alvo_kind != "any" and simbolo.kind != alvo_kind:
+                continue
+
+            if padrao is None:
+                candidatos.append((0, simbolo))
+                continue
+
+            alvo = padrao.search(simbolo.name)
+
+            if alvo is None:
+                if not padrao.search(simbolo.qualname):
+                    continue
+
+                candidatos.append((3, simbolo))
+                continue
+
+            nome = simbolo.name.lower()
+            consulta = texto.lower()
+
+            if nome == consulta:
+                candidatos.append((0, simbolo))
+            elif nome.startswith(consulta):
+                candidatos.append((1, simbolo))
+            else:
+                candidatos.append((2, simbolo))
+
+        candidatos.sort(key=lambda par: (par[0], par[1].path, par[1].start))
+
+        return [simbolo for _, simbolo in candidatos[: max(1, limit)]]
+
+    def get(self, query: str) -> list[Symbol]:
+        """Resolve um nome: `símbolo`, `Classe.metodo` ou `arquivo.py:símbolo`."""
+        texto = (query or "").strip()
+
+        if not texto:
+            return []
+
+        if ":" in texto:
+            arquivo, _, nome = texto.partition(":")
+            caminho = arquivo.replace("\\", "/").lstrip("./")
+            return [
+                simbolo
+                for simbolo in self._by_name.get(nome.strip(), [])
+                if simbolo.path == caminho or simbolo.path.endswith("/" + caminho)
+            ]
+
+        if "." in texto:
+            alvo = texto.lower()
+
+            return [
+                simbolo
+                for simbolo in self.symbols()
+                if simbolo.qualname.lower() == alvo
+                or simbolo.qualname.lower().endswith("." + alvo)
+            ]
+
+        return list(self._by_name.get(texto, []))
+
+    def nested_of(self, symbol: Symbol) -> list[Symbol]:
+        """Funções/classes declaradas DENTRO deste símbolo (pela faixa de linhas)."""
+        return [
+            outro
+            for outro in self.symbols()
+            if outro.path == symbol.path
+            and outro.qualname != symbol.qualname
+            and symbol.start <= outro.start
+            and outro.end <= symbol.end
+        ]
+
+    def _symbols_in(self, path: str) -> list[Symbol]:
+        entrada = self._files.get(path)
+
+        return entrada.symbols if entrada is not None else []
+
+    def _enclosing_class(self, symbol: Symbol) -> str:
+        """`Classe` dona do método (\"\" se o símbolo não é método)."""
+        atual = symbol.qualname
+
+        while "." in atual:
+            atual = atual.rsplit(".", 1)[0]
+            dono = self._by_qualname.get(atual)
+
+            if dono is not None and dono.kind == "class":
+                return atual
+
+        return ""
+
+    def _import_target(self, symbol: Symbol, receptor: str, nome: str) -> Symbol | None:
+        """`receptor.nome(...)` onde `receptor` é um import do arquivo."""
+        entrada = self._files.get(symbol.path)
+
+        if entrada is None:
+            return None
+
+        destino = entrada.imports.get(receptor)
+
+        if not destino:
+            return None
+
+        modulo, _, importado = destino.partition("|")
+        caminho = self._modules.get(modulo)
+
+        if caminho is not None:
+            # `import mod` / `from pkg import mod` -> função dentro do módulo
+            for outro in self._symbols_in(caminho):
+                if outro.name == nome and not importado:
+                    return outro
+
+        if importado:
+            # `from mod import Classe` -> método da classe, ou submódulo
+            if caminho is not None:
+                for outro in self._symbols_in(caminho):
+                    if outro.qualname == f"{importado}.{nome}":
+                        return outro
+
+            submódulo = self._modules.get(f"{modulo}.{importado}" if modulo else importado)
+
+            if submódulo is not None:
+                for outro in self._symbols_in(submódulo):
+                    if outro.name == nome:
+                        return outro
+
+        return None
+
+    def resolve_call(self, symbol: Symbol, chamada: str) -> tuple[Symbol | None, str]:
+        """Quem é `chamada` feita dentro de `symbol`, com grau de confiança.
+
+        As regras são deliberadamente conservadoras: um grafo de chamadas feito
+        por AST não sabe o tipo do receptor, e resolver `obj.append()` para um
+        `append` qualquer do projeto encheria o contexto de código irrelevante —
+        que é exatamente o desperdício que este índice existe para evitar.
+        """
+        texto = (chamada or "").strip()
+
+        if not texto:
+            return None, UNRESOLVED
+
+        # `.nome` = método em receptor desconhecido: não dá para saber qual.
+        if texto.startswith("."):
+            return None, UNRESOLVED
+
+        if "." in texto:
+            receptor, _, nome = texto.rpartition(".")
+
+            if receptor.rsplit(".", 1)[-1] in ("self", "cls"):
+                classe = self._enclosing_class(symbol)
+
+                if classe:
+                    alvo = self._by_qualname.get(f"{classe}.{nome}")
+
+                    if alvo is not None:
+                        return alvo, EXACT
+
+                return None, UNRESOLVED
+
+            alvo = self._import_target(symbol, receptor, nome)
+
+            if alvo is not None:
+                return alvo, EXACT
+
+            return None, UNRESOLVED
+
+        # 1) função/ classe aninhada do próprio símbolo
+        for outro in self.nested_of(symbol):
+            if outro.name == texto:
+                return outro, EXACT
+
+        # 2) outro símbolo no mesmo arquivo
+        for outro in self._symbols_in(symbol.path):
+            if outro.name == texto and outro.qualname != symbol.qualname:
+                return outro, EXACT
+
+        # 3) nome importado neste arquivo
+        alvo = self._import_target(symbol, texto, texto)
+
+        if alvo is not None:
+            return alvo, EXACT
+
+        # 4) nome único no projeto inteiro (palpite estrutural, não certeza)
+        candidatos = self._by_name.get(texto) or []
+
+        if len(candidatos) == 1:
+            return candidatos[0], LIKELY
+
+        return None, UNRESOLVED
+
+    def references(self, symbol: Symbol, *, limit: int = 12) -> list[Symbol]:
+        """Símbolos que chamam `symbol` (casamento por nome: relação LIKELY)."""
+        achados: list[Symbol] = []
+
+        for entrada in self._files.values():
+            for outro in entrada.symbols:
+                if outro.qualname == symbol.qualname and outro.path == symbol.path:
+                    continue
+
+                if symbol.name in outro.call_names:
+                    achados.append(outro)
+
+                    if len(achados) >= limit:
+                        return achados
+
+        return achados
+
+    def source(self, symbol: Symbol) -> str:
+        """Código-fonte do símbolo (as linhas dele no arquivo)."""
+        caminho = self.root / symbol.path
+
+        try:
+            linhas = caminho.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeDecodeError) as exc:
+            return f"(não foi possível ler {symbol.path}: {exc})"
+
+        inicio = max(1, symbol.start)
+        fim = min(len(linhas), symbol.end)
+
+        return "\n".join(linhas[inicio - 1 : fim])

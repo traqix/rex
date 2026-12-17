@@ -102,7 +102,8 @@ Workspace: {Path(workspace_root).resolve()}
 Sistema: {_platform_label()}. Terminal: PowerShell.
 
 FERRAMENTAS: list_files, create_directory, read_file(offset/limit), read_files,
-search_text(pattern, path, context), write_file, edit_file, batch, run_command.
+search_text(pattern, path, context), search_symbols, read_symbol, write_file,
+edit_file, batch, run_command.
 
 ECONOMIA (cada ida ao modelo reenvia TODO o contexto — picotar uma operação
 por linha é o que estoura crédito e tempo):
@@ -118,6 +119,11 @@ por linha é o que estoura crédito e tempo):
   (recursive/pattern). NÃO use run_command com Get-Content, Select-String,
   Get-ChildItem, type ou findstr — cada um é uma volta a mais e vem com uma
   [DICA] pedindo a ferramenta certa.
+- CÓDIGO PYTHON: use `search_symbols` para achar uma função/classe pelo nome e
+  `read_symbol(name, depth=1)` para ver o código dela já com as funções
+  aninhadas, as dependências resolvidas e (references=True) quem a chama. É
+  uma leitura só, do índice local — não abra arquivos inteiros para descobrir
+  onde está algo nem para ver o que uma função chama.
 - Não releia o mesmo arquivo nem repita comando com os mesmos argumentos: o
   resultado já está no histórico e repetir devolve um aviso, gastando contexto.
 - Saída grande de comando vem resumida (cabeçalho + últimas linhas + o
