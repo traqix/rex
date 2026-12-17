@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Optional, Protocol
+
+logger = logging.getLogger("mini-harness")
 
 
 class LLMError(RuntimeError):
@@ -50,6 +53,96 @@ def normalize_assistant_message(message: Any) -> dict[str, Any]:
         ]
 
     return data
+
+
+def extract_finish_reason(response: Any) -> str:
+    """`finish_reason` da primeira escolha ('stop', 'length', ...).
+
+    É o que diz se a resposta foi CORTADA pelo teto de tokens (`length`).
+    Antes nada no harness lia isso (só o `mini_code.py` legado): uma resposta
+    truncada chegava ao agente como sucesso com texto vazio.
+    """
+    choices = getattr(response, "choices", None)
+
+    if choices is None and isinstance(response, dict):
+        choices = response.get("choices")
+
+    if not choices:
+        return ""
+
+    first = choices[0]
+    value = (
+        first.get("finish_reason")
+        if isinstance(first, dict)
+        else getattr(first, "finish_reason", None)
+    )
+
+    return str(value or "")
+
+
+def _reasoning_text(message: Any) -> str:
+    """Texto de raciocínio que o provedor devolveu fora de `content`.
+
+    Modelos de raciocínio (via OpenRouter) podem vir com `reasoning`,
+    `reasoning_content` ou `reasoning_details`; o conteúdo disso é o que
+    "sumiu" quando `content` chega vazio e o turno fica sem resposta.
+    """
+    funcionou: list[str] = []
+
+    for nome in ("reasoning", "reasoning_content", "reasoning_details"):
+        valor = (
+            message.get(nome)
+            if isinstance(message, dict)
+            else getattr(message, nome, None)
+        )
+        if not valor:
+            continue
+        if isinstance(valor, str):
+            funcionou.append(valor)
+        elif isinstance(valor, (list, tuple)):
+            for item in valor:
+                if isinstance(item, str):
+                    funcionou.append(item)
+                elif isinstance(item, dict):
+                    texto = item.get("text") or item.get("summary") or ""
+                    if isinstance(texto, str):
+                        funcionou.append(texto)
+
+    return "".join(funcionou)
+
+
+def empty_diagnostics(message: Any, data: dict[str, Any], response: Any) -> dict[str, Any]:
+    """O que o provedor mandou quando a mensagem veio sem texto e sem tool."""
+    if data.get("content") or data.get("tool_calls"):
+        return {}
+
+    diag: dict[str, Any] = {}
+    finish = data.get("finish_reason")
+
+    if finish:
+        diag["finish_reason"] = str(finish)
+
+    raciocinio = _reasoning_text(message)
+
+    if raciocinio:
+        diag["reasoning_chars"] = len(raciocinio)
+
+    usage = data.get("usage") or {}
+    completion = usage.get("completion_tokens")
+
+    if isinstance(completion, int) and completion > 0:
+        diag["completion_tokens"] = completion
+
+    model = (
+        response.get("model")
+        if isinstance(response, dict)
+        else getattr(response, "model", None)
+    )
+
+    if model:
+        diag["model"] = str(model)
+
+    return diag
 
 
 def _int_or_none(value: Any) -> Optional[int]:
@@ -153,16 +246,23 @@ class OpenRouterLLM:
         self,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
-        max_tokens: int = 8000,
+        max_tokens: int = 0,
     ) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "tools": tools,
+            "tool_choice": "auto",
+        }
+
+        # 0/None = SEM limite: `max_tokens` não vai no pedido e o provedor usa
+        # o teto dele. Mandar 8000 cortava respostas de modelo que gasta
+        # tokens de raciocínio → `content` vazio e turno sem resposta.
+        if isinstance(max_tokens, int) and max_tokens > 0:
+            kwargs["max_tokens"] = max_tokens
+
         try:
-            response = self._client.chat.completions.create(
-                model=self.model,
-                messages=messages,
-                tools=tools,
-                tool_choice="auto",
-                max_tokens=max_tokens,
-            )
+            response = self._client.chat.completions.create(**kwargs)
         except Exception as exc:
             raise LLMError(f"Falha na chamada ao modelo: {exc}") from exc
 
@@ -176,5 +276,20 @@ class OpenRouterLLM:
 
         if usage:
             data["usage"] = usage
+
+        finish = extract_finish_reason(response)
+
+        if finish:
+            # Fica só nesta mensagem: `Agent._clean_assistant` descarta a chave
+            # ao guardar no histórico (a API não aceita `finish_reason`).
+            data["finish_reason"] = finish
+
+        diag = empty_diagnostics(message, data, response)
+
+        if diag:
+            # Mensagem sem texto e sem tool call: o agente usa isto para dizer
+            # O QUE o provedor mandou em vez de "resposta vazia" sem motivo.
+            data["empty_diagnostics"] = diag
+            logger.warning("RESPOSTA VAZIA do provedor: %s", diag)
 
         return data

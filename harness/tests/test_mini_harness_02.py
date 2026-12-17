@@ -354,8 +354,8 @@ def test_resultados_antigos_de_ferramenta_viram_stub(tmp_path):
     for antigo in tools[:-1]:
         assert antigo.startswith("[resultado antigo de read_file omitido")
 
-    assert any("repita a chamada para rever" in c for c in tools[:-1])
-    assert any("read_file com offset/search_text" in c for c in tools[:-1])
+    assert any("não repita a mesma chamada" in c for c in tools[:-1])
+    assert any("read_file com offset/limit" in c for c in tools[:-1])
 
 def test_contexto_compacta_em_blocos_e_nao_a_cada_volta(tmp_path):
     # 5 leituras: a janela é 2 e o bloco é 2, então só compacta quando passa

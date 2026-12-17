@@ -15,6 +15,11 @@ STOP_TURN_CEILING = "turn_ceiling"
 STOP_TOKEN_BUDGET = "token_budget"
 STOP_CALL_BUDGET = "call_budget"
 STOP_READ_MARATHON = "read_marathon"
+# O modelo terminou SEM texto e SEM chamada de ferramenta. Antes isso saía
+# como `STOP_COMPLETED` (sucesso) e o chat mostrava só "(resposta vazia)", sem
+# erro nenhum. Agora é parada com motivo — e diz se foi corte de tokens.
+STOP_EMPTY_REPLY = "empty_reply"
+STOP_LLM_TRUNCATED = "llm_truncated"
 
 SOFT_STOPS = frozenset(
     {
@@ -24,7 +29,23 @@ SOFT_STOPS = frozenset(
         STOP_TOKEN_BUDGET,
         STOP_CALL_BUDGET,
         STOP_READ_MARATHON,
+        STOP_EMPTY_REPLY,
+        STOP_LLM_TRUNCATED,
     }
+)
+
+EMPTY_REPLY_MESSAGE = (
+    "O modelo terminou a volta sem texto e sem chamada de ferramenta: "
+    "nenhuma acao foi executada e nada foi escrito. O provedor nao devolveu "
+    "conteudo ({details}). Reformule o pedido em partes menores; se o "
+    "modelo gasta tokens em raciocinio, veja HARNESS_MAX_TOKENS "
+    "(0 = sem limite)."
+)
+
+LLM_TRUNCATED_MESSAGE = (
+    "A resposta do modelo foi CORTADA no teto de {limit} token(s) "
+    "(finish_reason=length): nao sobrou texto nem chamada de ferramenta "
+    "({details}). Defina HARNESS_MAX_TOKENS=0 (sem limite) ou divida o pedido."
 )
 
 # Orçamento de contexto (ver Config.max_tool_chars / Config.tool_keep_full).

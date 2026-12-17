@@ -9,7 +9,7 @@ from typing import Mapping
 
 from dotenv import dotenv_values
 
-from .agent.constants import READ_MARATHON_LIMIT
+from .agent.constants import READ_MARATHON_LIMIT, STAGNATION_LIMIT
 
 DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash-1214"
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
@@ -113,7 +113,7 @@ class Config:
     max_turns: int | None = None  # None = sem limite de iterações
     max_turn_tokens: int | None = None  # None/0 = sem limite de tokens por turno
     max_model_calls: int | None = None  # None/0 = sem limite de chamadas por turno
-    max_tokens: int = 8000
+    max_tokens: int = 0  # 0 = SEM limite (o harness não manda `max_tokens`)
     max_read_bytes: int = 500_000
     max_write_bytes: int = 500_000
     command_timeout: int = 120
@@ -125,6 +125,9 @@ class Config:
     # Voltas SEGUIDAS só lendo/buscando antes de fechar o turno
     # (`READ_MARATHON_LIMIT`); 0 = desligado.
     read_marathon_limit: int = READ_MARATHON_LIMIT
+    # Voltas SEGUIDAS sem informação nova antes de fechar o turno
+    # (`STAGNATION_LIMIT`); 0 = desligado.
+    stagnation_limit: int = STAGNATION_LIMIT
     auto_approve: bool = False
 
     @classmethod
@@ -182,7 +185,10 @@ class Config:
             max_turns=_as_limit(values, "HARNESS_MAX_TURNS"),
             max_turn_tokens=_as_limit(values, "HARNESS_MAX_TURN_TOKENS"),
             max_model_calls=_as_limit(values, "HARNESS_MAX_MODEL_CALLS"),
-            max_tokens=_as_int(values, "HARNESS_MAX_TOKENS", 8000),
+            # 0 (padrão) = sem limite: o provedor decide; teto baixo era o que
+            # cortava a resposta em `finish_reason=length` e virava
+            # "(resposta vazia)" sem erro nenhum.
+            max_tokens=max(0, _as_int(values, "HARNESS_MAX_TOKENS", 0)),
             max_read_bytes=_as_int(values, "HARNESS_MAX_READ_BYTES", 500_000),
             max_write_bytes=_as_int(values, "HARNESS_MAX_WRITE_BYTES", 500_000),
             command_timeout=_as_int(values, "HARNESS_COMMAND_TIMEOUT", 120),
@@ -196,6 +202,10 @@ class Config:
                 _as_int(
                     values, "HARNESS_READ_MARATHON_LIMIT", READ_MARATHON_LIMIT
                 ),
+            ),
+            stagnation_limit=max(
+                0,
+                _as_int(values, "HARNESS_STAGNATION_LIMIT", STAGNATION_LIMIT),
             ),
             auto_approve=_as_bool(values, "HARNESS_AUTO_APPROVE", False),
         )

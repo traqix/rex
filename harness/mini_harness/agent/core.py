@@ -23,7 +23,7 @@ class Agent(AgentContextMixin, AgentReadMixin, AgentTurnMixin):
         system_prompt: str,
         *,
         max_turns: int | None = None,
-        max_tokens: int = 8000,
+        max_tokens: int = 0,
         max_tool_chars: int | None = None,
         tool_keep_full: int = TOOL_KEEP_FULL,
         context_budget: int | None = CONTEXT_BUDGET,
@@ -47,7 +47,8 @@ class Agent(AgentContextMixin, AgentReadMixin, AgentTurnMixin):
 
         # `None` (padrão) = sem limite de iterações. Um inteiro positivo limita.
         self.max_turns = int(max_turns) if max_turns and int(max_turns) > 0 else None
-        self.max_tokens = int(max_tokens)
+        # 0 = sem limite de tokens por resposta (o provedor decide).
+        self.max_tokens = max(0, int(max_tokens))
         # Orçamento de contexto: quanto de cada resultado de ferramenta entra
         # no prompt e quantos ficam inteiros (os antigos viram stub).
         self.max_tool_chars = int(max_tool_chars) if max_tool_chars else None
@@ -58,8 +59,13 @@ class Agent(AgentContextMixin, AgentReadMixin, AgentTurnMixin):
         # Assim o agente fecha com uma resposta em vez de ser morto pelo
         # timeout do serviço (504) no meio do trabalho.
         self.deadline = deadline
-        # Freio de estagnação: voltas seguidas sem informação nova (0 = sem freio).
-        self.stagnation_limit = max(0, int(stagnation_limit or 0))
+        # Freio de estagnação: voltas seguidas sem informação nova (0 = sem
+        # freio). None = usa `STAGNATION_LIMIT` (igual ao freio de maratona).
+        self.stagnation_limit = (
+            STAGNATION_LIMIT
+            if stagnation_limit is None
+            else max(0, int(stagnation_limit))
+        )
         # Teto de voltas quando `max_turns` é None (0 = sem teto).
         self.turn_ceiling = max(0, int(turn_ceiling or 0))
         # Freio da maratona de leitura (ver `marathon`): voltas SEGUIDAS só

@@ -12,7 +12,8 @@ from .inspection import attach_inspection_plan, materialize_studied_files
 from .marathon import is_action, marathon_result
 from .read_policy import build_read_interceptor
 from .support import (
-    RunResult, _is_trivial_result, _with_note, clip_tool_output, initial_metrics,
+    RunResult, _is_trivial_result, _with_note, clip_tool_output,
+    empty_reply_result, initial_metrics,
 )
 
 class AgentTurnMixin:
@@ -274,6 +275,22 @@ class AgentTurnMixin:
                     self.on_assistant(content)
 
             if not calls:
+                # Sem texto nenhum: parada explicada (corte de tokens ou
+                # resposta vazia) — ver `support.empty_reply_result`.
+                vazia = empty_reply_result(
+                    content=content,
+                    last_text=last_text,
+                    message=message,
+                    turns=turn,
+                    executed=executed,
+                    usage=usage,
+                    metrics=metrics,
+                    max_tokens=self.max_tokens,
+                )
+
+                if vazia is not None:
+                    return vazia
+
                 return RunResult(
                     turns=turn,
                     final_message=last_text,

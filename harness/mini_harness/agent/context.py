@@ -372,9 +372,9 @@ class AgentContextMixin:
 
             message["content"] = (
                 f"[resultado antigo de {nome} omitido — {len(conteudo)} "
-                f"caracteres; repita a chamada para rever (o resultado sai do "
-                f"cache, sem reexecutar a ferramenta), ou use "
-                f"read_file com offset/search_text para o trecho específico]"
+                f"caracteres; o trabalho continua no histórico. Se precisar "
+                f"desse trecho, peça só a faixa (read_file com offset/limit ou "
+                f"search_text com pattern) — não repita a mesma chamada]"
             )
 
         self._stub_old_arguments(manter, proteger_desde)

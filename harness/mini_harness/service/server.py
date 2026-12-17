@@ -464,27 +464,38 @@ def create_app(
                 detail=f"Worker indisponível: {exc}",
             ) from None
 
-        if not result.get("ok"):
-            if logger is not None:
-                logger.error(
-                    "SESSAO %s turno 502 (não concluído em %.1fs): %s",
-                    session_id,
-                    time.time() - inicio,
-                    result.get("error") or "desconhecido",
-                )
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=f"Turno não concluído: {result.get('error') or 'desconhecido'}",
-            )
+        reply = str(result.get("reply") or "")
+        ok = bool(result.get("ok"))
+        error_text = str(result.get("error") or "desconhecido")
 
-        reply = result.get("reply") or ""
+        # O turno entra no histórico MESMO quando falha: a resposta que o
+        # agente já tinha produzido (ou o motivo) não pode desaparecer junto
+        # com o HTTP 502 — sem isso /history ficava sem nada e o próximo turno
+        # não sabia o que houve.
         store.append(session_id, "user", text)
-        store.append(session_id, "assistant", reply)
+        store.append(
+            session_id,
+            "assistant",
+            reply if reply.strip() else f"[turno não concluído: {error_text}]",
+        )
         store.save_agent_state(
             session_id,
             result.get("channel_state"),
             result.get("histories"),
         )
+
+        if not ok:
+            if logger is not None:
+                logger.error(
+                    "SESSAO %s turno 502 (não concluído em %.1fs): %s",
+                    session_id,
+                    time.time() - inicio,
+                    error_text,
+                )
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Turno não concluído: {error_text}",
+            )
 
         worker = manager.status()
         events = result.get("events", [])

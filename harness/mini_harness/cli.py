@@ -227,6 +227,7 @@ def build_agent(
         tool_keep_full=config.tool_keep_full,
         context_budget=config.context_budget,
         read_marathon_limit=config.read_marathon_limit,
+        stagnation_limit=config.stagnation_limit,
         context_builder=toolbox.build_context,
         on_assistant=on_assistant,
         on_tool_result=on_tool_result,

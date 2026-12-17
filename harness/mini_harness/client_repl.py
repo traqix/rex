@@ -308,7 +308,15 @@ def chat_repl(
                     f"{metrics.get('context_files', 0)} arquivos)"
                 )
 
-            out("\n" + (result.get("reply") or "(resposta vazia)"))
+            reply = str(result.get("reply") or "")
+
+            if reply.strip():
+                out("\n" + reply)
+            else:
+                # Resposta vazia sem motivo na tela parecia travamento do
+                # harness: agora o turno diz COMO terminou (`stopped_reason`).
+                motivo = str(result.get("stopped_reason") or "desconhecido")
+                out(f"\n(resposta vazia) [turno terminou como {motivo}]")
 
         except ServiceError as exc:
             out(f"\nERRO: {exc}")

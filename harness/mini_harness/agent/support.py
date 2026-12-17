@@ -25,6 +25,62 @@ def notice_kind(result: str) -> str:
 def _is_trivial_result(text: str) -> bool:
     return text.startswith("EXIT CODE:") and len(text) <= TRIVIAL_SHELL_RESULT_CHARS
 
+
+def empty_reply_result(
+    *,
+    content: str,
+    last_text: str,
+    message: dict[str, Any],
+    turns: int,
+    executed: list[str],
+    usage: dict[str, int],
+    metrics: dict[str, int],
+    max_tokens: int,
+) -> "RunResult | None":
+    """A volta terminou sem tool call E sem texto: explica o motivo.
+
+    Devolve None quando há texto (aí o turno fecha como `STOP_COMPLETED`
+    normal). Antes, sair sem texto era sucesso silencioso: o chat só mostrava
+    "(resposta vazia)", sem erro — e o motivo real costuma ser o teto de
+    tokens (`finish_reason=length`), que nenhum código lia.
+    """
+    if content or last_text:
+        return None
+
+    finish = str(message.get("finish_reason") or "").lower()
+    details = _empty_details(message)
+
+    if finish == "length":
+        return RunResult(
+            turns=turns,
+            final_message=LLM_TRUNCATED_MESSAGE.format(
+                limit=max_tokens, details=details
+            ),
+            stopped_reason=STOP_LLM_TRUNCATED,
+            tool_calls=executed,
+            usage=usage,
+            metrics=metrics,
+        )
+
+    return RunResult(
+        turns=turns,
+        final_message=EMPTY_REPLY_MESSAGE.format(details=details),
+        stopped_reason=STOP_EMPTY_REPLY,
+        tool_calls=executed,
+        usage=usage,
+        metrics=metrics,
+    )
+
+
+def _empty_details(message: dict[str, Any]) -> str:
+    """O que o provedor mandou (`finish_reason`, tokens, raciocínio, modelo)."""
+    diag = message.get("empty_diagnostics")
+
+    if not isinstance(diag, dict) or not diag:
+        return "provedor nao informou detalhes"
+
+    return ", ".join(f"{chave}={valor}" for chave, valor in diag.items())
+
 def _with_note(last_text: str, note: str) -> str:
     """Junta o que o modelo já disse com a explicação da parada."""
     texto = (last_text or "").strip()
