@@ -30,6 +30,13 @@ from .workspace import MAX_RESULT_CHARS, Workspace
 
 STOP_COMPLETED = "completed"
 STOP_MAX_ROUNDS = "max_rounds"
+STOP_ROUND_CEILING = "round_ceiling"
+
+# Teto de segurança de rodadas: vale quando `max_rounds` é None ("sem limite",
+# que é o padrão do projeto). Sem ele, dois agentes que trocam mensagens em
+# ping-pong (ou um agente que manda mensagem para si mesmo) rodam para sempre:
+# a cada rodada alguém tem mensagem não lida e o laço não fecha. 0 = sem teto.
+ROUND_CEILING = 20
 
 # Quantas mensagens (user/assistant) da memória de cada agente são mantidas
 # entre uma mensagem do chat e outra.
@@ -139,6 +146,7 @@ class Team:
         deny_message: Optional[Callable[[str, bool], str]] = None,
         out: Optional[Callable[[str], None]] = None,
         max_rounds: Optional[int] = None,
+        round_ceiling: Optional[int] = ROUND_CEILING,
         agent_max_turns: Optional[int] = None,
         max_tokens: int = 8000,
         max_tool_chars: Optional[int] = None,
@@ -185,6 +193,8 @@ class Team:
         self.max_rounds = (
             int(max_rounds) if max_rounds and int(max_rounds) > 0 else None
         )
+        # Teto de segurança usado quando `max_rounds` é None (0 = sem teto).
+        self.round_ceiling = max(0, int(round_ceiling or 0))
         self.out = out
         self._tool_cb = on_tool_result
         # Objeto opcional de andamento (ver Progress no worker): pode ser None.
@@ -339,6 +349,17 @@ class Team:
 
         while True:
             if self.max_rounds is not None and round_no >= self.max_rounds:
+                break
+
+            # Sem `max_rounds` explícito, o teto de segurança fecha a equipe:
+            # sem ele, ping-pong entre agentes (ou mensagem para si mesmo)
+            # mantém `has_pending()` verdadeiro para sempre.
+            if (
+                self.max_rounds is None
+                and self.round_ceiling
+                and round_no >= self.round_ceiling
+            ):
+                stopped = STOP_ROUND_CEILING
                 break
 
             round_no += 1

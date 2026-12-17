@@ -542,7 +542,17 @@ class WorkerManager:
         job_id = payload.get("id")
         session = payload.get("session_id")
 
-        with self._job_lock:
+        # A fila de turnos também tem prazo: sem ele, um turno preso deixava o
+        # segundo cliente esperando no lock para sempre (conexão aberta, nenhum
+        # log, nenhum 504).
+        if not self._job_lock.acquire(timeout=limit):
+            self._record_error(f"fila do turno ({limit:.0f}s)")
+            raise WorkerTimeout(
+                f"outro turno em andamento há mais de {limit:.0f}s; "
+                "este job não chegou a rodar"
+            )
+
+        try:
             self._cancel_requested.clear()
             worker = self._ensure_worker()
             worker.clear_progress()  # andamento do turno anterior não vale mais
@@ -599,6 +609,8 @@ class WorkerManager:
 
             finally:
                 self._clear_running()
+        finally:
+            self._job_lock.release()
 
     def cancel(
         self, *, session_id: str | None = None, timeout: float = 5.0
@@ -762,17 +774,33 @@ class WorkerPool:
     # Execução
     # ------------------------------------------------------------------
 
-    def _acquire(self) -> int:
+    def _acquire(self, timeout: float) -> int:
+        """Reserva um slot livre — ou estoura em `timeout` segundos.
+
+        Antes era `while True` sem prazo: com todos os slots presos num turno
+        longo (ou num worker travado), a requisição ficava pendurada para
+        sempre, sem log e sem resposta HTTP.
+        """
+        deadline = time.time() + max(0.0, float(timeout))
+
         while True:
             for index, lock in enumerate(self._slot_locks):
                 if lock.acquire(blocking=False):
                     return index
+
+            if time.time() >= deadline:
+                raise WorkerTimeout(
+                    f"nenhum worker livre em {timeout:.0f}s: todos os "
+                    f"{len(self.slots)} slots estão com turno em andamento"
+                )
+
             time.sleep(0.02)
 
     def call(
         self, payload: dict[str, Any], timeout: float | None = None
     ) -> dict[str, Any]:
-        index = self._acquire()
+        limit = self.slots[0].call_timeout if timeout is None else float(timeout)
+        index = self._acquire(limit)
 
         try:
             return self.slots[index].call(payload, timeout)

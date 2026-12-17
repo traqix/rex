@@ -75,6 +75,39 @@ def _deny_all(command: str, dangerous: bool) -> bool:
     return False
 
 
+def kill_process_tree(process: "subprocess.Popen[str]", grace: float = 5.0) -> None:
+    """Mata o processo E os filhos que ele criou.
+
+    No Windows, `process.kill()` derruba só o `powershell.exe`; o que ele
+    lançou (`node`, `pytest`, `npm run dev`) continua vivo e SEGURANDO os
+    pipes — o `communicate()` seguinte volta a bloquear e o turno pendura.
+    `taskkill /T /F` leva a árvore inteira; o `kill()` fica de reserva.
+    """
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/T", "/F", "/PID", str(process.pid)],
+                capture_output=True,
+                timeout=grace,
+                shell=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    try:
+        process.kill()
+    except OSError:
+        pass
+
+
+def _drain(process: "subprocess.Popen[str]", grace: float = 5.0) -> None:
+    """Fecha os pipes depois do kill, sem deixar o `communicate` pendurar."""
+    try:
+        process.communicate(timeout=grace)
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        pass
+
+
 @dataclass(frozen=True)
 class CommandResult:
     """Resultado de uma tentativa de execução."""
@@ -184,23 +217,16 @@ class Shell:
             )
 
         try:
-            process = subprocess.run(
+            process = subprocess.Popen(
                 self.build_argv(command),
                 cwd=str(self.workspace.root),
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=self.timeout,
                 shell=False,
                 env=self.build_env(),
-            )
-        except subprocess.TimeoutExpired:
-            return CommandResult(
-                command=command,
-                authorized=True,
-                error=f"Comando excedeu {self.timeout} segundos.",
-                dangerous=dangerous,
             )
         except OSError as exc:
             return CommandResult(
@@ -210,11 +236,27 @@ class Shell:
                 dangerous=dangerous,
             )
 
+        try:
+            stdout, stderr = process.communicate(timeout=self.timeout)
+        except subprocess.TimeoutExpired:
+            # O timeout só é confiável se a ÁRVORE morrer: filhos vivos
+            # segurariam os pipes e o communicate() seguinte voltaria a
+            # bloquear (o turno ficava pendurado em vez de devolver erro).
+            kill_process_tree(process)
+            _drain(process)
+
+            return CommandResult(
+                command=command,
+                authorized=True,
+                error=f"Comando excedeu {self.timeout} segundos.",
+                dangerous=dangerous,
+            )
+
         return CommandResult(
             command=command,
             authorized=True,
             returncode=process.returncode,
-            stdout=process.stdout or "",
-            stderr=process.stderr or "",
+            stdout=stdout or "",
+            stderr=stderr or "",
             dangerous=dangerous,
         )

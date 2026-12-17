@@ -12,6 +12,11 @@ from dotenv import dotenv_values
 DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash-1214"
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 
+# Teto de tentativas do cliente do provedor. O SDK já faz backoff exponencial
+# entre tentativas: um número enorme aqui viraria espera sem fim em 429/500
+# (o turno parecia travado, sem erro e sem log).
+MAX_RETRIES_CAP = 10
+
 # harness/mini_harness/config.py -> harness/
 HARNESS_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_ENV_FILE = HARNESS_DIR / ".env"
@@ -54,6 +59,13 @@ def _as_int(source: Mapping[str, str], name: str, default: int) -> int:
         raise ConfigError(
             f"{name} deve ser um número inteiro; recebido: {raw!r}"
         ) from None
+
+
+def _as_retries(source: Mapping[str, str], name: str, default: int) -> int:
+    """Tentativas do cliente do provedor: 0..`MAX_RETRIES_CAP`."""
+    valor = _as_int(source, name, default)
+
+    return max(0, min(valor, MAX_RETRIES_CAP))
 
 
 def _as_float(source: Mapping[str, str], name: str, default: float) -> float:
@@ -159,7 +171,7 @@ class Config:
             model=(values.get("MODEL") or DEFAULT_MODEL).strip(),
             base_url=(values.get("OPENROUTER_BASE_URL") or DEFAULT_BASE_URL).strip(),
             timeout=_as_float(values, "HARNESS_TIMEOUT", 120.0),
-            max_retries=_as_int(values, "HARNESS_MAX_RETRIES", 2),
+            max_retries=_as_retries(values, "HARNESS_MAX_RETRIES", 2),
             max_turns=_as_limit(values, "HARNESS_MAX_TURNS"),
             max_tokens=_as_int(values, "HARNESS_MAX_TOKENS", 8000),
             max_read_bytes=_as_int(values, "HARNESS_MAX_READ_BYTES", 500_000),

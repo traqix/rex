@@ -19,8 +19,9 @@ STOP_LLM_ERROR = "llm_error"
 # (não é falha — o serviço devolve isso como turno concluído).
 STOP_DEADLINE = "deadline"
 STOP_STAGNATED = "stagnated"
+STOP_TURN_CEILING = "turn_ceiling"
 
-SOFT_STOPS = frozenset({STOP_DEADLINE, STOP_STAGNATED})
+SOFT_STOPS = frozenset({STOP_DEADLINE, STOP_STAGNATED, STOP_TURN_CEILING})
 
 # Orçamento de contexto (ver Config.max_tool_chars / Config.tool_keep_full).
 TOOL_KEEP_FULL = 4
@@ -86,6 +87,19 @@ STAGNATION_STOP_MESSAGE = (
     "Parei porque as últimas voltas não trouxeram informação nova (as mesmas "
     "chamadas, com os mesmos argumentos, e o resultado já está no histórico). "
     "Diga o que fazer a seguir ou peça para continuar de onde parou."
+)
+
+# Teto de segurança do turno. O padrão do projeto é `max_turns` vazio = "sem
+# limite"; só que o freio de estagnação não pega o modelo que VARIA os
+# argumentos (lê arquivos diferentes, roda comandos diferentes que falham de
+# jeitos diferentes) — nesse caso só um teto de voltas encerra o turno.
+# Vale apenas quando `max_turns` é None; um `max_turns` explícito manda. 0 = sem teto.
+TURN_CEILING = 60
+
+TURN_CEILING_MESSAGE = (
+    "Parei no teto de {limit} voltas deste turno para não rodar em círculo. "
+    "O que já foi feito está no histórico — peça para continuar de onde parou "
+    "(ou defina HARNESS_MAX_TURNS para um limite próprio)."
 )
 
 # Avisos de loop: prefixo -> tipo. Servem para o andamento do turno (chat/log)
@@ -265,6 +279,7 @@ class Agent:
         context_budget: int | None = CONTEXT_BUDGET,
         deadline: float | None = None,
         stagnation_limit: int | None = STAGNATION_LIMIT,
+        turn_ceiling: int | None = TURN_CEILING,
         on_assistant: Optional[OnAssistant] = None,
         on_tool_result: Optional[OnToolResult] = None,
         on_error: Optional[OnError] = None,
@@ -291,6 +306,8 @@ class Agent:
         self.deadline = deadline
         # Freio de estagnação: voltas seguidas sem informação nova (0 = sem freio).
         self.stagnation_limit = max(0, int(stagnation_limit or 0))
+        # Teto de voltas quando `max_turns` é None (0 = sem teto).
+        self.turn_ceiling = max(0, int(turn_ceiling or 0))
         self.on_assistant = on_assistant
         self.on_tool_result = on_tool_result
         self.on_error = on_error
@@ -373,12 +390,15 @@ class Agent:
 
         return total
 
-    def _compact(self, manter: int) -> None:
+    def _compact(self, manter: int, proteger_desde: int | None = None) -> None:
         """Compacta o contexto: só os últimos `manter` resultados ficam inteiros.
 
         A compactação acontece em BLOCOS (ver `_enforce_context`): cortar a
         cada nova iteração mudaria o prefixo do prompt em cada volta e o
         provedor não consegueria reaproveitar nada do cache.
+
+        `proteger_desde` é o índice da primeira mensagem da volta atual: o que
+        o modelo ainda NÃO viu nunca vira stub (ver `run`).
         """
         indices = [
             index
@@ -387,6 +407,9 @@ class Agent:
         ]
 
         for index in indices[: max(0, len(indices) - manter)]:
+            if proteger_desde is not None and index >= proteger_desde:
+                continue
+
             message = self.messages[index]
             conteudo = message.get("content") or ""
 
@@ -410,9 +433,11 @@ class Agent:
                 f"read_file com offset/search_text para o trecho específico]"
             )
 
-        self._stub_old_arguments(manter)
+        self._stub_old_arguments(manter, proteger_desde)
 
-    def _stub_old_arguments(self, manter: int) -> None:
+    def _stub_old_arguments(
+        self, manter: int, proteger_desde: int | None = None
+    ) -> None:
         """Encolhe os argumentos volumosos das chamadas já fora da janela.
 
         `role: tool` só carrega o RESULTADO. O conteúdo que o modelo escreveu
@@ -427,6 +452,9 @@ class Agent:
         ]
 
         for index in pendentes[: max(0, len(pendentes) - manter)]:
+            if proteger_desde is not None and index >= proteger_desde:
+                continue
+
             for call in self.messages[index].get("tool_calls") or []:
                 function = call.get("function") or {}
                 arguments = str(function.get("arguments") or "")
@@ -439,7 +467,7 @@ class Agent:
                     chars=len(arguments),
                 )
 
-    def _enforce_context(self) -> None:
+    def _enforce_context(self, proteger_desde: int | None = None) -> None:
         """Mantém o contexto do turno sob controle (em blocos, não a cada volta).
 
         Duas réguas, para não gastar duas vezes o mesmo token:
@@ -451,6 +479,8 @@ class Agent:
           cortes e o cache de prompt continua batendo.
         - **orçamento**: se o total passar de `context_budget` caracteres, a
           janela encolhe (último recurso) até caber.
+
+        `proteger_desde` blinda as mensagens da volta atual (ver `run`).
         """
         if self.tool_keep_full <= 0:
             return
@@ -468,7 +498,7 @@ class Agent:
             return
 
         manter = self.tool_keep_full
-        self._compact(manter)
+        self._compact(manter, proteger_desde)
 
         # Orçamento estourado: aperta a janela até caber — mas NUNCA abaixo de
         # 1. Zero aqui significava apagar também o resultado que o modelo
@@ -480,7 +510,7 @@ class Agent:
             and manter > 1
         ):
             manter -= 1
-            self._compact(manter)
+            self._compact(manter, proteger_desde)
 
     # ------------------------------------------------------------------
     # Loop
@@ -554,6 +584,25 @@ class Agent:
                     usage=usage,
                 )
 
+            # Sem `max_turns` explícito, o teto de segurança encerra o turno
+            # mesmo quando o modelo VARIA os argumentos a cada volta — caso em
+            # que a estagnação nunca dispara (é o buraco que sobrava).
+            if (
+                self.max_turns is None
+                and self.turn_ceiling
+                and turn >= self.turn_ceiling
+            ):
+                return RunResult(
+                    turns=turn,
+                    final_message=_with_note(
+                        last_text,
+                        TURN_CEILING_MESSAGE.format(limit=self.turn_ceiling),
+                    ),
+                    stopped_reason=STOP_TURN_CEILING,
+                    tool_calls=executed,
+                    usage=usage,
+                )
+
             # Prazo do turno: melhor fechar com resposta do que ser morto pelo
             # timeout do serviço (o worker é descartado e a resposta se perde).
             if self.deadline is not None and time.monotonic() >= self.deadline:
@@ -612,6 +661,13 @@ class Agent:
             # (só avisos de repetição/duplicado); `stagnant` conta quantas
             # delas aconteceram em seguida.
             sem_novidade = True
+
+            # Onde começa o que esta volta produziu. Compactar daqui para
+            # frente apagaria resultados que o modelo ainda nem viu: era o
+            # sintoma de "todas as saídas voltaram como [resultado antigo …]"
+            # quando uma volta pedia 2+ leituras e o orçamento apertava.
+            # O `-1` inclui a mensagem do assistente (os argumentos dela).
+            primeira_da_volta = len(self.messages) - 1
 
             for call in calls:
                 call_id, name, raw_arguments = self._read_call(call)
@@ -714,9 +770,11 @@ class Agent:
                     }
                 )
 
-                # Contexto sob controle: só os últimos `tool_keep_full`
-                # resultados ficam inteiros dentro do turno.
-                self._enforce_context()
+            # Contexto sob controle: só os últimos `tool_keep_full` resultados
+            # ficam inteiros dentro do turno — e UMA vez por volta, depois de
+            # todos os resultados dela (compactar no meio da volta, com 2+
+            # chamadas na mesma resposta, apagava irmãs ainda não lidas).
+            self._enforce_context(proteger_desde=primeira_da_volta)
 
             stagnant = stagnant + 1 if sem_novidade else 0
 
