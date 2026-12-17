@@ -3,6 +3,7 @@
 //!
 //! Regra de ouro: erro de ferramenta vira **texto** no historico, nunca `panic`.
 
+pub mod batch;
 pub mod registry;
 pub mod shell;
 pub mod specs;

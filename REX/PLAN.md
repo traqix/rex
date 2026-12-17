@@ -27,13 +27,20 @@ Legenda: ✅ feito neste chassi · ⏳ fase seguinte
   run_command, web_fetch, batch), interceptor de leitura, antecipação, `TurnRunner`, métricas.
 - Critério: `rex selftest` roda turno completo com `ScriptedLlm` e imprime métricas.
 
-## F6 — Casca Tauri ⏳
-- `apps/rex-desktop`: comandos `rex_turn`, `rex_index_status`, `rex_cancel`; progresso por evento.
-- Critério: janela abre, turno roda em thread separada, UI mostra stream de progresso.
+## F6 — Casca Tauri ✅
+- `rex-service` (fora da janela): `TurnService`, cancelamento, `LlmSource`, `TurnReport`.
+- `apps/rex-desktop`: comandos `info`, `index_status`, `run_turn`, `cancel_turn`; evento `turn-event`.
+- `apps/ui`: painel de índice, stream de eventos, métricas, botão parar.
+- Critério: janela abre, turno roda em thread separada, UI mostra stream de progresso. ✅
 
 ## F7 — Próximas fases ⏳
-1. **actionplan** — antecipar *ação* (write/edit + comando de teste) e não só leitura.
-2. **batch com dependência e paralelismo** (`depends_on`, fan-out para `web_fetch`/`run_command`).
+1. **actionplan** ✅ — antecipar *ação* (write/edit + comando de teste) e não só leitura.
+   `rex_agent::actionplan::plan_action` (ADR-014); 7 unit + 3 e2e.
+2. **batch com dependência e paralelismo** ✅ — `id`/`depends_on` + ondas
+   (`plan_waves`), fan-out em `thread::scope` (lotes de 4) para ferramentas de leitura e
+   `run_command`/`web_fetch`; escrita fica sequencial. Recusa ciclo, id repetido,
+   dependência desconhecida e `batch` aninhado como texto (ADR-015); 9 unit em
+   `rex-tools::batch`.
 3. **cache de tool por hash de argumento** (o campo `tool_cache_hits` já existe).
 4. **shell persistente** (PowerShell/`sh` como processo de longa vida) + timeout por comando.
 5. **indexação incremental** com `notify` (watch) e cache em disco (`.rex/index.bin`).

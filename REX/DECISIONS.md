@@ -75,3 +75,32 @@ no máximo 2 URLs, as demais ficam para a ferramenta.
 **Contexto:** dirigindo no escuro, não dava para separar "laço" de "tarefa longa".
 **Decisão:** `TurnMetrics` obrigatório no retorno do turno e log `TURNO ok | voltas=… | tokens=… | metrics={…}`.
 **Consequência:** cada otimização futura é medida antes/depois.
+
+## ADR-014 — Antecipar *ação*, não só leitura (`actionplan`)
+**Contexto:** a antecipação (ADR-002/ADR-012) encurtava a leitura, mas quem decidia o próximo
+passo continuava sendo o LLM: pedido "crie notas.md" gastava 2-3 voltas para o modelo
+descobrir o alvo, escolher `write_file` e depois achar o comando de teste do projeto.
+**Decisão:** `rex_agent::actionplan::plan_action` — determinístico, sem rede e sem LLM — lê o
+verbo do pedido (`crie`/`escreva`/`gere` → criar; `corrija`/`ajuste`/`edite` → editar), resolve
+o alvo por extensão/caminho existente, checa se já existe no disco (escolhe `edit_file` ou
+`write_file`) e propõe o comando de verificação por marcador do projeto (`Cargo.toml` →
+`cargo test`; `package.json` → `npm test`; `pyproject.toml`/`tests/` → `pytest`). Entra em
+`messages[0]` junto do resto, com a orientação de mandar os passos num único `batch`.
+**Consequência:** o pedido de escrita chega pronto à 1ª volta (`metrics.anticipated_actions`,
+`action_target`); pedido só de leitura não recebe plano (não polui prompt). Nada é executado
+sem o modelo mandar: o plano é texto, não efeito colateral.
+
+## ADR-015 — `batch` com dependência e fan-out paralelo
+**Contexto:** o `batch` era um `for` em série: (a) 3 `web_fetch`/`run_command` independentes
+pagavam a soma dos timeouts; (b) não havia como dizer "este passo só vale depois daquele" —
+o modelo precisava de duas voltas para encadear escrita → leitura.
+**Decisão:** cada item de `calls` aceita `id` (default = índice) e `depends_on` (lista de ids).
+`plan_waves` monta ondas por nível de dependência (onda N = 1 + maior onda das dependências) e
+recusa, como texto na própria chamada, `id` repetido, `depends_on` desconhecido, auto-dependência,
+ciclo e `batch` aninhado. Onda com >1 chamada e todas as ferramentas em `PARALLEL_SAFE`
+(`list_files`, `read_file`, `read_files`, `search_text`, `run_command`, `web_fetch`) roda em
+`std::thread::scope` em lotes de `MAX_PARALLEL = 4`; escrita (`write_file`/`edit_file`) mantém a
+onda **sequencial** para não corromper arquivo. A saída continua na ordem original do pedido.
+**Consequência:** três requisições independentes custam 1 tempo de timeout em vez de 3; encadear
+escrita → leitura volta a ser 1 volta do modelo, não 2. O gate de cobertura segue valendo: o
+`read_file` da onda seguinte enxerga o que a escrita anterior gravou porque roda **depois** dela.

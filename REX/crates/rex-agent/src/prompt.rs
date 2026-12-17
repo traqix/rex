@@ -11,7 +11,8 @@ pub fn system_prompt(cfg: &RexConfig) -> String {
          Responda em portugues, curto e objetivo.\n\n\
          REGRAS DE ECONOMIA (cada volta reenvia todo o contexto):\n\
          - A unidade de trabalho e a VOLTA, nao a operacao: use `batch` para varias \
-         chamadas independentes.\n\
+         chamadas independentes (elas rodam EM PARALELO); encadeie passos com \
+         `depends_on: [id]` dentro do mesmo `batch` em vez de gastar outra volta.\n\
          - Nao releia o que ja esta visivel: o prefixo LEITURA BLOQUEADA avisa que a faixa \
          ja foi entregue.\n\
          - Saida grande vem resumida (cabeca + cauda) com o caminho do arquivo bruto.\n\

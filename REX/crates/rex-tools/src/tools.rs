@@ -32,7 +32,7 @@ pub fn dispatch(ctx: &ToolContext, name: &str, args: &serde_json::Value, cov: &C
         "edit_file" => edit_file(ctx, args),
         "run_command" => run_command(ctx, args),
         "web_fetch" => web_fetch(ctx, args, cov),
-        "batch" => batch(ctx, args, cov),
+        "batch" => crate::batch::run(ctx, args, cov),
         other => ToolOutput::failure(other, "ferramenta desconhecida"),
     }
 }
@@ -454,33 +454,4 @@ fn web_fetch(ctx: &ToolContext, args: &serde_json::Value, cov: &Coverage) -> Too
     }
 }
 
-fn batch(ctx: &ToolContext, args: &serde_json::Value, cov: &Coverage) -> ToolOutput {
-    let calls = args.get("calls").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-    if calls.is_empty() {
-        return ToolOutput::failure("batch", "argumento 'calls' obrigatorio (lista nao vazia)");
-    }
-    let mut out = String::new();
-    let mut grants = Vec::new();
-    let mut novelty = false;
-    let mut action = false;
-    for (i, call) in calls.iter().enumerate() {
-        let tool = call.get("tool").and_then(|v| v.as_str()).unwrap_or("");
-        let inner = call.get("args").cloned().unwrap_or(serde_json::json!({}));
-        if tool == "batch" {
-            out.push_str(&format!("--- [{i}] batch ---\nbatch aninhado recusado\n\n"));
-            continue;
-        }
-        let res = dispatch(ctx, tool, &inner, cov);
-        out.push_str(&format!("--- [{i}] {tool} ---\n{}\n\n", res.content));
-        grants.extend(res.grants);
-        novelty |= res.novelty;
-        action |= res.action;
-    }
-    ToolOutput {
-        content: truncate_chars(&out, ctx.cfg.max_result_chars).to_string(),
-        grants,
-        novelty,
-        action,
-        blocked: false,
-    }
-}
+// O `batch` (ondas + paralelismo) vive em `crate::batch` (ADR-015).

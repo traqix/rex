@@ -68,6 +68,8 @@ fn todos_os_eventos() -> Vec<TurnEvent> {
             chars: 10,
             files: 1,
             web: 0,
+            actions: 2,
+            target: Some("notas.md".into()),
         },
         TurnEvent::RoundStarted { round: 1 },
         TurnEvent::Compacted { dropped: 2 },

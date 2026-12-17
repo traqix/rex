@@ -63,7 +63,7 @@ impl ShellOutput {
 }
 
 /// Porta de execução de comando. Implementação em `rex-tools::shell`.
-pub trait ShellRunner {
+pub trait ShellRunner: Send + Sync {
     fn run(&self, command: &str, cwd: &Path, timeout_ms: u64) -> RexResult<ShellOutput>;
 }
 

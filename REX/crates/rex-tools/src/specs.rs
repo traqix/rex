@@ -113,7 +113,7 @@ pub fn tool_specs() -> Vec<ToolSchema> {
         },
         ToolSchema {
             name: "batch".into(),
-            description: "Executa VARIAS ferramentas independentes numa unica chamada (economiza voltas).".into(),
+            description: "Executa VARIAS ferramentas numa unica chamada (economiza voltas). Chamadas sem depends_on rodam em PARALELO na mesma onda; quem depende de outra espera a onda dela. Nao use para o que depende do resultado de outra chamada - use depends_on.".into(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -122,8 +122,14 @@ pub fn tool_specs() -> Vec<ToolSchema> {
                         "items": {
                             "type": "object",
                             "properties": {
+                                "id": {"type": "string", "description": "nome da chamada (para depends_on)"},
                                 "tool": {"type": "string"},
-                                "args": {"type": "object"}
+                                "args": {"type": "object"},
+                                "depends_on": {
+                                    "type": "array",
+                                    "items": {"type": "string"},
+                                    "description": "ids que precisam terminar antes"
+                                }
                             },
                             "required": ["tool"]
                         }

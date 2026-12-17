@@ -32,6 +32,10 @@ pub struct Metrics {
     pub anticipated_chars: usize,
     pub anticipated_files: usize,
     pub anticipated_web: usize,
+    /// Passos de acao antecipados (write/edit + comando de teste).
+    pub anticipated_actions: usize,
+    /// Alvo resolvido pelo plano de acao.
+    pub action_target: Option<String>,
 }
 
 /// Como o turno terminou.
@@ -93,6 +97,8 @@ impl Agent {
         metrics.anticipated_chars = ant.chars;
         metrics.anticipated_files = ant.files.len();
         metrics.anticipated_web = ant.web_urls.len();
+        metrics.anticipated_actions = ant.action_steps.len();
+        metrics.action_target = ant.action_target.clone();
 
         let mut system = system_prompt(&self.cfg);
         if !ant.is_empty() {
@@ -115,6 +121,8 @@ impl Agent {
             chars: metrics.anticipated_chars,
             files: metrics.anticipated_files,
             web: metrics.anticipated_web,
+            actions: metrics.anticipated_actions,
+            target: metrics.action_target.clone(),
         });
 
         loop {

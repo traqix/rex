@@ -9,7 +9,15 @@
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TurnEvent {
     /// A antecipacao deterministica terminou (sem gasto de volta).
-    Anticipated { chars: usize, files: usize, web: usize },
+    Anticipated {
+        chars: usize,
+        files: usize,
+        web: usize,
+        /// Passos de acao ja prontos (write/edit + verificacao).
+        actions: usize,
+        /// Arquivo-alvo resolvido pelo plano de acao (`None` = nenhum).
+        target: Option<String>,
+    },
     /// Comecou uma volta: a chamada ao modelo esta para sair.
     RoundStarted { round: u32 },
     /// A compactacao estigou resultados antigos.

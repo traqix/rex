@@ -1,15 +1,18 @@
 //! Antecipacao deterministica: o que o pedido ja nomeia entra no contexto **antes** do LLM.
 //!
-//! Tres fontes, nesta ordem de prioridade (ADR-002):
+//! Quatro fontes, nesta ordem de prioridade (ADR-002, ADR-013):
 //! 1. arquivos citados no pedido, materializados inteiros (`messages[0]`, imune a compactacao);
 //! 2. plano do indice (mapa, outline, simbolos, busca lexical);
-//! 3. `webplan` - URLs citadas no pedido, baixadas e limpas.
+//! 3. `webplan` - URLs citadas no pedido, baixadas e limpas;
+//! 4. `actionplan` - intencao de escrita: passos prontos + comando de teste do projeto.
 
 use rex_core::keys::file_key;
 use rex_core::{Grant, RexConfig};
 use rex_index::index::Index;
 use rex_index::planner::ContextPlanner;
 use rex_web::plan::plan_web;
+
+use crate::actionplan::plan_action;
 
 /// Bloco pronto para entrar em `messages[0]` + grants de cobertura.
 #[derive(Debug, Clone, Default)]
@@ -18,6 +21,10 @@ pub struct Anticipation {
     pub grants: Vec<Grant>,
     pub files: Vec<String>,
     pub web_urls: Vec<String>,
+    /// Passos de acao antecipados (write/edit + verificacao).
+    pub action_steps: Vec<String>,
+    /// Arquivo-alvo resolvido pelo plano de acao.
+    pub action_target: Option<String>,
     pub chars: usize,
 }
 
@@ -60,6 +67,14 @@ pub fn anticipate(index: &Index, cfg: &RexConfig, query: &str) -> Anticipation {
         out.text.push_str(&web.text);
         out.web_urls = web.urls.clone();
         out.grants.extend(web.grants.clone());
+    }
+
+    // 3) plano de acao (write/edit + verificacao) - nao consome rede nem volta
+    let action = plan_action(cfg, query);
+    if !action.is_empty() {
+        out.text.push_str(&action.text);
+        out.action_steps = action.steps.clone();
+        out.action_target = action.target.clone();
     }
 
     out.chars = out.text.chars().count();

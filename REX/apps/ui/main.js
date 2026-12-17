@@ -16,7 +16,8 @@ function line(text, cls) {
 function describe(ev) {
   switch (ev.kind) {
     case "anticipated":
-      return `antecipação: ${ev.chars} chars, ${ev.files} arquivo(s), ${ev.web} url(s)`;
+      return `antecipação: ${ev.chars} chars, ${ev.files} arquivo(s), ${ev.web} url(s)` +
+        (ev.actions ? `, ${ev.actions} passo(s) de ação${ev.target ? ` → ${ev.target}` : ""}` : "");
     case "round_started":
       return `volta ${ev.round}`;
     case "compacted":
