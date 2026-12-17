@@ -16,13 +16,16 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import logging
 import os
 import sys
+import threading
 import time
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import IO, Any
 
-from ..agent import Agent, build_system_prompt
+from ..agent import Agent, brief, build_system_prompt
 from ..bus import Channel
 from ..config import Config
 from ..llm import OpenRouterLLM
@@ -36,6 +39,7 @@ from .protocol import (
     MSG_JOB,
     MSG_PING,
     MSG_PONG,
+    MSG_PROGRESS,
     MSG_READY,
     MSG_RESULT,
     MSG_SHUTDOWN,
@@ -110,6 +114,46 @@ def load_plugin(path: Path):
     return module
 
 
+def setup_worker_logging(workspace: Path) -> logging.Logger:
+    """Log do worker no MESMO arquivo do serviço — só arquivo, nunca console.
+
+    O stdout do worker é o protocolo JSON-lines: um handler de console ali
+    quebraria a conversa com o supervisor. Escrevendo no arquivo, o
+    `ANDAMENTO ...` de cada passo do turno aparece em tempo real no
+    `.mini-harness/logs/agent.log`, que é onde dá para acompanhar o que o
+    agente está fazendo.
+    """
+    logger = logging.getLogger("harness.worker")
+    logger.setLevel(logging.DEBUG)
+    logger.handlers.clear()
+    logger.propagate = False
+
+    log_dir = Path(workspace) / ".mini-harness" / "logs"
+
+    try:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        handler: logging.Handler = RotatingFileHandler(
+            log_dir / "agent.log",
+            maxBytes=5 * 1024 * 1024,
+            backupCount=3,
+            encoding="utf-8",
+        )
+    except OSError:  # sem log não impedir o trabalho
+        logger.addHandler(logging.NullHandler())
+        return logger
+
+    handler.setFormatter(
+        logging.Formatter(
+            "%(asctime)s | %(levelname)-8s | %(message)s",
+            datefmt="%Y-%m-%d %H:%M:%S",
+        )
+    )
+    handler.setLevel(logging.DEBUG)
+    logger.addHandler(handler)
+
+    return logger
+
+
 def configure_stdio() -> None:
     """Garante UTF-8 no protocolo (o supervisor lê e escreve UTF-8)."""
     for stream in (sys.stdin, sys.stdout, sys.stderr):
@@ -175,6 +219,174 @@ class FakeLLM:
             "content": f"echo: {first_line} | sys:{tag}",
             "usage": usage,
         }
+
+
+# Nome legível de cada ferramenta: o chat mostra isto enquanto o turno roda
+# ("leu harness/mini_harness/shell.py"), não só "trabalhando há Ns".
+TOOL_VERB_NOW: dict[str, str] = {
+    "list_files": "listando",
+    "read_file": "lendo",
+    "write_file": "escrevendo",
+    "edit_file": "editando",
+    "create_directory": "criando pasta",
+    "run_command": "executando comando",
+    "send_message": "mandando mensagem",
+    "read_messages": "lendo mensagens do canal",
+}
+
+TOOL_VERB_DONE: dict[str, str] = {
+    "list_files": "listou",
+    "read_file": "leu",
+    "write_file": "escreveu",
+    "edit_file": "editou",
+    "create_directory": "criou a pasta",
+    "run_command": "executou comando",
+    "send_message": "mandou mensagem",
+    "read_messages": "leu mensagens do canal",
+}
+
+
+def tool_target(name: str, arguments: dict[str, Any] | None) -> str:
+    """O alvo da ferramenta (arquivo, comando, destinatários) em uma linha."""
+    args = arguments or {}
+
+    for key in ("path", "command", "content"):
+        value = args.get(key)
+
+        if key == "content":
+            continue  # conteúdo não diz o QUE está sendo feito; o path sim
+
+        if isinstance(value, str) and value.strip():
+            return brief(value, 70)
+
+    to = args.get("to")
+
+    if isinstance(to, (list, tuple)) and to:
+        return brief(", ".join(str(item) for item in to), 70)
+
+    return ""
+
+
+def tool_text(name: str, target: str, *, done: bool = False, took: float | None = None) -> str:
+    """Frase curta do passo: 'ler lendo X' / 'leu X (0.2s)'."""
+    verb = TOOL_VERB_DONE.get(name, name) if done else TOOL_VERB_NOW.get(name, name)
+    text = f"{verb} {target}".strip()
+
+    if done and took is not None:
+        text += f" ({took:.1f}s)"
+
+    return text
+
+
+class Progress:
+    """Andamento do turno: vai para o protocolo (o cliente mostra) e para o log.
+
+    Sem isso o turno era uma caixa preta: o chat só mostrava "trabalhando há Ns"
+    e o log ficava mudo entre `turno inicio` e `turno ok`.
+    """
+
+    def __init__(
+        self,
+        emit=None,
+        *,
+        logger=None,
+        agent: str = "",
+        counter: list[int] | None = None,
+    ) -> None:
+        self._emit = emit
+        self._logger = logger
+        self._agent = agent
+        # Cronômetro por ferramenta: nome -> (início, alvo)
+        self._started: dict[str, tuple[float, str]] = {}
+        # Contador compartilhado entre os agentes da equipe (`seq` ordena).
+        self._counter = counter if counter is not None else [0]
+
+    def child(self, agent: str) -> "Progress":
+        """Mesma saída, marcada com o nome do agente (equipe)."""
+        return Progress(
+            self._emit,
+            logger=self._logger,
+            agent=agent,
+            counter=self._counter,
+        )
+
+    def send(
+        self,
+        stage: str,
+        *,
+        text: str | None = None,
+        log: str | None = None,
+        **info: Any,
+    ) -> None:
+        # `text` é a frase curta que aparece no chat; `log` é o detalhe maior
+        # que vai para o arquivo de log.
+        short = text or log or stage
+
+        if self._emit is not None:
+            self._counter[0] += 1
+            payload: dict[str, Any] = {
+                "type": MSG_PROGRESS,
+                "stage": stage,
+                "agent": self._agent,
+                # `text` é o rótulo curto que o serviço mostra no /status.
+                "text": short,
+                "seq": self._counter[0],
+            }
+            payload.update(info)
+
+            try:
+                self._emit(payload)
+            except Exception:  # progresso nunca derruba o turno
+                pass
+
+        if self._logger is not None:
+            self._logger.info(
+                "ANDAMENTO%s | %s",
+                f" [{self._agent}]" if self._agent else "",
+                log or short,
+            )
+
+    # -- ganchos usados pelo Agent/Team ---------------------------------
+
+    def iteration(self, number: int) -> None:
+        self.send(
+            "llm",
+            iteration=number,
+            text=f"pensando (iteração {number})",
+        )
+
+    def tool_start(self, name: str, arguments: dict[str, Any] | None = None) -> None:
+        target = tool_target(name, arguments)
+        self._started[name] = (time.time(), target)
+        self.send(
+            "tool",
+            name=name,
+            target=target,
+            text=tool_text(name, target),
+            log=f"{name} inicio | alvo={target or '-'} | args={brief(arguments or {}, 120)}",
+        )
+
+    def tool_done(self, name: str, result: str) -> None:
+        started, target = self._started.pop(name, (time.time(), ""))
+        took = round(time.time() - started, 1)
+        texto = tool_text(name, target, done=True, took=took)
+        detail = brief(result, 120)
+        self.send(
+            "tool_done",
+            name=name,
+            target=target,
+            detail=detail,
+            took=took,
+            text=texto,
+            log=f"{texto} | resultado={detail}",
+        )
+
+    def round_start(self, agent: str, round_no: int) -> None:
+        self.child(agent).send(
+            "round",
+            round=round_no,
+            log=f"entra na rodada {round_no}",
+        )
 
 
 class Runner:
@@ -308,13 +520,17 @@ class Runner:
         return value if value > 0 else None
 
     def _handle_team(
-        self, job: dict[str, Any], specs: tuple[AgentSpec, ...]
+        self,
+        job: dict[str, Any],
+        specs: tuple[AgentSpec, ...],
+        progress: Progress | None = None,
     ) -> dict[str, Any]:
         options = job.get("options") or {}
         auto = bool(options.get("auto", False))
         allow_dangerous = bool(options.get("allow_dangerous", False))
         model = (options.get("model") or "").strip() or None
         events: list[dict[str, Any]] = []
+        progress = progress or Progress()
 
         def on_tool_result(who: str, tool: str, result: str) -> None:
             events.append(
@@ -349,6 +565,7 @@ class Runner:
             bus=channel,
             histories=job.get("histories") or {},
             history_limit=self.config.history_limit,
+            on_progress=progress,
         )
 
         previous_last_id = channel.last_id
@@ -401,11 +618,14 @@ class Runner:
             "worker_pid": os.getpid(),
         }
 
-    def handle(self, job: dict[str, Any]) -> dict[str, Any]:
+    def handle(
+        self, job: dict[str, Any], progress: Progress | None = None
+    ) -> dict[str, Any]:
+        progress = progress or Progress()
         specs = self.team_specs()
 
         if specs:
-            return self._handle_team(job, specs)
+            return self._handle_team(job, specs, progress)
 
         options = job.get("options") or {}
         auto = bool(options.get("auto", False))
@@ -431,19 +651,25 @@ class Runner:
 
         toolbox = ToolBox(workspace, shell, allowed=self.allowed_tools())
 
+        def on_tool_result(name: str, result: str) -> None:
+            progress.tool_done(name, result)
+            events.append(
+                {
+                    "type": "tool",
+                    "name": name,
+                    "result": str(result)[:2000],
+                }
+            )
+
         agent = Agent(
             self._llm_for(model),
             toolbox,
             self.system_prompt(),
             max_turns=self.config.max_turns,
             max_tokens=self.config.max_tokens,
-            on_tool_result=lambda name, result: events.append(
-                {
-                    "type": "tool",
-                    "name": name,
-                    "result": str(result)[:2000],
-                }
-            ),
+            on_tool_result=on_tool_result,
+            on_iteration=progress.iteration,
+            on_tool_call=progress.tool_start,
         )
 
         # O modelo vê só as últimas `history_limit` mensagens do chat; o
@@ -473,12 +699,18 @@ def serve(
     runner: Runner,
     *,
     ready_info: dict[str, Any] | None = None,
+    logger: Any = None,
 ) -> int:
     """Loop do protocolo: uma linha JSON por mensagem."""
 
+    write_lock = threading.Lock()
+
     def emit(payload: dict[str, Any]) -> None:
-        stdout.write(encode(payload) + "\n")
-        stdout.flush()
+        # `Progress` pode ser chamado de outra thread (threads da equipe):
+        # sem lock, duas linhas podiam sair intercaladas e quebrar o JSON-lines.
+        with write_lock:
+            stdout.write(encode(payload) + "\n")
+            stdout.flush()
 
     info: dict[str, Any] = {"pid": os.getpid()}
     if ready_info:
@@ -505,9 +737,32 @@ def serve(
             break
 
         elif kind == MSG_JOB:
+            inicio = time.time()
+
+            if logger is not None:
+                logger.info(
+                    "WORKER TURNO inicio | job=%s | msg=%s",
+                    str(payload.get("id"))[:8],
+                    brief(payload.get("message"), 120),
+                )
+
             try:
-                emit(runner.handle(payload))
+                progress = Progress(emit, logger=logger)
+                resultado = runner.handle(payload, progress)
+
+                if logger is not None:
+                    logger.info(
+                        "WORKER TURNO fim em %.1fs | ok=%s | reply=%s",
+                        time.time() - inicio,
+                        resultado.get("ok"),
+                        brief(resultado.get("reply"), 120),
+                    )
+
+                emit(resultado)
             except Exception as exc:
+                if logger is not None:
+                    logger.error("WORKER TURNO falhou: %s: %s", type(exc).__name__, exc)
+
                 emit(
                     {
                         "type": MSG_RESULT,
@@ -591,6 +846,7 @@ def main(argv: list[str] | None = None) -> int:
             "model": "fake" if args.llm == "fake" else config.model,
             "llm": args.llm,
         },  # noqa: E501
+        logger=setup_worker_logging(Path(args.workspace)),
     )
 
 

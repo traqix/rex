@@ -24,6 +24,7 @@ from .protocol import (
     MSG_JOB,
     MSG_PING,
     MSG_PONG,
+    MSG_PROGRESS,
     MSG_READY,
     MSG_RESULT,
     MSG_SHUTDOWN,
@@ -37,6 +38,10 @@ IGNORED_PARTS = frozenset({"__pycache__", ".git", ".mini-harness", ".pytest_cach
 WATCHED_SUFFIXES = frozenset(
     {".py", ".json", ".toml", ".ini", ".txt", ".md", ".yaml", ".yml"}
 )
+
+# Quantos passos do turno ficam disponíveis em `/status` (o cliente imprime
+# os novos pelo `seq`; é só o andamento, não o histórico).
+MAX_PROGRESS_STEPS = 40
 
 
 class WorkerError(RuntimeError):
@@ -116,6 +121,11 @@ class WorkerProcess:
         self.ready: dict[str, Any] | None = None
         self.started_at: float | None = None
 
+        # Andamento do turno (lista, não só o último): o cliente usa `seq`
+        # para imprimir cada passo novo ("leu X", "escreveu Y") sem repetir.
+        self._progress_lock = threading.Lock()
+        self._progress: list[dict[str, Any]] = []
+
     # ------------------------------------------------------------------
     # Leitura em threads (pipes não têm select no Windows)
     # ------------------------------------------------------------------
@@ -126,11 +136,37 @@ class WorkerProcess:
                 if not line.strip():
                     continue
                 try:
-                    self._messages.put(decode(line))
+                    message = decode(line)
                 except ProtocolError as exc:
                     self._messages.put({"type": MSG_ERROR, "error": str(exc)})
+                    continue
+
+                if message.get("type") == MSG_PROGRESS:
+                    # Andamento não entra na fila de respostas: guarda na lista
+                    # para `status()` (o cliente imprime os passos novos) e
+                    # segue lendo.
+                    with self._progress_lock:
+                        self._progress.append(message)
+                        del self._progress[:-MAX_PROGRESS_STEPS]
+                    continue
+
+                self._messages.put(message)
         finally:
             self._messages.put({"type": MSG_EOF})
+
+    def last_progress(self) -> dict[str, Any] | None:
+        """Último andamento do turno (para diagnóstico no `/status`)."""
+        with self._progress_lock:
+            return dict(self._progress[-1]) if self._progress else None
+
+    def progress_steps(self) -> list[dict[str, Any]]:
+        """Todos os passos do turno em andamento (o cliente imprime os novos)."""
+        with self._progress_lock:
+            return [dict(item) for item in self._progress]
+
+    def clear_progress(self) -> None:
+        with self._progress_lock:
+            self._progress = []
 
     def _pump_stderr(self, stream) -> None:
         for line in stream:
@@ -509,6 +545,7 @@ class WorkerManager:
         with self._job_lock:
             self._cancel_requested.clear()
             worker = self._ensure_worker()
+            worker.clear_progress()  # andamento do turno anterior não vale mais
             self._mark_running(job_id, session)
 
             try:
@@ -644,6 +681,8 @@ class WorkerManager:
                     "id": running.get("id"),
                     "session": running.get("session"),
                     "elapsed": round(time.time() - running["started_at"], 2),
+                    "progress": (worker.last_progress() if worker else None),
+                    "steps": (worker.progress_steps() if worker else []),
                 }
                 if running
                 else None

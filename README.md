@@ -133,8 +133,8 @@ MINI-HARNESS/
    │     ├─ manager.py       WorkerManager, WorkerPool, WorkerProcess, Watcher, scan_paths
    │     └─ server.py        FastAPI: sessões, mensagens, status, reload, cancel
    ├─ tests/
-   │  ├─ test_mini_harness.py   72 testes
-   │  ├─ test_service.py        85 testes
+   │  ├─ test_mini_harness.py   78 testes
+   │  ├─ test_service.py        95 testes
    │  ├─ test_team.py           40 testes
    │  ├─ test_packaging.py       9 testes (requirements/.env.example/README/pyproject/CI)
    │  ├─ test_chatinput.py      23 testes (paste, cerca, continuação, Ctrl+C)
@@ -257,7 +257,7 @@ O banner do cliente mostra `Serviço`, `Sessão` e `Workspace: <caminho> (git: <
 
 A linha `Modo:` diz se os comandos comuns estão liberados. Sem `--auto`, o cliente **herda o padrão do serviço** (`HARNESS_AUTO_APPROVE`, lido em `/status`) e mostra `Modo: AUTO (padrão do serviço: HARNESS_AUTO_APPROVE)`; quando bloqueado, mostra `Modo: CONFIRMAÇÃO (comandos bloqueados)`. O `/auto on|off` do prompt sempre manda e vale só para aquele chat.
 
-Enquanto um turno roda, o chat mostra `… trabalhando há Ns (Ctrl+C cancela)` a cada 5 s; **Ctrl+C cancela o turno no serviço** (`POST /sessions/{id}/cancel`) em vez de fechar o chat. Ao fim, se o provedor informar, aparece `· uso: X tokens (prompt A / completion B)`.
+Enquanto um turno roda, o chat mostra **o que o agente está fazendo**, a cada 2,5 s: cada passo novo do worker sai como uma linha (`· pensando (iteração 2)`, `· lendo harness/mini_harness/shell.py`, `· leu shell.py (0.1s)`, `· escreveu nota.txt (0.0s)`, `· executou comando Write-Output 'ola' (0.5s)`); quando não há passo novo, aparece o cronômetro `… trabalhando há Ns · <último passo> (Ctrl+C cancela)` — é o que mostra que o turno está vivo mesmo durante uma chamada longa ao modelo. **Ctrl+C cancela o turno no serviço** (`POST /sessions/{id}/cancel`) em vez de fechar o chat. Ao fim, se o provedor informar, aparece `· uso: X tokens (prompt A / completion B)`.
 
 ### Entrada multi-linha e paste
 
@@ -414,7 +414,7 @@ O que **não** é recarregado: o processo do serviço (código de `server.py`/`m
 | Método | Rota | Resposta |
 |---|---|---|
 | `GET` | `/health` | `{"status": "ok" \| "degraded", "worker": {...}}` |
-| `GET` | `/status` | `alive`, `pid`, `worker_started_at`, `service_uptime`, `workspace`, `reloads`, `retries`, `last_reload_at`, `last_error`, `plugin`, `model`, `job` (`{"id", "session", "elapsed"}` ou `null`), `max_workers`, `workers` (`[{slot, pid, alive, plugin, model, job}]`), `auto_approve` (padrão de `HARNESS_AUTO_APPROVE` que o cliente usa) |
+| `GET` | `/status` | `alive`, `pid`, `worker_started_at`, `service_uptime`, `workspace`, `reloads`, `retries`, `last_reload_at`, `last_error`, `plugin`, `model`, `job` (`{"id", "session", "elapsed", "progress", "steps"}` ou `null`), `max_workers`, `workers` (`[{slot, pid, alive, plugin, model, job}]`), `auto_approve` (padrão de `HARNESS_AUTO_APPROVE` que o cliente usa) |
 | `POST` | `/reload?wait=N` | `200 {"reloaded": true, "pid": ..., "duration": ...}`; `409` com `detail` (`busy: true` se havia turno em andamento e `wait` esgotou, ou o erro do código novo) |
 | `POST` | `/sessions` | `201 {"session_id": "..."}` |
 | `GET` | `/sessions` | `{"sessions": [...]}` |
@@ -426,7 +426,7 @@ O que **não** é recarregado: o processo do serviço (código de `server.py`/`m
 
 Códigos de erro de `/messages`: `404` sessão inexistente, `422` mensagem vazia, `502` turno não concluído (o `detail` traz a causa real, ex.: `llm_error: Falha ao consultar o modelo: 401 ...`), `503` worker indisponível, `504` tempo esgotado (`HARNESS_TURN_TIMEOUT`), `409` turno cancelado.
 
-`/health` e `/status` respondem na hora mesmo com turno longo rodando — trazem também `"job": {"id", "session", "elapsed"}` quando há turno em andamento (o `elapsed` é o que o cliente usa no heartbeat) e, com `--workers N`, a lista `workers` com o estado de cada slot (pid, plugin, model, job).
+`/health` e `/status` respondem na hora mesmo com turno longo rodando — trazem também `"job": {"id", "session", "elapsed", "progress", "steps"}` quando há turno em andamento (o `elapsed` é o cronômetro do chat e `steps` são os passos já executados — `{"text": "escreveu nota.txt (0.0s)", "seq": 4}`, até 40; o cliente imprime só os que ainda não viu) e, com `--workers N`, a lista `workers` com o estado de cada slot (pid, plugin, model, job).
 
 Exemplos em PowerShell:
 
@@ -474,7 +474,7 @@ Invoke-Expression/iex, Start-Process, curl|wget | iex/powershell
 
 ```powershell
 cd C:\Users\Vaio\Downloads\MINI-HARNESS\harness
-python -m pytest -q          # 240 testes (+1 live, pulado por padrão)
+python -m pytest -q          # 245 testes (+1 live, pulado por padrão)
 python -m pytest -q tests\test_team.py
 $env:HARNESS_LIVE = "1"; python -m pytest -q -m live   # chama o OpenRouter real (gasta tokens)
 ```
@@ -487,7 +487,7 @@ que executam PowerShell/git de verdade; o teste `live` fica fora do CI (gasta to
 | Arquivo | Testes | Cobre |
 |---|---|---|
 | `tests/test_mini_harness.py` | 78 | workspace, toolbox, shell/política (inclusive negativa explicada, comando vazio e `HARNESS_AUTO_APPROVE`), agente (inclusive **sem limite** de iterações), config, adaptador LLM, CLI/REPL |
-| `tests/test_service.py` | 90 | protocolo, worker em memória, plugin, `WorkerManager` real (subprocesso), watcher/debounce, API via `TestClient`, hot reload fim a fim, canal persistente, uso de tokens, histórico limitado (agente, equipe e payload do job, com alinhamento), `allow_dangerous`, negativa explicada por política, `auto_approve` no `/status` e herança do modo pelo cliente, modelo por turno, `/health`+`/reload` sem travar em turno longo, `reload_when_idle`, morte no meio do turno → repete 1× (`retries`), morte sempre → não entra em laço, timeout sem retry e worker morto direto, cancelamento por sessão (não mata turno de outra; 409 e histórico intacto; sessão segue usável) e Ctrl+C no cliente, persistência das sessões em disco, heartbeat/retry do cliente, log do serviço em arquivo (subprocesso real), **pool `--workers N`: 2 workers em paralelo (tempo), cancel só na sessão certa, reload de todos os slots, status agregado via HTTP, `kill_worker`**, **`--version` nos 4 entrypoints**, **resumo de git (`git_summary`) e banner com workspace/git** |
+| `tests/test_service.py` | 95 | protocolo, worker em memória, plugin, `WorkerManager` real (subprocesso), watcher/debounce, API via `TestClient`, hot reload fim a fim, canal persistente, uso de tokens, histórico limitado (agente, equipe e payload do job, com alinhamento), `allow_dangerous`, negativa explicada por política, `auto_approve` no `/status` e herança do modo pelo cliente, **andamento do turno (passos `progress` do worker, `job.steps` no `/status`, impressão no chat sem repetir)**, modelo por turno, `/health`+`/reload` sem travar em turno longo, `reload_when_idle`, morte no meio do turno → repete 1× (`retries`), morte sempre → não entra em laço, timeout sem retry e worker morto direto, cancelamento por sessão (não mata turno de outra; 409 e histórico intacto; sessão segue usável) e Ctrl+C no cliente, persistência das sessões em disco, heartbeat/retry do cliente, log do serviço em arquivo (subprocesso real), **pool `--workers N`: 2 workers em paralelo (tempo), cancel só na sessão certa, reload de todos os slots, status agregado via HTTP, `kill_worker`**, **`--version` nos 4 entrypoints**, **resumo de git (`git_summary`) e banner com workspace/git** |
 | `tests/test_team.py` | 40 | canal (todos/subconjunto/cursor/erros), serialização do canal, memória por agente, ferramentas de canal, orquestração de equipe, integração com worker/serviço |
 | `tests/test_chatinput.py` | 23 | **entrada do chat**: paste multi-linha vira uma mensagem só (nos dois REPLs), bloco com cerca `"""`/`'''`/```` ``` ```` (fechar só com a mesma, truncar se não fechar), continuação com `\`, comando colado não é comando, Ctrl+C cancela a linha sem fechar o chat, EOF encerra, detector com erro/fora de console cai para linha a linha |
 | `tests/test_live.py` | 1 | opcional (`HARNESS_LIVE=1`): 1 chamada real ao provedor + `usage` |
@@ -557,7 +557,7 @@ Detalhes de formato: resultados multi-linha de ferramenta são **achatados em um
 
 - **Sem limite por padrão**: iterações do agente (`max_turns`) e rodadas da equipe (`max_rounds`) são ilimitadas. Dois agentes que insistem em responder um ao outro podem não terminar nunca — defina `--max-turns`/`--max-rounds`/`MAX_ROUNDS`/`HARNESS_MAX_TURNS` quando quiser um teto.
 - **Sessões persistidas em JSON, mas não há banco**: cada sessão vira `<workspace>/.mini-harness/sessions/<id>.json` (chat + canal + memória dos agentes) a cada turno; o `service.py` recarrega esses arquivos ao subir. Escrita atômica (arquivo `.tmp` + replace); falha de escrita é ignorada para não derrubar o serviço.
-- **Sem streaming token a token**: o turno só devolve a resposta no fim; o que existe é o heartbeat a cada 5 s e o cancelamento por Ctrl+C.
+- **Sem streaming token a token**: o turno só devolve a resposta no fim. O que existe é o **andamento por passo** (o worker manda `progress` no protocolo, o `/status` expõe em `job.steps`, o chat imprime cada passo novo) e o cancelamento por Ctrl+C. O texto do modelo não aparece enquanto é gerado.
 - **Memória por agente é limitada a `HARNESS_HISTORY_LIMIT` mensagens** (padrão 40; `MAX_AGENT_HISTORY` é só o padrão de `Team`), só `user`/`assistant`; chamadas de ferramenta não são reexecutadas nem guardadas. No agente único, o modelo recebe as últimas `HARNESS_HISTORY_LIMIT` mensagens do chat e o **payload serviço→worker já sai cortado** (alinhado para começar em `user`) — o histórico completo continua visível em `/history` e no JSON da sessão (que cresce sem teto; `/clear` zera).
 - **Worker sem estado**: sessões, canal e histórico ficam na memória do serviço.
 - **Sem autenticação** na API HTTP (pensada para `127.0.0.1`).

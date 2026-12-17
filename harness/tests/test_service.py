@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from mini_harness.client import ServiceClient, ServiceError, chat_repl
+from mini_harness.client import ProgressPrinter, ServiceClient, ServiceError, chat_repl
 from mini_harness.config import Config
 from mini_harness.service.manager import (
     ReloadResult,
@@ -38,6 +38,7 @@ from mini_harness.service.protocol import (
     MSG_ERROR,
     MSG_JOB,
     MSG_PONG,
+    MSG_PROGRESS,
     MSG_READY,
     MSG_RESULT,
     ProtocolError,
@@ -45,7 +46,14 @@ from mini_harness.service.protocol import (
     encode,
 )
 from mini_harness.service.server import SessionStore, create_app
-from mini_harness.service.worker import FakeLLM, PluginError, Runner, load_plugin, serve
+from mini_harness.service.worker import (
+    FakeLLM,
+    PluginError,
+    Progress,
+    Runner,
+    load_plugin,
+    serve,
+)
 from mini_harness.shell import DENIED_AUTO_OFF, DENIED_DANGEROUS, Shell
 from mini_harness.tools import ToolBox
 from mini_harness.workspace import Workspace
@@ -84,11 +92,15 @@ class FakeRunner:
     def __init__(self) -> None:
         self.jobs: list[dict] = []
 
-    def handle(self, job: dict) -> dict:
+    def handle(self, job: dict, progress=None) -> dict:
         self.jobs.append(job)
 
         if job.get("message") == "explode":
             raise RuntimeError("boom")
+
+        if progress is not None and job.get("message") == "progresso":
+            progress.send("llm", text="pensando (iteração 1)")
+            progress.send("tool_done", text="escreveu saida.txt (0.1s)", name="write_file")
 
         return {
             "type": MSG_RESULT,
@@ -2396,3 +2408,180 @@ def test_cliente_com_auto_explicito_ignora_o_padrao_do_servico():
 
     assert chat_repl(stub, auto=False, read=lambda prompt: next(entradas), out=lambda m: None) == 0
     assert [envio["auto"] for envio in stub.sent] == [False]
+
+
+
+# ----------------------------------------------------------------------
+# Andamento do turno (o que o chat mostra em vez de só "trabalhando há Ns")
+# ----------------------------------------------------------------------
+
+def test_progress_emite_passos_legiveis_do_que_o_agente_faz(tmp_path, monkeypatch):
+    llm = RecordingLLM(
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {
+                        "name": "write_file",
+                        "arguments": json.dumps({"path": "novo.txt", "content": "oi"}),
+                    },
+                }
+            ],
+        },
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "c2",
+                    "type": "function",
+                    "function": {
+                        "name": "read_file",
+                        "arguments": json.dumps({"path": "novo.txt"}),
+                    },
+                }
+            ],
+        },
+        {"role": "assistant", "content": "pronto"},
+    )
+    _register_llm(monkeypatch, "_svc_andamento", llm)
+    plugin = _llm_plugin(tmp_path, "_svc_andamento", file_name="_svc_andamento.py")
+    runner = Runner(workspace=tmp_path, config=_cfg(tmp_path), plugin_path=plugin)
+
+    vistos: list[dict] = []
+    runner.handle(
+        {"id": "j1", "message": "escreva", "history": [], "options": {"auto": True}},
+        Progress(vistos.append),
+    )
+
+    textos = [item["text"] for item in vistos]
+    assert any(texto.startswith("pensando") for texto in textos)
+    assert any("escreveu novo.txt" in texto for texto in textos)
+    assert any("leu novo.txt" in texto for texto in textos)
+
+    seqs = [item["seq"] for item in vistos]
+    assert seqs == sorted(seqs) and len(set(seqs)) == len(seqs)
+    assert (tmp_path / "novo.txt").read_text(encoding="utf-8") == "oi"
+
+
+def test_serve_manda_progresso_antes_do_resultado():
+    messages, _ = run_serve(
+        [
+            encode({"type": MSG_JOB, "id": "j1", "message": "progresso"}),
+            encode({"type": "shutdown"}),
+        ]
+    )
+
+    tipos = [m["type"] for m in messages]
+    assert MSG_PROGRESS in tipos
+    assert tipos.index(MSG_PROGRESS) < tipos.index(MSG_RESULT)
+
+    passos = [m["text"] for m in messages if m["type"] == MSG_PROGRESS]
+    assert "pensando (iteração 1)" in passos
+    assert "escreveu saida.txt (0.1s)" in passos
+
+
+def test_status_expoe_os_passos_do_turno_em_andamento(tmp_path):
+    manager = WorkerManager([sys.executable, "-c", "pass"], cwd=tmp_path)
+
+    class FakeWorker:
+        ready = {"plugin": "p.py", "model": "m"}
+        pid = 4242
+        alive = True
+        started_at = 1.0
+
+        def last_progress(self):
+            return {"text": "escreveu b.txt (0.2s)", "seq": 2}
+
+        def progress_steps(self):
+            return [
+                {"text": "pensando (iteração 1)", "seq": 1},
+                {"text": "escreveu b.txt (0.2s)", "seq": 2},
+            ]
+
+    manager._worker = FakeWorker()
+    manager._mark_running("job-1", "sess-1")
+
+    job = manager.status()["job"]
+
+    assert job["progress"]["text"] == "escreveu b.txt (0.2s)"
+    assert [passo["seq"] for passo in job["steps"]] == [1, 2]
+
+    manager._clear_running()
+    assert manager.status()["job"] is None
+
+
+def test_chat_imprime_cada_passo_novo_sem_repetir():
+    passos = [
+        {"text": "pensando (iteração 1)", "seq": 1},
+        {"text": "leu a.txt (0.1s)", "seq": 2},
+    ]
+
+    class Stub:
+        url = "http://teste"
+
+        def create_session(self):
+            return "s1"
+
+        def status(self):
+            return {"workspace": None}
+
+        def progress_snapshot(self):
+            return {
+                "job": {
+                    "session": "s1",
+                    "elapsed": 2.5,
+                    "progress": passos[-1],
+                    "steps": list(passos),
+                }
+            }
+
+        def send(self, session_id, message, **kwargs):
+            callback = kwargs.get("progress")
+
+            if callback:
+                callback(2.5)  # imprime os dois passos
+                callback(5.0)  # nada novo: só o cronômetro
+
+            return {"reply": "ok", "events": [], "usage": {}}
+
+    impresso: list[str] = []
+    entradas = iter(["faca", "/exit"])
+
+    assert (
+        chat_repl(
+            Stub(),
+            read=lambda prompt: next(entradas),
+            out=impresso.append,
+            progress_interval=0.01,
+        )
+        == 0
+    )
+
+    assert [linha for linha in impresso if linha.startswith("  · ")] == [
+        "  · pensando (iteração 1)",
+        "  · leu a.txt (0.1s)",
+    ]
+    # 1ª batida trouxe passos (não repete cronômetro); a 2ª, sem nada novo,
+    # mostra o cronômetro com o último passo.
+    assert not any("trabalhando há 2s" in linha for linha in impresso)
+    assert any("trabalhando há 5s" in linha for linha in impresso)
+
+
+def test_progress_printer_ignora_turno_de_outra_sessao():
+    class Stub:
+        def progress_snapshot(self):
+            return {"job": {"session": "outra", "steps": [{"text": "x", "seq": 1}]}}
+
+        def status(self):
+            return {}
+
+    impresso: list[str] = []
+    printer = ProgressPrinter(Stub(), "s1", impresso.append)
+    printer.tick(3.0)
+
+    assert not any("· x" in linha for linha in impresso)
+    assert any("trabalhando há 3s" in linha for linha in impresso)

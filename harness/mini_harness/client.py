@@ -145,6 +145,13 @@ class ServiceClient:
     def status(self) -> dict[str, Any]:
         return self._call("/status")
 
+    def progress_snapshot(self, timeout: float = 3.0) -> dict[str, Any]:
+        """`/status` sem retry — para o heartbeat do chat nunca travar."""
+        try:
+            return self._transport(f"{self.url}/status", None, timeout=timeout) or {}
+        except Exception:
+            return {}
+
     def create_session(self) -> str:
         return self._call("/sessions", {}, method="POST")["session_id"]
 
@@ -235,7 +242,82 @@ def _describe_worker(status: dict[str, Any]) -> str:
     if job:
         text += f" | turno em andamento há {job.get('elapsed')}s"
 
+        progress = job.get("progress") or {}
+        if progress.get("text"):
+            text += f" | {progress['text']}"
+
     return text
+
+
+class ProgressPrinter:
+    """Mostra o andamento do turno: cada passo novo + o cronômetro.
+
+    O turno é uma requisição HTTP só, então nada chega ao chat até o fim —
+    era daí o "trabalhando há Ns" mudo. A cada batida o cliente lê o
+    `/status` (leitura rápida, não espera o turno) e imprime o que o worker
+    informou: "leu shell.py", "escreveu teste.txt", "executou comando ...".
+    """
+
+    def __init__(
+        self,
+        client: "ServiceClient",
+        session_id: str,
+        out: Callable[[str], None],
+    ) -> None:
+        self.client = client
+        self.session_id = session_id
+        self.out = out
+        self.seen = 0  # maior `seq` já impresso
+
+    def _job(self) -> dict[str, Any]:
+        # `progress_snapshot` não repete em caso de falha: o heartbeat nunca
+        # pode travar o chat esperando o serviço voltar.
+        leitor = getattr(self.client, "progress_snapshot", None)
+
+        if callable(leitor):
+            return (leitor() or {}).get("job") or {}
+
+        return (self.client.status() or {}).get("job") or {}
+
+    def tick(self, seconds: float) -> None:
+        job: dict[str, Any] = {}
+
+        try:
+            job = self._job() or {}
+        except Exception:  # heartbeat nunca derruba o chat
+            job = {}
+
+        if job.get("session") not in (None, self.session_id):
+            job = {}
+
+        printed = False
+
+        for step in job.get("steps") or []:
+            try:
+                seq = int(step.get("seq") or 0)
+            except (TypeError, ValueError):
+                continue
+
+            if seq <= self.seen:
+                continue
+
+            self.seen = seq
+            texto = str(step.get("text") or "").strip()
+
+            if not texto:
+                continue
+
+            agente = f"{step.get('agent')} · " if step.get("agent") else ""
+            self.out(f"  · {agente}{texto}")
+            printed = True
+
+        if printed:
+            # Passo novo já mostra que o agente está andando: não repete.
+            return
+
+        detail = str((job.get("progress") or {}).get("text") or "")
+        suffix = f" · {detail}" if detail else ""
+        self.out(f"  … trabalhando há {seconds:.0f}s{suffix} (Ctrl+C cancela)")
 
 
 def git_summary(workspace: str | Path | None) -> str:
@@ -325,7 +407,7 @@ def chat_repl(
     auto: Optional[bool] = None,
     allow_dangerous: bool = False,
     model: Optional[str] = None,
-    progress_interval: float = 5.0,
+    progress_interval: float = 2.5,
     read: Callable[[str], str] = input,
     has_pending: Optional[Callable[[], bool]] = None,
     out: Callable[[str], None] = print,
@@ -516,9 +598,7 @@ def chat_repl(
                     allow_dangerous=danger_enabled,
                     model=model_override,
                     progress=(
-                        (lambda segundos: out(
-                            f"  … trabalhando há {segundos:.0f}s (Ctrl+C cancela)"
-                        ))
+                        ProgressPrinter(client, session_id, out).tick
                         if progress_interval > 0
                         else None
                     ),

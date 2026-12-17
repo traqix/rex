@@ -17,6 +17,8 @@ STOP_LLM_ERROR = "llm_error"
 OnAssistant = Callable[[str], None]
 OnToolResult = Callable[[str, str], None]
 OnError = Callable[[Exception], None]
+OnIteration = Callable[[int], None]
+OnToolCall = Callable[[str, dict[str, Any]], None]
 
 
 def build_system_prompt(workspace_root: str | Path) -> str:
@@ -59,6 +61,16 @@ Para realizar qualquer ação, solicite a ferramenta correspondente.
 """
 
 
+def brief(value: Any, limit: int = 160) -> str:
+    """Texto em uma linha só, truncado — para log e linha de progresso."""
+    text = " ".join(str(value).split())
+
+    if len(text) <= limit:
+        return text
+
+    return text[: limit - 1] + "…"
+
+
 def _platform_label() -> str:
     import platform
 
@@ -97,6 +109,8 @@ class Agent:
         on_assistant: Optional[OnAssistant] = None,
         on_tool_result: Optional[OnToolResult] = None,
         on_error: Optional[OnError] = None,
+        on_iteration: Optional[OnIteration] = None,
+        on_tool_call: Optional[OnToolCall] = None,
     ) -> None:
         self.llm = llm
         self.toolbox = toolbox
@@ -108,6 +122,9 @@ class Agent:
         self.on_assistant = on_assistant
         self.on_tool_result = on_tool_result
         self.on_error = on_error
+        # Andamento (usado pelo serviço para o cliente mostrar progresso).
+        self.on_iteration = on_iteration
+        self.on_tool_call = on_tool_call
 
         self.messages: list[dict[str, Any]] = [
             {"role": "system", "content": system_prompt}
@@ -162,6 +179,12 @@ class Agent:
 
             turn += 1
 
+            if self.on_iteration:
+                try:
+                    self.on_iteration(turn)
+                except Exception:  # progresso nunca derruba o loop
+                    pass
+
             try:
                 message = self.llm.complete(
                     self.messages, self.toolbox.specs(), self.max_tokens
@@ -204,6 +227,12 @@ class Agent:
                 if parse_error:
                     result = f"Argumentos inválidos (JSON): {parse_error}"
                 else:
+                    if self.on_tool_call:
+                        try:
+                            self.on_tool_call(name, arguments)
+                        except Exception:  # progresso nunca derruba o loop
+                            pass
+
                     result = self.toolbox.execute(name, arguments)
 
                 executed.append(name)

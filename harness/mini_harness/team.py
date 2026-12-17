@@ -137,6 +137,7 @@ class Team:
         on_tool_result: Optional[Callable[[str, str, str], None]] = None,
         histories: Optional[dict[str, list[dict[str, str]]]] = None,
         history_limit: int = MAX_AGENT_HISTORY,
+        on_progress: Any = None,
     ) -> None:
         self.specs = tuple(specs)
 
@@ -169,6 +170,11 @@ class Team:
         )
         self.out = out
         self._tool_cb = on_tool_result
+        # Objeto opcional de andamento (ver Progress no worker): pode ser None.
+        self._progress = on_progress
+        # Um `Progress` filho por agente, reaproveitado: `tool_start` e
+        # `tool_done` precisam do MESMO objeto para o cronômetro fechar.
+        self._progress_children: dict[str, Any] = {}
         self.history_limit = max(1, int(history_limit))
 
         self.agents: dict[str, Agent] = {}
@@ -189,6 +195,8 @@ class Team:
                 max_tokens=max_tokens,
                 on_assistant=self._printer(spec.name),
                 on_tool_result=self._tool_reporter(spec.name),
+                on_iteration=self._progress_reporter(spec.name, "iteration"),
+                on_tool_call=self._progress_reporter(spec.name, "tool_start"),
             )
 
             # Memória vinda de turnos anteriores (chat) deste mesmo agente.
@@ -212,8 +220,49 @@ class Team:
 
     def _tool_reporter(self, name: str) -> Callable[[str, str], None]:
         def report(tool: str, result: str) -> None:
+            if self._progress is not None:
+                child = self._progress_child(name)
+
+                if child is not None:
+                    child.tool_done(tool, result)
+
             if self._tool_cb is not None:
                 self._tool_cb(name, tool, result)
+
+        return report
+
+    def _progress_child(self, name: str):
+        """`Progress` marcado com o nome do agente (None se não houver)."""
+        if self._progress is None:
+            return None
+
+        cached = self._progress_children.get(name)
+
+        if cached is not None:
+            return cached
+
+        child = getattr(self._progress, "child", None)
+        resolved = child(name) if callable(child) else self._progress
+        self._progress_children[name] = resolved
+        return resolved
+
+    def _progress_reporter(
+        self, name: str, hook: str
+    ) -> Optional[Callable[..., None]]:
+        """Adapta `Progress.<hook>` ao formato que o Agent chama."""
+        if self._progress is None:
+            return None
+
+        def report(*args: Any) -> None:
+            child = self._progress_child(name)
+
+            if child is None:
+                return
+
+            callback = getattr(child, hook, None)
+
+            if callable(callback):
+                callback(*args)
 
         return report
 
@@ -285,6 +334,16 @@ class Team:
                     continue
 
                 acted = True
+
+                child = self._progress_child(spec.name)
+                round_start = getattr(child, "round_start", None)
+
+                if callable(round_start):
+                    try:
+                        round_start(spec.name, round_no)
+                    except Exception:  # progresso nunca derruba o turno
+                        pass
+
                 result = agent.run(prompt)
                 results[spec.name] = result
                 executed.extend(result.tool_calls)

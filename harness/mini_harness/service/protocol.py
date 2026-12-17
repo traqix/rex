@@ -9,6 +9,7 @@ MSG_READY = "ready"
 MSG_PING = "ping"
 MSG_PONG = "pong"
 MSG_JOB = "job"
+MSG_PROGRESS = "progress"  # andamento do turno (antes do `result`)
 MSG_RESULT = "result"
 MSG_ERROR = "error"
 MSG_SHUTDOWN = "shutdown"
