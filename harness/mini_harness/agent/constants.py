@@ -49,7 +49,15 @@ LLM_TRUNCATED_MESSAGE = (
 )
 
 # Orçamento de contexto (ver Config.max_tool_chars / Config.tool_keep_full).
-TOOL_KEEP_FULL = 4
+#
+# 8, não 4: a compactação corta em BLOCO (`tool_keep_full` guardados, bloco =
+# `tool_keep_full` a mais — ver `_enforce_context`), então com 4 o gatilho era
+# "passar de 8 resultados vivos" e o corte jogava 5 de uma vez para o stub. O
+# que o modelo tinha acabado de ler evaporava, a cobertura visível caía e a
+# volta seguinte pedia o mesmo trecho de novo — cada revivência custa uma ida
+# inteira ao LLM (todo o contexto reenviado). Com 8 o gatilho vai para "passar
+# de 16" e o corte preserva 8 resultados.
+TOOL_KEEP_FULL = 8
 
 # Teto de caracteres do contexto de UM turno (fora o prompt de sistema). É o
 # freio de emergência: num turno longo, o contexto é redistribuído para não
@@ -190,10 +198,19 @@ STAGNATION_STOP_MESSAGE = (
     "peça para continuar de onde parou."
 )
 
-# Sem teto de iterações por padrão. `max_turns`/`turn_ceiling` continuam
-# disponíveis como limites explícitos; estagnação barra apenas ciclos sem
-# informação ou ação nova.
-TURN_CEILING: int | None = None
+# Teto de voltas do turno (rede de segurança contra laço caro).
+#
+# As travas existentes são todas de SEQUÊNCIA e nenhuma de TOTAL:
+# `stagnation_limit` (10 voltas seguidas sem novidade) e `read_marathon_limit`
+# (16 voltas seguidas só lendo) são zeradas por uma única escrita no meio —
+# alternar 15 leituras / 1 edição mantém um turno em loop indefinidamente, com
+# o contexto inteiro reenviado a cada volta. `max_turns`, `max_turn_tokens` e
+# `max_model_calls` também existem, mas chegam `None` (desligados).
+#
+# 30 é teto de EMERGÊNCIA, não limite de trabalho: um turno normal fecha em
+# 5-15 voltas, e trabalho maior se continua com nova mensagem (o histórico
+# fica). `max_turns` explícito continua mandando mais que ele; 0 desliga.
+TURN_CEILING: int | None = 30
 
 TURN_CEILING_MESSAGE = (
     "Parei no teto de {limit} voltas deste turno para não rodar em círculo. "

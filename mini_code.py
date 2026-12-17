@@ -44,15 +44,15 @@ IS_FREE_MODEL = MODEL.strip().lower().endswith(":free")
 # têm limites baixos — 30s é a espera padrão entre tentativas.
 # Só é usado quando IS_FREE_MODEL é True.
 RATE_LIMIT_RETRIES = int(os.getenv("HARNESS_RATE_LIMIT_RETRIES", "3"))
-RATE_LIMIT_WAIT = float(os.getenv("HARNESS_RATE_LIMIT_WAIT", "30"))
+RATE_LIMIT_WAIT = float(os.getenv("HARNESS_RATE_LIMIT_WAIT", "60"))
 # Teto para o Retry-After do provedor: acima disso o agente desiste (em
 # vez de dormir por muitos minutos) e o usuário decide quando voltar.
 RATE_LIMIT_MAX_WAIT = 300.0
 
 # Provider error (HTTP 400 "Provider returned error" do OpenRouter): o
 # provedor upstream falhou — overload, resposta inválida ou histórico
-# longo demais. Costuma ser transitório (o OpenRouter recomenda tentar
-# de novo), então vale retentativa curta antes de abortar o turno.
+# longo demais. Isso SÓ acontece em modelo ":free", então o retry curto
+# também vale só para eles (em modelo pago o 400 aborta na hora).
 PROVIDER_ERROR_RETRIES = int(os.getenv("HARNESS_PROVIDER_ERROR_RETRIES", "2"))
 PROVIDER_ERROR_WAIT = float(os.getenv("HARNESS_PROVIDER_ERROR_WAIT", "10"))
 
@@ -166,9 +166,11 @@ def request_model():
     - Tenta até `RATE_LIMIT_RETRIES` vezes além da primeira chamada.
 
     400 ("Provider returned error"): o provedor upstream falhou —
-    overload, resposta inválida ou histórico longo demais. Costuma ser
-    transitório, então espera `PROVIDER_ERROR_WAIT` (10s por padrão) e
-    tenta até `PROVIDER_ERROR_RETRIES` vezes além da primeira chamada.
+    overload, resposta inválida ou histórico longo demais. Isso só
+    acontece em modelo ":free", então o retry também é só para eles:
+    espera `PROVIDER_ERROR_WAIT` (10s por padrão) e tenta até
+    `PROVIDER_ERROR_RETRIES` vezes além da primeira chamada. Em modelo
+    pago o 400 aborta o turno na hora.
 
     Em ambos os casos devolve None quando desiste: o turno aborta com o
     histórico intacto (nada foi adicionado à conversa) e o usuário
@@ -242,6 +244,18 @@ def request_model():
             time.sleep(wait)
 
         except BadRequestError as error:
+            if not IS_FREE_MODEL:
+                logger.error(
+                    "PROVIDER ERROR 400 em modelo pago (%s): retry desativado",
+                    MODEL
+                )
+                print(
+                    f"\nErro do provedor (400) no modelo {MODEL}, que não "
+                    "tem a flag ':free'. Retry automático desativado; turno "
+                    "abortado."
+                )
+                return None
+
             if provider_attempts >= PROVIDER_ERROR_RETRIES:
                 logger.error("PROVIDER ERROR 400: %s", error)
                 print(

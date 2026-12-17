@@ -110,6 +110,10 @@ class Config:
     base_url: str = DEFAULT_BASE_URL
     timeout: float = 120.0
     max_retries: int = 2
+    # 400 "Provider returned error" (falha transitória do provedor upstream):
+    # retentativas extras e espera (s) entre elas antes de virar erro.
+    provider_error_retries: int = 2
+    provider_error_wait: float = 60.0
     max_turns: int | None = None  # None = sem limite de iterações
     max_turn_tokens: int | None = None  # None/0 = sem limite de tokens por turno
     max_model_calls: int | None = None  # None/0 = sem limite de chamadas por turno
@@ -120,7 +124,7 @@ class Config:
     turn_timeout: float = 86400.0  # tempo máximo de um turno no serviço (s)
     history_limit: int = 40      # mensagens de histórico enviadas ao modelo
     max_tool_chars: int = 16000  # quanto de um resultado de ferramenta entra no contexto
-    tool_keep_full: int = 4      # quantos resultados de ferramenta ficam inteiros
+    tool_keep_full: int = 8      # quantos resultados de ferramenta ficam inteiros
     context_budget: int = 600_000  # teto de chars do contexto do turno (0 = sem teto)
     # Voltas SEGUIDAS só lendo/buscando antes de fechar o turno
     # (`READ_MARATHON_LIMIT`); 0 = desligado.
@@ -188,6 +192,14 @@ class Config:
             base_url=(values.get("OPENROUTER_BASE_URL") or DEFAULT_BASE_URL).strip(),
             timeout=_as_float(values, "HARNESS_TIMEOUT", 120.0),
             max_retries=_as_retries(values, "HARNESS_MAX_RETRIES", 2),
+            # 400 "Provider returned error": quase sempre transitório — o
+            # OpenRouter recomenda tentar de novo antes de desistir do turno.
+            provider_error_retries=max(
+                0, _as_int(values, "HARNESS_PROVIDER_ERROR_RETRIES", 2)
+            ),
+            provider_error_wait=max(
+                0.0, _as_float(values, "HARNESS_PROVIDER_ERROR_WAIT", 10.0)
+            ),
             max_turns=_as_limit(values, "HARNESS_MAX_TURNS"),
             max_turn_tokens=_as_limit(values, "HARNESS_MAX_TURN_TOKENS"),
             max_model_calls=_as_limit(values, "HARNESS_MAX_MODEL_CALLS"),
@@ -201,7 +213,7 @@ class Config:
             turn_timeout=_as_float(values, "HARNESS_TURN_TIMEOUT", 86400.0),
             history_limit=_as_int(values, "HARNESS_HISTORY_LIMIT", 40),
             max_tool_chars=_as_int(values, "HARNESS_MAX_TOOL_CHARS", 16000),
-            tool_keep_full=_as_int(values, "HARNESS_TOOL_KEEP_FULL", 4),
+            tool_keep_full=_as_int(values, "HARNESS_TOOL_KEEP_FULL", 8),
             context_budget=_as_int(values, "HARNESS_CONTEXT_BUDGET", 600_000),
             read_marathon_limit=max(
                 0,

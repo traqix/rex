@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any, Optional, Protocol
 
 logger = logging.getLogger("mini-harness")
@@ -10,6 +11,21 @@ logger = logging.getLogger("mini-harness")
 
 class LLMError(RuntimeError):
     """Falha ao consultar o modelo."""
+
+
+def is_bad_request_error(exc: BaseException) -> bool:
+    """400 do provedor (`BadRequestError` do SDK ou equivalente).
+
+    O OpenRouter devolve 400 "Provider returned error" quando o provedor
+    upstream falha — overload, resposta inválida ou histórico longo
+    demais. Detecta sem importar o SDK (que o llm.py só carrega ao criar
+    o cliente real): a exceção real carrega `status_code == 400`, e os
+    clientes falsos dos testes usam o mesmo atributo ou o nome da classe.
+    """
+    if getattr(exc, "status_code", None) == 400:
+        return True
+
+    return type(exc).__name__ == "BadRequestError"
 
 
 class LLM(Protocol):
@@ -220,9 +236,18 @@ class OpenRouterLLM:
         base_url: str = "https://openrouter.ai/api/v1",
         timeout: float = 120.0,
         max_retries: int = 2,
+        provider_error_retries: int = 2,
+        provider_error_wait: float = 10.0,
         client: Optional[Any] = None,
     ) -> None:
         self.model = model
+        # 400 "Provider returned error" só acontece em modelo ":free"; em
+        # modelo pago o 400 é erro de verdade e o retry fica desligado.
+        self.free_model = str(model).strip().lower().endswith(":free")
+        # Retentativa curta antes de virar LLMError: falha transitória do
+        # provedor upstream (overload, resposta inválida, histórico longo).
+        self.provider_error_retries = max(0, int(provider_error_retries))
+        self.provider_error_wait = max(0.0, float(provider_error_wait))
 
         if client is not None:
             self._client = client
@@ -261,10 +286,33 @@ class OpenRouterLLM:
         if isinstance(max_tokens, int) and max_tokens > 0:
             kwargs["max_tokens"] = max_tokens
 
-        try:
-            response = self._client.chat.completions.create(**kwargs)
-        except Exception as exc:
-            raise LLMError(f"Falha na chamada ao modelo: {exc}") from exc
+        attempt = 0
+        while True:
+            try:
+                response = self._client.chat.completions.create(**kwargs)
+                break
+            except Exception as exc:
+                # 400 "Provider returned error" (falha transitória do
+                # upstream) só ganha retentativa em modelo ":free" — em
+                # modelo pago aborta na hora, como o 429 pago do
+                # mini_code.py. Outros erros (rede, autenticação, 500 já
+                # retestado pelo SDK) seguem direto para LLMError.
+                if (
+                    self.free_model
+                    and is_bad_request_error(exc)
+                    and attempt < self.provider_error_retries
+                ):
+                    attempt += 1
+                    logger.warning(
+                        "PROVIDER ERROR 400 (tentativa %s/%s): %s",
+                        attempt,
+                        self.provider_error_retries,
+                        exc,
+                    )
+                    time.sleep(self.provider_error_wait)
+                    continue
+
+                raise LLMError(f"Falha na chamada ao modelo: {exc}") from exc
 
         try:
             message = response.choices[0].message
