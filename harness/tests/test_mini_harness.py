@@ -1112,7 +1112,7 @@ def test_resultados_antigos_de_ferramenta_viram_stub(tmp_path):
     for antigo in tools[:-1]:
         assert antigo.startswith("[resultado antigo de read_file omitido")
 
-    assert any("repita a chamada se precisar rever" in c for c in tools[:-1])
+    assert any("repita a chamada para rever" in c for c in tools[:-1])
     assert any("read_file com offset/search_text" in c for c in tools[:-1])
 
 
@@ -1248,6 +1248,28 @@ def test_read_files_respeita_orcamento_total(tmp_path):
     assert "não lidos" not in saida
 
 
+def test_read_files_divide_orcamento_entre_arquivos(tmp_path):
+    # Antes: o primeiro arquivo consumia o orçamento inteiro e os outros dois
+    # eram descartados. Agora a fatia é dividida e os três vêm (truncados,
+    # cada um com o offset para continuar).
+    for indice in range(3):
+        (tmp_path / f"l{indice}.txt").write_text(
+            "\n".join(f"linha {n:03d} " + "a" * 30 for n in range(300)),
+            encoding="utf-8",
+        )
+
+    workspace = Workspace(tmp_path, max_result_chars=3_000)
+
+    saida = workspace.read_files(["l0.txt", "l1.txt", "l2.txt"])
+
+    for indice in range(3):
+        assert f"=== l{indice}.txt ===" in saida
+    assert "não lidos" not in saida
+    # cada um foi cortado e diz como seguir
+    assert saida.count("continua; use offset=") == 3
+    assert len(saida) <= 3_000 + 600
+
+
 def test_search_text_para_no_teto_de_caracteres(tmp_path):
     (tmp_path / "muitos.txt").write_text(
         "\n".join(f"erro numero {indice} " + "x" * 80 for indice in range(60)),
@@ -1309,6 +1331,69 @@ def test_so_leitura_nao_tem_teto_nem_aviso_no_meio_do_turno(tmp_path):
         if m.get("role") == "user" and str(m["content"]).startswith("AVISO:")
     ]
     assert avisos == []
+
+
+def test_releitura_em_circulo_nao_vira_turno_infinito(tmp_path):
+    """Regressão do log `arquivo_saida.txt`: 37 iterações relendo os mesmos
+    arquivos (agent.py 10x, workspace.py 7x), nada escrito e o turno morto
+    com "Turno cancelado.".
+
+    Causa: com a janela curta de contexto, o resultado lido já tinha virado
+    stub quando o modelo o pedia de novo — e "revivência" pulava a trava de
+    repetição (`seen_calls`), então reler era sempre permitido.
+    """
+    from collections import Counter
+
+    from mini_harness.agent import MAX_TOOL_REVIVALS, STOP_STAGNATED
+
+    nomes = [f"f{indice}.txt" for indice in range(6)]
+
+    for nome in nomes:
+        (tmp_path / nome).write_text(f"conteudo de {nome}\n" * 20, encoding="utf-8")
+
+    class LLMCircular:
+        """LLM que só sabe reler os mesmos arquivos, em círculo, para sempre."""
+
+        def __init__(self) -> None:
+            self.n = 0
+
+        def complete(self, messages, tools, max_tokens=8000):
+            self.n += 1
+            alvo = nomes[(self.n - 1) % len(nomes)]
+
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [tool_call(f"c{self.n}", "read_file", {"path": alvo})],
+            }
+
+    workspace = Workspace(tmp_path)
+    caixa = ToolBox(workspace, Shell(workspace, authorize=lambda c, d: False))
+
+    # `on_tool_call` só dispara quando a ferramenta roda DE FATO (revivência
+    # pelo cache não conta): é a medida de "quantas vezes leu o disco".
+    execucoes: list[str] = []
+    agent = Agent(
+        LLMCircular(),
+        caixa,
+        build_system_prompt(tmp_path),
+        on_tool_call=lambda nome, args: execucoes.append(str(args.get("path"))),
+    )
+
+    resultado = agent.run("leia tudo e diga qual é o erro")
+
+    # 1) o turno fecha com uma explicação (parada macia), não em círculo
+    assert resultado.stopped_reason == STOP_STAGNATED
+    assert "não trouxeram informação nova" in resultado.final_message
+
+    # 2) nada de reler o mesmo arquivo do disco várias vezes
+    por_arquivo = Counter(execucoes)
+    assert por_arquivo, "nenhuma leitura foi executada"
+    assert max(por_arquivo.values()) <= 1 + MAX_TOOL_REVIVALS
+    assert set(por_arquivo) == set(nomes)
+
+    # 3) e o número de voltas é finito e pequeno (antes: rodava até ser morto)
+    assert resultado.turns < 40
 
 
 def test_extract_usage_le_cached_tokens():

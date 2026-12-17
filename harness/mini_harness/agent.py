@@ -18,8 +18,9 @@ STOP_LLM_ERROR = "llm_error"
 # Parada "macias": o turno termina com uma resposta explicando o motivo
 # (não é falha — o serviço devolve isso como turno concluído).
 STOP_DEADLINE = "deadline"
+STOP_STAGNATED = "stagnated"
 
-SOFT_STOPS = frozenset({STOP_DEADLINE})
+SOFT_STOPS = frozenset({STOP_DEADLINE, STOP_STAGNATED})
 
 # Orçamento de contexto (ver Config.max_tool_chars / Config.tool_keep_full).
 TOOL_KEEP_FULL = 4
@@ -46,7 +47,9 @@ OMITTED_ARGS = (
 
 # Nada aqui limita iterações: o agente roda até o modelo responder sem
 # ferramenta (ou até `max_turns`, se alguém definir). As travas abaixo são só
-# de repetição — servem para não gastar duas vezes o mesmo token.
+# de repetição — servem para não gastar duas vezes o mesmo token — mais o
+# freio de estagnação (STAGNATION_LIMIT), que fecha o turno quando as voltas
+# param de trazer informação nova.
 
 REPEAT_TOOL_MESSAGE = (
     "Você já chamou {name} com estes mesmos argumentos nesta mensagem e o "
@@ -57,6 +60,32 @@ REPEAT_TOOL_MESSAGE = (
 DUPLICATE_RESULT_MESSAGE = (
     "Resultado idêntico ao de uma chamada anterior nesta mensagem ({name}): "
     "nada mudou. Siga com outra ação ou responda ao usuário."
+)
+
+STALE_TOOL_MESSAGE = (
+    "Você já releu {name} com estes mesmos argumentos nesta mensagem e o "
+    "resultado voltou a sair do contexto — reler de novo não acrescenta nada. "
+    "Se precisa de um trecho específico, chame com outros argumentos "
+    "(read_file com offset/limit, search_text com pattern) ou faça a mudança "
+    "(write_file/edit_file) e responda ao usuário."
+)
+
+# Quantas vezes uma chamada cujo resultado JÁ saiu do contexto pode ser
+# reexecutada dentro da mesma mensagem. Sem este teto a trava de repetição
+# ficava inerte: com a janela curta (`tool_keep_full`), quase toda releitura
+# era tratada como "revivência" e o agente relia o mesmo arquivo para sempre
+# (sintoma real: 10 releituras de agent.py, 37 iterações, nada escrito).
+MAX_TOOL_REVIVALS = 1
+
+# Voltas seguidas sem NENHUMA informação nova (só avisos de repetição/duplicado):
+# freio para o turno terminar com uma resposta em vez de ser cancelado no meio.
+# 0 = sem freio.
+STAGNATION_LIMIT = 10
+
+STAGNATION_STOP_MESSAGE = (
+    "Parei porque as últimas voltas não trouxeram informação nova (as mesmas "
+    "chamadas, com os mesmos argumentos, e o resultado já está no histórico). "
+    "Diga o que fazer a seguir ou peça para continuar de onde parou."
 )
 
 # Comando que roda sem imprimir nada devolve sempre o mesmo
@@ -128,6 +157,9 @@ por linha é o que estoura crédito e tempo):
   chama.
 - Não releia o mesmo arquivo nem repita comando com os mesmos argumentos: o
   resultado já está no histórico e repetir devolve um aviso, gastando contexto.
+  Se o resultado já saiu da janela, peça só o trecho que falta
+  (read_file com offset/limit, search_text com pattern) — reler o arquivo
+  inteiro de novo, com os mesmos argumentos, é bloqueado.
 - Saída grande de comando vem resumida (cabeçalho + últimas linhas + o
   caminho em .mini-harness/toolout/): leia o resto com read_file(offset, limit)
   ou search_text nesse arquivo em vez de rodar o comando de novo.
@@ -207,6 +239,7 @@ class Agent:
         tool_keep_full: int = TOOL_KEEP_FULL,
         context_budget: int | None = CONTEXT_BUDGET,
         deadline: float | None = None,
+        stagnation_limit: int | None = STAGNATION_LIMIT,
         on_assistant: Optional[OnAssistant] = None,
         on_tool_result: Optional[OnToolResult] = None,
         on_error: Optional[OnError] = None,
@@ -230,6 +263,8 @@ class Agent:
         # Assim o agente fecha com uma resposta em vez de ser morto pelo
         # timeout do serviço (504) no meio do trabalho.
         self.deadline = deadline
+        # Freio de estagnação: voltas seguidas sem informação nova (0 = sem freio).
+        self.stagnation_limit = max(0, int(stagnation_limit or 0))
         self.on_assistant = on_assistant
         self.on_tool_result = on_tool_result
         self.on_error = on_error
@@ -253,6 +288,11 @@ class Agent:
         # stubado é permitido; repetir um que está no contexto não.
         self._call_keys: dict[str, tuple[str, str]] = {}
         self._stubbed_keys: set[tuple[str, str]] = set()
+        # Resultado integral das chamadas que já saíram da janela do contexto.
+        # Rever uma chamada stubada devolve ISTO, sem reexecutar a ferramenta:
+        # reler o mesmo arquivo do disco daria o mesmo texto e custaria mais
+        # uma volta (o modelo relia o mesmo arquivo 5-7 vezes por turno).
+        self._result_cache: dict[tuple[str, str], str] = {}
 
     # ------------------------------------------------------------------
     # Histórico
@@ -266,6 +306,7 @@ class Agent:
         self._tool_names.clear()
         self._call_keys.clear()
         self._stubbed_keys.clear()
+        self._result_cache.clear()
         self._turn_start = 1
 
     # ------------------------------------------------------------------
@@ -329,10 +370,14 @@ class Agent:
 
             if chave is not None:
                 self._stubbed_keys.add(chave)
+                # Guarda o texto que saiu do contexto: é ele que volta se o
+                # modelo repetir a chamada.
+                self._result_cache[chave] = conteudo
 
             message["content"] = (
                 f"[resultado antigo de {nome} omitido — {len(conteudo)} "
-                f"caracteres; repita a chamada se precisar rever, ou use "
+                f"caracteres; repita a chamada para rever (o resultado sai do "
+                f"cache, sem reexecutar a ferramenta), ou use "
                 f"read_file com offset/search_text para o trecho específico]"
             )
 
@@ -433,6 +478,14 @@ class Agent:
         # Resultados já devolvidos nesta mensagem (digest -> nome da ferramenta):
         # o mesmo texto de novo = nenhuma informação nova.
         seen_results: dict[str, str] = {}
+        # Quantas vezes cada chave já foi "revivida" (reexecutada porque o
+        # resultado tinha saído do contexto) nesta mensagem. Teto em
+        # MAX_TOOL_REVIVALS: sem ele, com a janela curta, toda releitura era
+        # permitida e o agente relia o mesmo arquivo para sempre.
+        revivals: dict[tuple[str, str], int] = {}
+        # Voltas seguidas sem informação nova (freio de estagnação).
+        stagnant = 0
+
         def add_usage(message: dict[str, Any]) -> None:
             counters = message.get("usage")
 
@@ -507,23 +560,54 @@ class Agent:
                     usage=usage,
                 )
 
+            # Uma volta sem NENHUMA informação nova é uma volta perdida
+            # (só avisos de repetição/duplicado); `stagnant` conta quantas
+            # delas aconteceram em seguida.
+            sem_novidade = True
+
             for call in calls:
                 call_id, name, raw_arguments = self._read_call(call)
                 arguments, parse_error = self._parse_arguments(raw_arguments)
 
                 if parse_error:
+                    # O erro de JSON é informação nova: o modelo precisa dele
+                    # para corrigir a chamada seguinte.
                     result = f"Argumentos inválidos (JSON): {parse_error}"
+                    sem_novidade = False
                 else:
                     chave = (name, json.dumps(arguments, sort_keys=True, default=str))
                     # O resultado dessa chamada já saiu do contexto (virou
-                    # stub)? Então repetir É útil: é a única forma de rever.
+                    # stub)? Então repetir É útil: é a única forma de rever —
+                    # mas só até MAX_TOOL_REVIVALS vezes.
                     revivendo = chave in self._stubbed_keys
+                    ja_revivido = revivals.get(chave, 0) >= MAX_TOOL_REVIVALS
 
                     if chave in seen_calls and not revivendo:
                         # Loop de releitura: o resultado ainda está acima no
                         # histórico, então repetir não muda nada.
                         result = REPEAT_TOOL_MESSAGE.format(name=name)
+                    elif revivendo and ja_revivido:
+                        # Releitura em círculo: o resultado já saiu do
+                        # contexto uma vez e voltar a lê-lo não acrescenta
+                        # nada. Manda o modelo usar offset/search_text ou agir.
+                        result = STALE_TOOL_MESSAGE.format(name=name)
+                    elif revivendo and chave in self._result_cache:
+                        # Rever NÃO é reexecutar: o texto volta do cache (o
+                        # mesmo que saiu do contexto) e a ferramenta não roda
+                        # de novo — não relê o disco e não gasta a volta
+                        # repetindo o que já tinha sido lido. Conta como
+                        # revivência: sem isso o cache viraria um loop grátis
+                        # de "reler → stubar → reler" (mesmo custo de tokens).
+                        revivals[chave] = revivals.get(chave, 0) + 1
+                        self._stubbed_keys.discard(chave)
+                        seen_calls.add(chave)
+                        self._call_keys[call_id] = chave
+                        result = self._result_cache[chave]
+                        sem_novidade = False
                     else:
+                        if revivendo:
+                            revivals[chave] = revivals.get(chave, 0) + 1
+
                         self._stubbed_keys.discard(chave)
                         seen_calls.add(chave)
                         self._call_keys[call_id] = chave
@@ -551,6 +635,7 @@ class Agent:
                             result = DUPLICATE_RESULT_MESSAGE.format(name=name)
                         else:
                             seen_results[digest] = name
+                            sem_novidade = False
 
                 executed.append(name)
 
@@ -570,6 +655,20 @@ class Agent:
                 # Contexto sob controle: só os últimos `tool_keep_full`
                 # resultados ficam inteiros dentro do turno.
                 self._enforce_context()
+
+            stagnant = stagnant + 1 if sem_novidade else 0
+
+            if self.stagnation_limit and stagnant >= self.stagnation_limit:
+                # Freio: o turno fecha com uma resposta explicando a parada em
+                # vez de rodar em círculo até ser cancelado (era o sintoma de
+                # "Turno cancelado." depois de dezenas de releituras).
+                return RunResult(
+                    turns=turn,
+                    final_message=_with_note(last_text, STAGNATION_STOP_MESSAGE),
+                    stopped_reason=STOP_STAGNATED,
+                    tool_calls=executed,
+                    usage=usage,
+                )
 
     # ------------------------------------------------------------------
     # Normalização
