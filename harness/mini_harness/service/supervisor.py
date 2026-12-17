@@ -46,6 +46,7 @@ class WorkerManager:
         env: dict[str, str] | None = None,
         start_timeout: float = 30.0,
         call_timeout: float = 86400.0,
+        queue_timeout: float = 0.0,
         logger: Any = None,
         workspace: Path | None = None,
     ) -> None:
@@ -55,6 +56,10 @@ class WorkerManager:
         self.workspace = Path(workspace) if workspace else self.cwd
         self.start_timeout = float(start_timeout)
         self.call_timeout = float(call_timeout)
+        # Prazo da FILA (esperar um turno em andamento terminar). 0 = usa o
+        # `call_timeout` (= turn_timeout, horas) — ou seja, espera quase
+        # infinita; `HARNESS_QUEUE_TIMEOUT` põe um teto e devolve 504 claro.
+        self.queue_timeout = float(queue_timeout or 0.0)
         self.logger = logger
 
         self._job_lock = threading.RLock()
@@ -208,12 +213,16 @@ class WorkerManager:
 
         # A fila de turnos também tem prazo: sem ele, um turno preso deixava o
         # segundo cliente esperando no lock para sempre (conexão aberta, nenhum
-        # log, nenhum 504).
-        if not self._job_lock.acquire(timeout=limit):
-            self._record_error(f"fila do turno ({limit:.0f}s)")
+        # log, nenhum 504). `queue_timeout` (HARNESS_QUEUE_TIMEOUT) é o teto
+        # próprio da espera na fila — separado do prazo do turno em si.
+        fila = self.queue_timeout if self.queue_timeout > 0 else limit
+
+        if not self._job_lock.acquire(timeout=fila):
+            self._record_error(f"fila do turno ({fila:.0f}s)")
             raise WorkerTimeout(
-                f"outro turno em andamento há mais de {limit:.0f}s; "
-                "este job não chegou a rodar"
+                f"fila: outro turno em andamento há mais de {fila:.0f}s; "
+                "este job não chegou a rodar (use --workers N para turnos em "
+                "paralelo ou aguarde)"
             )
 
         try:

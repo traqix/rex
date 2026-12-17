@@ -8,6 +8,7 @@ import time
 from typing import Any
 
 from .constants import *
+from ..readmap import from_coverage
 from .inspection import attach_inspection_plan, materialize_studied_files
 from .marathon import is_action, marathon_result
 from .read_policy import build_read_interceptor
@@ -18,6 +19,19 @@ from .support import (
 
 class AgentTurnMixin:
     def run(self, user_message: str, *, prepare_context: bool = True) -> RunResult:
+        """Um turno + o resíduo do que foi lido (`read_map`, ver `readmap`).
+
+        O serviço guarda no histórico só `user`/`assistant`: os `role: tool`
+        somem entre turnos. `read_map` é o que sobrevive — arquivo → faixas de
+        linhas — para o próximo turno saber o que já foi entregue.
+        """
+        resultado = self._run_turn(user_message, prepare_context=prepare_context)
+        resultado.read_map = from_coverage(
+            getattr(self, "_last_read_coverage", None) or {}
+        )
+        return resultado
+
+    def _run_turn(self, user_message: str, *, prepare_context: bool = True) -> RunResult:
         text = (user_message or "").strip()
 
         if not text:
@@ -29,12 +43,11 @@ class AgentTurnMixin:
             self.messages[0]["content"] = self.system_prompt
 
         metrics: dict[str, int] = initial_metrics()
+        # HISTÓRICO do turno (métricas + versões); o que está VISÍVEL é
+        # recalculado a cada leitura por `_visible_read_state`.
         read_coverage: dict[str, list[tuple[int, int]]] = {}
+        self._last_read_coverage = read_coverage
         read_totals: dict[str, int] = {}
-        # (read_coverage é o HISTÓRICO do turno: acumula toda faixa já entregue
-        # ao modelo e é a base das métricas `read_lines_unique/overlap` e das
-        # versões por arquivo. A compactação NÃO o rola para trás — o que está
-        # visível é recalculado a cada leitura por `_visible_read_state`.)
         read_versions: dict[str, tuple[int, ...]] = {}
         context_coverage: dict[str, list[tuple[int, int]]] = {}
         context_totals: dict[str, int] = {}
@@ -83,10 +96,9 @@ class AgentTurnMixin:
                     f"\n\nContexto local indispon\u00edvel nesta tarefa: {exc}"
                 )
 
-        # Garantia arquitetural: o harness lê o que o pedido nomeia (arquivo
-        # `.py` citado) e consulta o índice (AST, com as aninhadas) sem esperar
-        # que o modelo descubra `read_symbol` por tentativa e erro. O que ele
-        # entrega aqui já entra na cobertura de leitura.
+        # Garantia arquitetural: o harness lê o `.py` que o pedido nomeia e
+        # consulta o índice (AST) sem esperar que o modelo descubra
+        # `read_symbol`; o que ele entrega já entra na cobertura.
         if prepare_context:
             attach_inspection_plan(
                 self,
@@ -99,8 +111,7 @@ class AgentTurnMixin:
             )
 
         self.messages.append({"role": "user", "content": text})
-        # O turno começa aqui: o que veio antes é histórico (não é compactado
-        # por orçamento, só por quantidade de resultados de ferramenta).
+        # O turno começa aqui: antes disso é histórico (não entra no orçamento).
         self._turn_start = len(self.messages) - 1
 
         executed: list[str] = []
@@ -129,11 +140,9 @@ class AgentTurnMixin:
         stagnant = 0
         # Voltas seguidas só LENDO/BUSCANDO, sem ação (freio da maratona).
         maratona = 0
-        # Faixas que a compactação tirou do contexto (ver `_compact`). Ficam
-        # registradas só para o relatório; o histórico (`read_coverage`) não é
-        # rolado para trás — senão as métricas passam a contar como "novas"
-        # linhas que o modelo já tinha lido (3x de over-count no log real) e o
-        # loop de releitura fica invisível.
+        # Faixas que a compactação tirou do contexto (só para o relatório): o
+        # histórico NÃO é rolado para trás, senão as métricas contariam como
+        # "novas" linhas já lidas (over-count) e o loop ficaria invisível.
         self._evicted_ranges = []
 
         def add_usage(message: dict[str, Any]) -> None:
@@ -183,10 +192,8 @@ class AgentTurnMixin:
                     usage=usage,
                     metrics=metrics,
                 )
-
-            # Sem `max_turns` explícito, o teto de segurança encerra o turno
-            # mesmo quando o modelo VARIA os argumentos a cada volta — caso em
-            # que a estagnação nunca dispara (é o buraco que sobrava).
+            # Sem max_turns explícito, o teto encerra mesmo quando o modelo
+            # VARIA argumentos a cada volta (a estagnação não dispara).
             if (
                 self.max_turns is None
                 and self.turn_ceiling
@@ -307,11 +314,9 @@ class AgentTurnMixin:
             # A volta mexeu no mundo (escrita/edição/comando)? Ver `marathon`.
             acao_da_volta = False
 
-            # Onde começa o que esta volta produziu. Compactar daqui para
-            # frente apagaria resultados que o modelo ainda nem viu: era o
-            # sintoma de "todas as saídas voltaram como [resultado antigo …]"
-            # quando uma volta pedia 2+ leituras e o orçamento apertava.
-            # O `-1` inclui a mensagem do assistente (os argumentos dela).
+            # Onde começa o que esta volta produziu: compactar daqui para
+            # frente apagaria resultados que o modelo ainda não viu. O `-1`
+            # inclui a mensagem do assistente (os argumentos dela).
             primeira_da_volta = len(self.messages) - 1
 
             for call in calls:

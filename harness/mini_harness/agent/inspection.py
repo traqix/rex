@@ -154,6 +154,24 @@ def attach_inspection_plan(
                 if total is not None:
                     context_totals[agent._coverage_path(path)] = int(total)
 
+    # URL citada no pedido: o harness baixa e filtra ANTES da 1ª volta ao
+    # modelo (`webplan.plan_web`), em vez de esperar o modelo chamar
+    # `web_fetch`. Sem URL no pedido a chamada é regex-only — nenhuma rede.
+    web = None
+    planejar_web = getattr(agent.toolbox, "web_plan", None)
+
+    if callable(planejar_web):
+        try:
+            web = planejar_web(query)
+        except Exception:  # rede nunca derruba o turno
+            web = None
+
+    if web is not None and getattr(web, "text", ""):
+        blocos.append(web.text)
+        metrics["web_plan"] = 1
+        metrics["web_plan_urls"] = len(getattr(web, "urls", ()) or ())
+        metrics["web_plan_chars"] = len(web.text)
+
     if not blocos:
         return False
 

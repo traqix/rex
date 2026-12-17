@@ -20,51 +20,6 @@ def _coverage_key(path: str) -> str:
     return normalized.casefold()
 
 
-def drop_evicted(
-    coverage: dict[str, list[tuple[int, int]]],
-    path: str,
-    start: int,
-    end: int,
-) -> bool:
-    """Remove da cobertura a faixa que saiu do contexto (resultado compactado).
-
-    Sem isso a cobertura continuava dizendo "esse trecho já foi entregue e
-    ainda está visível" depois de a compactação trocar o resultado por um stub:
-    o modelo era barrado ao pedir de volta um trecho que ele já não tinha.
-    Devolve True quando a cobertura mudou.
-    """
-    key = _coverage_key(path)
-    antigas = coverage.get(key)
-
-    if not antigas:
-        return False
-
-    restantes: list[tuple[int, int]] = []
-    mudou = False
-
-    for old_start, old_end in antigas:
-        if old_end < start or old_start > end:
-            restantes.append((old_start, old_end))
-            continue
-
-        mudou = True
-
-        if old_start < start:
-            restantes.append((old_start, start - 1))
-
-        if old_end > end:
-            restantes.append((end + 1, old_end))
-
-    if not mudou:
-        return False
-
-    if restantes:
-        coverage[key] = restantes
-    else:
-        coverage.pop(key, None)
-
-    return True
-
 
 class AgentContextMixin:
     def _live_tool_results(self) -> int:

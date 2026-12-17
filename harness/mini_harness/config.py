@@ -131,6 +131,9 @@ class Config:
     # Outline primeiro: nomes (nome+assinatura+doc+linhas) dos candidatos antes
     # do código; corpo só dos melhores. False = formato antigo (só corpos).
     context_outline: bool = True
+    # Prazo da FILA: quanto um turno espera por um worker livre antes do 504
+    # ("fila: outro turno em andamento"). 0 = usa o prazo do turno.
+    queue_timeout: float = 300.0
     auto_approve: bool = False
 
     @classmethod
@@ -211,6 +214,7 @@ class Config:
                 _as_int(values, "HARNESS_STAGNATION_LIMIT", STAGNATION_LIMIT),
             ),
             context_outline=_as_bool(values, "HARNESS_CONTEXT_OUTLINE", True),
+            queue_timeout=max(0.0, _as_float(values, "HARNESS_QUEUE_TIMEOUT", 300.0)),
             auto_approve=_as_bool(values, "HARNESS_AUTO_APPROVE", False),
         )
 

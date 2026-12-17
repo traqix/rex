@@ -39,10 +39,15 @@ class WorkerPool:
         env: dict[str, str] | None = None,
         start_timeout: float = 30.0,
         call_timeout: float = 86400.0,
+        queue_timeout: float = 0.0,
         logger: Any = None,
         workspace: Path | None = None,
     ) -> None:
         count = max(1, int(workers))
+
+        # Prazo da fila: quanto um turno espera por um slot livre. 0 = usa o
+        # prazo do turno (horas) — o teto próprio vem de HARNESS_QUEUE_TIMEOUT.
+        self.queue_timeout = float(queue_timeout or 0.0)
 
         self.slots = [
             WorkerManager(
@@ -90,7 +95,8 @@ class WorkerPool:
         self, payload: dict[str, Any], timeout: float | None = None
     ) -> dict[str, Any]:
         limit = self.slots[0].call_timeout if timeout is None else float(timeout)
-        index = self._acquire(limit)
+        fila = self.queue_timeout if self.queue_timeout > 0 else limit
+        index = self._acquire(fila)
 
         try:
             return self.slots[index].call(payload, timeout)

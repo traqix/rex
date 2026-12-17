@@ -214,14 +214,19 @@ def format_for_llm(
     page: FetchedPage | None = None,
     max_chars: int = DEFAULT_MAX_CHARS,
     focus: str | None = None,
+    label: str = "web_fetch",
 ) -> str:
-    """Monta o texto que vai para o prompt: cabecalho + blocos § + links."""
+    """Monta o texto que vai para o prompt: cabecalho + blocos § + links.
+
+    `label` e so o rotulo do cabecalho: `web_fetch` quando veio da ferramenta,
+    `web_plan` quando o harness baixou a URL citada no pedido.
+    """
     corpo = doc.text or render_document(doc)
     blocos = to_blocks(corpo)
     total = len(blocos)
     escolhidos, omitidos = _select_blocks(blocos, max_chars=max_chars, focus=focus)
 
-    cabecalho = [f"[web_fetch] url={doc.url}"]
+    cabecalho = [f"[{label}] url={doc.url}"]
     if page is not None:
         cabecalho.append(
             f"status={page.status} bytes={page.n_bytes} charset={page.charset} "

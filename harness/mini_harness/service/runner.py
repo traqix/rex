@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,7 @@ from ..agent import SOFT_STOPS, Agent, build_system_prompt
 from ..bus import Channel
 from ..codeindex import ProjectIndex
 from ..config import Config
+from ..readmap import digest_text, merge as merge_read_maps
 from ..llm import OpenRouterLLM
 from ..shell import Shell
 from ..team import AgentSpec, Team, trim_history
@@ -259,6 +261,10 @@ class Runner:
             "stopped_reason": result.stopped_reason,
             "channel_state": channel.to_state(),
             "histories": result.histories,
+            "read_map": merge_read_maps(
+                job.get("read_map") or {},
+                *(run.read_map for run in result.results.values()),
+            ),
             "usage": usage,
             "metrics": result.metrics,
             "error": error_text,
@@ -315,6 +321,21 @@ class Runner:
                 }
             )
 
+        # `read_map` = o que a sessão já leu em turnos anteriores. O histórico
+        # do chat só guarda user/assistant (os `role: tool` são cortados por
+        # `trim_history`), então sem isto o modelo relê tudo do zero.
+        read_map_anterior = job.get("read_map") or {}
+        digest = digest_text(read_map_anterior)
+
+        def context_with_digest(query: str):
+            pack = toolbox.build_context(query)
+
+            if not digest:
+                return pack
+
+            texto = (pack.text + "\n\n" + digest) if pack.text else digest
+            return replace(pack, text=texto, chars=len(texto))
+
         agent = Agent(
             self._llm_for(model),
             toolbox,
@@ -329,7 +350,7 @@ class Runner:
             tool_keep_full=self.config.tool_keep_full,
             context_budget=self.config.context_budget,
             deadline=turn_deadline(self.config.turn_timeout),
-            context_builder=toolbox.build_context,
+            context_builder=context_with_digest,
             on_tool_result=on_tool_result,
             on_iteration=progress.iteration,
             on_tool_call=progress.tool_start,
@@ -359,5 +380,6 @@ class Runner:
             "metrics": result.metrics,
             "stopped_reason": result.stopped_reason,
             "error": None if ok else self._error_text(result),
+            "read_map": merge_read_maps(read_map_anterior, result.read_map),
             "worker_pid": os.getpid(),
         }

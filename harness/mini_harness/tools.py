@@ -185,6 +185,24 @@ class ToolBox:
             hint_for=self._symbol_hint,
         )
 
+    def web_plan(self, query: str, *, max_chars: int | None = None):
+        """URL citada no pedido: baixada e filtrada ANTES da 1ª volta ao modelo.
+
+        Mesmo desenho de `file_plan`/`inspection_plan`: aquisição pelo harness,
+        não pelo modelo. Sem URL no pedido volta vazio e NENHUMA rede é tocada;
+        `MINI_HARNESS_WEB=off` também desliga. O HTML cru é gravado pelo mesmo
+        `_save_web_raw` da ferramenta `web_fetch` (`.mini-harness/webfetch/`).
+        """
+        from .webplan import WEB_PLAN_CHARS, plan_web
+
+        return plan_web(
+            query,
+            max_chars=int(
+                max_chars or min(WEB_PLAN_CHARS, self.workspace.max_result_chars)
+            ),
+            raw_saver=self._save_web_raw,
+        )
+
     def _inspect_code(self, query: str, max_chars: int | None = None) -> str:
         if self._context_planner is None:
             self._context_planner = ContextPlanner(

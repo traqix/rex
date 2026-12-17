@@ -74,6 +74,10 @@ class SessionState:
     history: list[dict[str, str]] = field(default_factory=list)
     channel: dict[str, Any] | None = None
     agent_histories: dict[str, list[dict[str, str]]] = field(default_factory=dict)
+    # Resíduo do que já foi lido na sessão (arquivo → faixas de linhas). Vive
+    # aqui porque o histórico do chat só guarda user/assistant: sem isto o
+    # modelo relê tudo em cada turno (ver `readmap`).
+    read_map: dict[str, list[list[int]]] = field(default_factory=dict)
 
 
 class SessionStore:
@@ -124,12 +128,15 @@ class SessionStore:
             channel = raw.get("channel") if isinstance(raw.get("channel"), dict) else None
             agent_histories = raw.get("agent_histories")
             agent_histories = agent_histories if isinstance(agent_histories, dict) else {}
+            read_map = raw.get("read_map")
+            read_map = read_map if isinstance(read_map, dict) else {}
 
             self._sessions[session_id] = SessionState(
                 session_id=session_id,
                 created_at=float(raw.get("created_at") or time.time()),
                 history=history,
                 channel=channel,
+                read_map=read_map,
                 agent_histories={
                     str(name): [dict(item) for item in items if isinstance(item, dict)]
                     for name, items in agent_histories.items()
@@ -149,6 +156,7 @@ class SessionStore:
             "history": session.history,
             "channel": session.channel,
             "agent_histories": session.agent_histories,
+            "read_map": session.read_map,
         }
 
         temp = target.with_name(target.name + ".tmp")
@@ -216,6 +224,7 @@ class SessionStore:
                     name: [dict(item) for item in items]
                     for name, items in session.agent_histories.items()
                 },
+                read_map=copy.deepcopy(session.read_map),
             )
 
     def save_agent_state(
@@ -223,6 +232,7 @@ class SessionStore:
         session_id: str,
         channel_state: dict[str, Any] | None,
         histories: dict[str, list[dict[str, str]]] | None,
+        read_map: dict[str, list[list[int]]] | None = None,
     ) -> None:
         """Guarda o canal e a memória dos agentes devolvidos pelo worker."""
         with self._lock:
@@ -239,6 +249,9 @@ class SessionStore:
                     str(name): [dict(item) for item in items]
                     for name, items in histories.items()
                 }
+
+            if read_map is not None:
+                session.read_map = copy.deepcopy(read_map)
 
             self._save(session)
 
@@ -263,6 +276,7 @@ class SessionStore:
             session.history = []
             session.channel = None
             session.agent_histories = {}
+            session.read_map = {}
             self._save(session)
             return True
 
@@ -415,6 +429,7 @@ def create_app(
             "history": _tail_history(state.history, history_limit),
             "channel_state": state.channel,
             "histories": state.agent_histories,
+            "read_map": state.read_map,
             "options": {
                 "auto": payload.auto,
                 "allow_dangerous": payload.allow_dangerous,
@@ -482,6 +497,7 @@ def create_app(
             session_id,
             result.get("channel_state"),
             result.get("histories"),
+            result.get("read_map"),
         )
 
         if not ok:

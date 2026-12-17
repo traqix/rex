@@ -295,7 +295,16 @@ class WorkerProcess:
 
         expected_id = payload.get("id")
 
-        with self._lock:
+        # `acquire(timeout=...)` em vez de `with`: o lock do worker também tem
+        # prazo. Antes, um segundo turno no mesmo worker esperava para sempre
+        # (sem 504, sem log) — a fila do `--workers 1` era infinita.
+        if not self._lock.acquire(timeout=max(0.1, float(timeout))):
+            raise WorkerTimeout(
+                f"worker ocupado: outro turno em andamento há mais de "
+                f"{timeout:.0f}s (use --workers N)"
+            )
+
+        try:
             if not self.alive:
                 raise WorkerError("worker não está rodando")
 
@@ -306,6 +315,8 @@ class WorkerProcess:
                 raise WorkerError(f"falha ao escrever no worker: {exc}") from exc
 
             return self._await(expected_kind, timeout, expect_id=expected_id)
+        finally:
+            self._lock.release()
 
     def ping(self, timeout: float = 10.0) -> bool:
         marker = f"ping-{time.time_ns()}"

@@ -13,7 +13,6 @@ from __future__ import annotations
 import json
 
 from mini_harness.agent import Agent, build_system_prompt
-from mini_harness.agent.context import drop_evicted
 from mini_harness.astplan import looks_like_code_inspection, plan_inspection
 from mini_harness.readplan import (
     coverage_key,
@@ -188,19 +187,6 @@ def test_prefetch_nao_devolve_faixa_que_ja_esta_na_cobertura(tmp_path):
         )
 
     assert prefetch_reads(plan, coverage) == []
-
-
-def test_drop_evicted_racha_a_faixa_e_remove_quando_cobre_tudo():
-    coverage = {"pkg/service.py": [(1, 10)]}
-
-    assert drop_evicted(coverage, "pkg/service.py", 3, 5) is True
-    assert coverage["pkg/service.py"] == [(1, 2), (6, 10)]
-
-    # mesma normalização de chave usada pela cobertura do agente
-    assert drop_evicted(coverage, "PKG\\Service.py", 1, 10) is True
-    assert "pkg/service.py" not in coverage
-
-    assert drop_evicted(coverage, "pkg/service.py", 1, 2) is False
 
 
 # ----------------------------------------------------------------------

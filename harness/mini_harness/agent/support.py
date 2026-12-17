@@ -127,6 +127,9 @@ def initial_metrics() -> dict[str, int]:
         "file_plan_chars": 0,
         "file_materialized": 0,
         "file_materialized_chars": 0,
+        "web_plan": 0,
+        "web_plan_urls": 0,
+        "web_plan_chars": 0,
         "index_files_parsed": 0,
         "index_directories_scanned": 0,
         "index_traversal_truncated": 0,
@@ -259,6 +262,10 @@ class RunResult:
     tool_calls: list[str] = field(default_factory=list)
     usage: dict[str, int] = field(default_factory=dict)
     metrics: dict[str, int] = field(default_factory=dict)
+    # Resíduo do que foi lido neste turno: arquivo → faixas de linhas
+    # (`readmap.from_coverage`). Fica na sessão para o próximo turno saber o
+    # que já foi entregue — o corte do histórico apaga os `role: tool`.
+    read_map: dict[str, list[list[int]]] = field(default_factory=dict)
 
     @property
     def completed(self) -> bool:

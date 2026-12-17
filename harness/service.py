@@ -196,6 +196,7 @@ def main(argv: list[str] | None = None) -> int:
             workers=args.workers,
             start_timeout=30,
             call_timeout=turn_timeout,
+            queue_timeout=config.queue_timeout,
             logger=logger,
             workspace=workspace,
         )
@@ -205,6 +206,7 @@ def main(argv: list[str] | None = None) -> int:
             cwd=HARNESS_DIR,
             start_timeout=30,
             call_timeout=turn_timeout,
+            queue_timeout=config.queue_timeout,
             logger=logger,
             workspace=workspace,
         )
