@@ -218,6 +218,7 @@ class Team:
                 on_tool_result=self._tool_reporter(spec.name),
                 on_iteration=self._progress_reporter(spec.name, "iteration"),
                 on_tool_call=self._progress_reporter(spec.name, "tool_start"),
+                on_tool_skip=self._progress_reporter(spec.name, "tool_blocked"),
             )
 
             # Memória vinda de turnos anteriores (chat) deste mesmo agente.

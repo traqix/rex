@@ -22,6 +22,7 @@ from .chatinput import describe_message, read_message
 from .config import Config, ConfigError, HARNESS_DIR
 from .llm import LLM, OpenRouterLLM
 from .shell import Shell
+from .toolview import tool_target, tool_text
 from .tools import ToolBox
 from .workspace import Workspace
 
@@ -201,6 +202,15 @@ def build_agent(
             logger.info("TOOL RESULT: %s", name)
             logger.debug("TOOL OUTPUT: %s", result)
 
+    def on_tool_skip(name: str, arguments: dict, kind: str) -> None:
+        # Chamada barrada pela trava de loop: mostra a linha no terminal
+        # ("repetido: lendo agent.py:520-559") em vez de deixar o loop mudo.
+        alvo = tool_target(name, arguments)
+        out(f"  · {kind}: {tool_text(name, alvo)}".rstrip())
+
+        if logger:
+            logger.info("TOOL BLOQUEADO (%s): %s %s", kind, name, alvo)
+
     def on_error(error: Exception) -> None:
         if logger:
             logger.error("LLM ERROR: %s", error)
@@ -216,6 +226,7 @@ def build_agent(
         context_budget=config.context_budget,
         on_assistant=on_assistant,
         on_tool_result=on_tool_result,
+        on_tool_skip=on_tool_skip,
         on_error=on_error,
     )
 

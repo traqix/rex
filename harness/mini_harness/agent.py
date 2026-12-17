@@ -88,6 +88,29 @@ STAGNATION_STOP_MESSAGE = (
     "Diga o que fazer a seguir ou peça para continuar de onde parou."
 )
 
+# Avisos de loop: prefixo -> tipo. Servem para o andamento do turno (chat/log)
+# dizer "repetido: lendo X" em vez de um "leu X (0.0s)" que esconde o loop.
+_LOOP_NOTICES: tuple[tuple[str, str], ...] = (
+    ("repetido", REPEAT_TOOL_MESSAGE.split("{name}")[0]),
+    ("releitura", STALE_TOOL_MESSAGE.split("{name}")[0]),
+    ("duplicado", DUPLICATE_RESULT_MESSAGE.split("{name}")[0]),
+)
+
+
+def notice_kind(result: str) -> str:
+    """Que aviso de loop é este resultado ('repetido'/'releitura'/'duplicado').
+
+    '' quando é um resultado normal de ferramenta.
+    """
+    texto = str(result or "")
+
+    for tipo, prefixo in _LOOP_NOTICES:
+        if texto.startswith(prefixo):
+            return tipo
+
+    return ""
+
+
 # Comando que roda sem imprimir nada devolve sempre o mesmo
 # "EXIT CODE: 0 / STDOUT vazio / STDERR vazio": isso não é "repetido".
 TRIVIAL_SHELL_RESULT_CHARS = 40
@@ -118,6 +141,8 @@ def clip_tool_output(text: str, limit: int | None) -> str:
 
 OnAssistant = Callable[[str], None]
 OnToolResult = Callable[[str, str], None]
+# Chamada BARrada pela trava de loop: (ferramenta, argumentos, tipo do aviso).
+OnToolSkip = Callable[[str, dict[str, Any], str], None]
 OnError = Callable[[Exception], None]
 OnIteration = Callable[[int], None]
 OnToolCall = Callable[[str, dict[str, Any]], None]
@@ -245,6 +270,7 @@ class Agent:
         on_error: Optional[OnError] = None,
         on_iteration: Optional[OnIteration] = None,
         on_tool_call: Optional[OnToolCall] = None,
+        on_tool_skip: Optional[OnToolSkip] = None,
     ) -> None:
         self.llm = llm
         self.toolbox = toolbox
@@ -271,6 +297,9 @@ class Agent:
         # Andamento (usado pelo serviço para o cliente mostrar progresso).
         self.on_iteration = on_iteration
         self.on_tool_call = on_tool_call
+        # Só dispara quando a ferramenta NÃO roda (trava de loop): é o sinal
+        # que quem olha o chat precisa ver para perceber um loop de iteração.
+        self.on_tool_skip = on_tool_skip
 
         self.messages: list[dict[str, Any]] = [
             {"role": "system", "content": system_prompt}
@@ -457,6 +486,25 @@ class Agent:
     # Loop
     # ------------------------------------------------------------------
 
+    def _loop_notice(
+        self,
+        kind: str,
+        name: str,
+        arguments: dict[str, Any],
+        template: str,
+    ) -> str:
+        """Aviso de loop para o modelo + relato para quem está olhando o chat.
+
+        O `on_tool_skip` é opcional: sem ele nada muda para o modelo.
+        """
+        if self.on_tool_skip is not None:
+            try:
+                self.on_tool_skip(name, arguments, kind)
+            except Exception:  # progresso nunca derruba o loop
+                pass
+
+        return template.format(name=name)
+
     def run(self, user_message: str) -> RunResult:
         text = (user_message or "").strip()
 
@@ -585,12 +633,16 @@ class Agent:
                     if chave in seen_calls and not revivendo:
                         # Loop de releitura: o resultado ainda está acima no
                         # histórico, então repetir não muda nada.
-                        result = REPEAT_TOOL_MESSAGE.format(name=name)
+                        result = self._loop_notice(
+                            "repetido", name, arguments, REPEAT_TOOL_MESSAGE
+                        )
                     elif revivendo and ja_revivido:
                         # Releitura em círculo: o resultado já saiu do
                         # contexto uma vez e voltar a lê-lo não acrescenta
                         # nada. Manda o modelo usar offset/search_text ou agir.
-                        result = STALE_TOOL_MESSAGE.format(name=name)
+                        result = self._loop_notice(
+                            "releitura", name, arguments, STALE_TOOL_MESSAGE
+                        )
                     elif revivendo and chave in self._result_cache:
                         # Rever NÃO é reexecutar: o texto volta do cache (o
                         # mesmo que saiu do contexto) e a ferramenta não roda
@@ -604,6 +656,14 @@ class Agent:
                         self._call_keys[call_id] = chave
                         result = self._result_cache[chave]
                         sem_novidade = False
+
+                        # Nada foi executado: quem olha o chat precisa ver que
+                        # o texto voltou da memória, e não de uma nova leitura.
+                        if self.on_tool_skip is not None:
+                            try:
+                                self.on_tool_skip(name, arguments, "cache")
+                            except Exception:  # progresso nunca derruba o loop
+                                pass
                     else:
                         if revivendo:
                             revivals[chave] = revivals.get(chave, 0) + 1
@@ -632,7 +692,9 @@ class Agent:
                             # Comando diferente, resultado idêntico: nada de
                             # novo (ex.: mesmo arquivo relido, mesmo comando
                             # bloqueado de novo).
-                            result = DUPLICATE_RESULT_MESSAGE.format(name=name)
+                            result = self._loop_notice(
+                                "duplicado", name, arguments, DUPLICATE_RESULT_MESSAGE
+                            )
                         else:
                             seen_results[digest] = name
                             sem_novidade = False

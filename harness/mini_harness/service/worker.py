@@ -25,12 +25,13 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import IO, Any
 
-from ..agent import SOFT_STOPS, Agent, brief, build_system_prompt
+from ..agent import SOFT_STOPS, Agent, brief, build_system_prompt, notice_kind
 from ..bus import Channel
 from ..config import Config
 from ..llm import OpenRouterLLM
 from ..shell import DENIED_AUTO_OFF, DENIED_DANGEROUS, Shell
 from ..team import AgentSpec, Team, trim_history
+from ..toolview import TOOL_VERB_DONE, TOOL_VERB_NOW, tool_target, tool_text
 from ..tools import ToolBox
 from ..workspace import Workspace
 from .protocol import (
@@ -232,67 +233,10 @@ class FakeLLM:
         }
 
 
-# Nome legível de cada ferramenta: o chat mostra isto enquanto o turno roda
-# ("leu harness/mini_harness/shell.py"), não só "trabalhando há Ns".
-TOOL_VERB_NOW: dict[str, str] = {
-    "list_files": "listando",
-    "read_file": "lendo",
-    "read_files": "lendo arquivos",
-    "search_text": "buscando",
-    "write_file": "escrevendo",
-    "edit_file": "editando",
-    "create_directory": "criando pasta",
-    "run_command": "executando comando",
-    "batch": "executando lote",
-    "send_message": "mandando mensagem",
-    "read_messages": "lendo mensagens do canal",
-}
-
-TOOL_VERB_DONE: dict[str, str] = {
-    "list_files": "listou",
-    "read_file": "leu",
-    "read_files": "leu os arquivos",
-    "search_text": "buscou",
-    "write_file": "escreveu",
-    "edit_file": "editou",
-    "create_directory": "criou a pasta",
-    "run_command": "executou comando",
-    "batch": "executou o lote",
-    "send_message": "mandou mensagem",
-    "read_messages": "leu mensagens do canal",
-}
-
-
-def tool_target(name: str, arguments: dict[str, Any] | None) -> str:
-    """O alvo da ferramenta (arquivo, comando, destinatários) em uma linha."""
-    args = arguments or {}
-
-    for key in ("path", "command", "content"):
-        value = args.get(key)
-
-        if key == "content":
-            continue  # conteúdo não diz o QUE está sendo feito; o path sim
-
-        if isinstance(value, str) and value.strip():
-            return brief(value, 70)
-
-    to = args.get("to")
-
-    if isinstance(to, (list, tuple)) and to:
-        return brief(", ".join(str(item) for item in to), 70)
-
-    return ""
-
-
-def tool_text(name: str, target: str, *, done: bool = False, took: float | None = None) -> str:
-    """Frase curta do passo: 'ler lendo X' / 'leu X (0.2s)'."""
-    verb = TOOL_VERB_DONE.get(name, name) if done else TOOL_VERB_NOW.get(name, name)
-    text = f"{verb} {target}".strip()
-
-    if done and took is not None:
-        text += f" ({took:.1f}s)"
-
-    return text
+# `TOOL_VERB_NOW` / `TOOL_VERB_DONE` / `tool_target` / `tool_text` vêm de
+# `mini_harness.toolview` (importados no topo): o rótulo do passo — incluindo
+# a faixa de linhas lida e o que um `batch` vai executar — é o mesmo no
+# serviço e no CLI.
 
 
 class Progress:
@@ -384,7 +328,18 @@ class Progress:
         )
 
     def tool_done(self, name: str, result: str) -> None:
-        started, target = self._started.pop(name, (time.time(), ""))
+        started, target = self._started.pop(name, (None, ""))
+
+        if started is None or notice_kind(result):
+            # Duas situações em que NÃO houve execução de verdade:
+            # - `started is None`: a ferramenta não rodou (barrada pela trava
+            #   de loop ou servida do cache) — quem relata é `tool_blocked`;
+            # - `notice_kind`: o "resultado" é o aviso da trava.
+            # Sem esta saída, o chat mostrava "leu X (0.0s)" (às vezes sem
+            # nem o alvo) igualzinho a uma leitura real, e o loop ficava
+            # invisível para quem estava olhando.
+            return
+
         took = round(time.time() - started, 1)
         texto = tool_text(name, target, done=True, took=took)
         detail = brief(result, 120)
@@ -396,6 +351,42 @@ class Progress:
             took=took,
             text=texto,
             log=f"{texto} | resultado={detail}",
+        )
+
+    # Como cada tipo de barreira aparece no chat.
+    KIND_LABEL: dict[str, str] = {
+        "repetido": "repetido",
+        "releitura": "releitura em círculo",
+        "duplicado": "resultado duplicado",
+        "cache": "do cache",
+    }
+
+    def tool_blocked(
+        self,
+        name: str,
+        arguments: dict[str, Any] | None = None,
+        kind: str = "repetido",
+    ) -> None:
+        """A ferramenta NÃO rodou (hook `on_tool_skip` do Agent).
+
+        Aparece no chat como `repetido: lendo agent.py:520-559` — é o sinal de
+        que o modelo está tentando fazer de novo o que já fez, que é o
+        sintoma dos loops de iteração.
+        """
+        target = tool_target(name, arguments)
+        rotulo = self.KIND_LABEL.get(kind, kind)
+        texto = f"{rotulo}: {tool_text(name, target)}".strip()
+
+        self.send(
+            "tool_blocked",
+            name=name,
+            target=target,
+            kind=kind,
+            text=texto,
+            log=(
+                f"{name} NAO EXECUTOU ({kind}) | alvo={target or '-'} | "
+                f"args={brief(arguments or {}, 120)}"
+            ),
         )
 
     def round_start(self, agent: str, round_no: int) -> None:
@@ -696,6 +687,7 @@ class Runner:
             on_tool_result=on_tool_result,
             on_iteration=progress.iteration,
             on_tool_call=progress.tool_start,
+            on_tool_skip=progress.tool_blocked,
         )
 
         # O modelo vê só as últimas `history_limit` mensagens do chat; o
