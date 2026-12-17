@@ -185,13 +185,13 @@ def test_o_teto_padrao_e_generoso_e_a_politica_de_sem_limite_continua():
 
     parametros = inspect.signature(Agent.__init__).parameters
 
-    # Sem teto automático: progresso válido não deve parar por contagem.
-    assert TURN_CEILING is None
+    # Teto de EMERGÊNCIA: as travas de sequência são zeradas por uma única
+    # escrita no meio, então alternar ler/editar mantinha o turno em laço.
+    assert TURN_CEILING == 30
     assert parametros["turn_ceiling"].default == TURN_CEILING
     assert parametros["max_model_calls"].default is None
     assert parametros["max_turn_tokens"].default is None
-    # e a política do projeto ("sem limite" por padrão) não mudou
-    assert parametros["max_turns"].default is None
+    assert parametros["max_turns"].default is None  # política: sem limite
 
 
 def test_turno_normal_longo_nao_bate_no_teto(tmp_path):

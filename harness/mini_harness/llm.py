@@ -28,6 +28,36 @@ def is_bad_request_error(exc: BaseException) -> bool:
     return type(exc).__name__ == "BadRequestError"
 
 
+def is_rate_limit_error(exc: BaseException) -> bool:
+    """429 do provedor (`RateLimitError` do SDK ou equivalente)."""
+    if getattr(exc, "status_code", None) == 429:
+        return True
+
+    return type(exc).__name__ == "RateLimitError"
+
+
+def retry_after_seconds(exc: BaseException) -> Optional[float]:
+    """Segundos do header `Retry-After`, quando o provedor manda."""
+    response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", None)
+
+    if headers is None:
+        return None
+
+    try:
+        raw = headers.get("retry-after")
+    except AttributeError:
+        return None
+
+    if raw is None:
+        return None
+
+    try:
+        return max(0.0, float(raw))
+    except (TypeError, ValueError):
+        return None
+
+
 class LLM(Protocol):
     """Contrato mínimo consumido pelo `Agent`."""
 
@@ -238,6 +268,8 @@ class OpenRouterLLM:
         max_retries: int = 2,
         provider_error_retries: int = 2,
         provider_error_wait: float = 10.0,
+        rate_limit_wait: float = 30.0,
+        rate_limit_retries: int = 3,
         client: Optional[Any] = None,
     ) -> None:
         self.model = model
@@ -248,6 +280,10 @@ class OpenRouterLLM:
         # provedor upstream (overload, resposta inválida, histórico longo).
         self.provider_error_retries = max(0, int(provider_error_retries))
         self.provider_error_wait = max(0.0, float(provider_error_wait))
+        # 429 (rate limit): o SDK já tenta `max_retries` vezes com backoff; o
+        # que sobra vem para cá e espera `rate_limit_wait` antes de insistir.
+        self.rate_limit_wait = max(0.0, float(rate_limit_wait))
+        self.rate_limit_retries = max(0, int(rate_limit_retries))
 
         if client is not None:
             self._client = client
@@ -287,11 +323,29 @@ class OpenRouterLLM:
             kwargs["max_tokens"] = max_tokens
 
         attempt = 0
+        rate_attempt = 0
         while True:
             try:
                 response = self._client.chat.completions.create(**kwargs)
                 break
             except Exception as exc:
+                # 429 do provedor: espera (respeitando `Retry-After` quando
+                # vier) e tenta de novo — é isso que evita perder o turno
+                # inteiro por um pico de rate limit.
+                if is_rate_limit_error(exc) and rate_attempt < self.rate_limit_retries:
+                    rate_attempt += 1
+                    espera = retry_after_seconds(exc)
+                    if espera is None:
+                        espera = self.rate_limit_wait
+                    logger.warning(
+                        "RATE LIMIT 429 (tentativa %s/%s): esperando %.1fs",
+                        rate_attempt,
+                        self.rate_limit_retries,
+                        espera,
+                    )
+                    time.sleep(espera)
+                    continue
+
                 # 400 "Provider returned error" (falha transitória do
                 # upstream) só ganha retentativa em modelo ":free" — em
                 # modelo pago aborta na hora, como o 429 pago do

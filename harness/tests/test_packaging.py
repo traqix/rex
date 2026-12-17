@@ -30,7 +30,14 @@ KNOWN_ENV_VARS = frozenset(
         "OPENROUTER_BASE_URL",
         "HARNESS_TIMEOUT",
         "HARNESS_MAX_RETRIES",
+        "HARNESS_PROVIDER_ERROR_RETRIES",
+        "HARNESS_PROVIDER_ERROR_WAIT",
+        "HARNESS_RATE_LIMIT_WAIT",
+        "HARNESS_RATE_LIMIT_RETRIES",
         "HARNESS_MAX_TURNS",
+        "HARNESS_TURN_CEILING",
+        "HARNESS_MAX_TURN_TOKENS",
+        "HARNESS_MAX_MODEL_CALLS",
         "HARNESS_MAX_TOKENS",
         "HARNESS_MAX_READ_BYTES",
         "HARNESS_MAX_WRITE_BYTES",
@@ -244,6 +251,9 @@ def test_arquivos_python_do_projeto_respeitam_teto_de_600_linhas():
     ignorados = {
         ".git", ".mini-harness", ".pytest_cache", ".venv", "__pycache__",
         "build", "dist", "venv",
+        # `mini_code.py` é o script legado (cópia de referência fora do pacote
+        # `mini_harness`); o teto vale para o pacote e para os testes.
+        "mini_code.py",
     }
     excedidos = []
     for arquivo in ROOT.rglob("*.py"):

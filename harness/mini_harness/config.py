@@ -9,7 +9,7 @@ from typing import Mapping
 
 from dotenv import dotenv_values
 
-from .agent.constants import READ_MARATHON_LIMIT, STAGNATION_LIMIT
+from .agent.constants import READ_MARATHON_LIMIT, STAGNATION_LIMIT, TURN_CEILING
 
 DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash-1214"
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
@@ -117,6 +117,12 @@ class Config:
     max_turns: int | None = None  # None = sem limite de iterações
     max_turn_tokens: int | None = None  # None/0 = sem limite de tokens por turno
     max_model_calls: int | None = None  # None/0 = sem limite de chamadas por turno
+    # Teto de voltas do turno quando `max_turns` é None (0 = sem teto).
+    turn_ceiling: int = TURN_CEILING or 0
+    # Espera (s) e tentativas extras em erro transitório do provedor (400/429
+    # que o SDK não reentrega). Ver `OpenRouterLLM`.
+    rate_limit_wait: float = 30.0
+    rate_limit_retries: int = 3
     max_tokens: int = 0  # 0 = SEM limite (o harness não manda `max_tokens`)
     max_read_bytes: int = 500_000
     max_write_bytes: int = 500_000
@@ -203,6 +209,16 @@ class Config:
             max_turns=_as_limit(values, "HARNESS_MAX_TURNS"),
             max_turn_tokens=_as_limit(values, "HARNESS_MAX_TURN_TOKENS"),
             max_model_calls=_as_limit(values, "HARNESS_MAX_MODEL_CALLS"),
+            turn_ceiling=max(
+                0,
+                _as_int(values, "HARNESS_TURN_CEILING", TURN_CEILING or 0),
+            ),
+            rate_limit_wait=max(
+                0.0, _as_float(values, "HARNESS_RATE_LIMIT_WAIT", 30.0)
+            ),
+            rate_limit_retries=max(
+                0, _as_int(values, "HARNESS_RATE_LIMIT_RETRIES", 3)
+            ),
             # 0 (padrão) = sem limite: o provedor decide; teto baixo era o que
             # cortava a resposta em `finish_reason=length` e virava
             # "(resposta vazia)" sem erro nenhum.

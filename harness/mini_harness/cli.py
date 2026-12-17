@@ -194,6 +194,10 @@ def build_agent(
             base_url=config.base_url,
             timeout=config.timeout,
             max_retries=config.max_retries,
+            provider_error_retries=config.provider_error_retries,
+            provider_error_wait=config.provider_error_wait,
+            rate_limit_wait=config.rate_limit_wait,
+            rate_limit_retries=config.rate_limit_retries,
         )
 
     def on_assistant(content: str) -> None:
@@ -224,6 +228,7 @@ def build_agent(
         max_turns=config.max_turns,
         max_turn_tokens=config.max_turn_tokens,
         max_model_calls=config.max_model_calls,
+        turn_ceiling=config.turn_ceiling,
         max_tokens=config.max_tokens,
         max_tool_chars=config.max_tool_chars,
         tool_keep_full=config.tool_keep_full,
@@ -326,6 +331,17 @@ def repl(
                 f"linhas novas {result.metrics.get('read_lines_unique', 0)}, "
                 f"sobrepostas {result.metrics.get('read_lines_overlap', 0)}; "
                 f"contexto inicial {result.metrics.get('context_chars', 0)} chars"
+            )
+            # O mesmo resumo na linha do log: sem ele não dá para distinguir
+            # "tarefa longa" de laço (voltas repetidas, revivências de cache,
+            # chamadas barradas) olhando o histórico depois.
+            logger = logging.getLogger(LOGGER_NAME)
+            logger.info(
+                "TURNO ok | voltas=%s parada=%s | tokens=%s | metrics=%s",
+                result.turns,
+                result.stopped_reason,
+                result.usage.get("total_tokens", 0),
+                result.metrics,
             )
 
         if result.stopped_reason == STOP_MAX_TURNS:

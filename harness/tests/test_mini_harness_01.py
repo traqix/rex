@@ -389,7 +389,9 @@ def test_agente_sem_limite_de_iteracoes_por_padrao(tmp_path):
     ]
     respostas.append({"role": "assistant", "content": "terminei"})
 
-    agent, llm = make_agent(tmp_path, *respostas)
+    # `turn_ceiling=0` desliga o teto de emergência (padrão 30): aqui o que
+    # está sob teste é NÃO existir limite de iterações quando `max_turns` é None.
+    agent, llm = make_agent(tmp_path, *respostas, turn_ceiling=0)
 
     result = agent.run("crie muitas pastas")
 

@@ -452,8 +452,14 @@ def test_cobertura_de_leitura_nao_sobrevive_a_compactacao(tmp_path):
 
     workspace = Workspace(tmp_path)
     toolbox = ToolBox(workspace, Shell(workspace))
+    # janela pequena (1) para que a compactação aconteça já nas primeiras
+    # leituras — é a PREMISSA do teste (o que saiu do contexto pode voltar)
     result = Agent(
-        ManyReadsLLM(), toolbox, build_system_prompt(tmp_path), stagnation_limit=5
+        ManyReadsLLM(),
+        toolbox,
+        build_system_prompt(tmp_path),
+        stagnation_limit=5,
+        tool_keep_full=1,
     ).run("leia as linhas do módulo")
 
     # a releitura do trecho que a compactação tirou do contexto continua
