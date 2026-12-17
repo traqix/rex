@@ -15,8 +15,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
-from .agent import Agent, RunResult, build_system_prompt
+from .agent import Agent, RunResult, TOOL_KEEP_FULL, build_system_prompt
 from .bus import Channel, Message
+from .history import slide_in_blocks
 from .shell import Shell
 from .tools import ToolBox
 from .workspace import Workspace
@@ -49,7 +50,8 @@ def trim_history(
         if role in ("user", "assistant") and isinstance(content, str) and content.strip():
             clean.append({"role": role, "content": content})
 
-    return clean[-max(1, int(limit)) :]
+    # Corte em blocos (prefixo estável entre turnos) em vez de 1-em-1.
+    return slide_in_blocks(clean, max(1, int(limit)))
 
 
 @dataclass(frozen=True)
@@ -133,6 +135,8 @@ class Team:
         max_rounds: Optional[int] = None,
         agent_max_turns: Optional[int] = None,
         max_tokens: int = 8000,
+        max_tool_chars: Optional[int] = None,
+        tool_keep_full: int = TOOL_KEEP_FULL,
         bus: Optional[Channel] = None,
         on_tool_result: Optional[Callable[[str, str, str], None]] = None,
         histories: Optional[dict[str, list[dict[str, str]]]] = None,
@@ -193,6 +197,8 @@ class Team:
                 team_system_prompt(self.workspace.root, spec, names),
                 max_turns=agent_max_turns,
                 max_tokens=max_tokens,
+                max_tool_chars=max_tool_chars,
+                tool_keep_full=tool_keep_full,
                 on_assistant=self._printer(spec.name),
                 on_tool_result=self._tool_reporter(spec.name),
                 on_iteration=self._progress_reporter(spec.name, "iteration"),

@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from .manager import WorkerCancelled, WorkerTimeout
 from .protocol import MSG_JOB
+from ..history import drop_leading_non_user, slide_in_blocks
 
 SAFE_SESSION_ID = re.compile(r"^[A-Za-z0-9_.-]+$")
 
@@ -25,21 +26,17 @@ SAFE_SESSION_ID = re.compile(r"^[A-Za-z0-9_.-]+$")
 def _tail_history(
     history: list[dict[str, str]], limit: int
 ) -> list[dict[str, str]]:
-    """Últimas `limit` mensagens do chat, alinhadas para começar em `user`.
+    """Cauda do histórico do chat, cortada em blocos e alinhada em `user`.
 
-    Mantém o payload do job (serviço -> worker) com tamanho previsível: o
-    histórico completo continua guardado em `/sessions/{id}`, mas o modelo
-    só vê a cauda.
+    Mantém o payload do job (serviço -> worker) previsível: o histórico
+    completo continua guardado em `/sessions/{id}`, mas o modelo só vê a
+    cauda. O corte é em blocos (ver `history.slide_in_blocks`) para o prefixo
+    do prompt ficar estável entre turnos e o cache do provedor bater.
     """
     if limit <= 0 or len(history) <= limit:
         return list(history)
 
-    tail = list(history[-limit:])
-
-    while tail and tail[0].get("role") != "user":
-        tail = tail[1:]
-
-    return tail
+    return drop_leading_non_user(slide_in_blocks(history, limit))
 
 
 def _log_preview(value: Any, limit: int = 200) -> str:

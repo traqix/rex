@@ -52,8 +52,17 @@ def normalize_assistant_message(message: Any) -> dict[str, Any]:
     return data
 
 
+def _int_or_none(value: Any) -> Optional[int]:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
 def extract_usage(response: Any) -> dict[str, int]:
-    """Lê os contadores de tokens da resposta (dict ou objeto do SDK)."""
+    """Lê os contadores de tokens da resposta (dict ou objeto do SDK).
+
+    Inclui `cached_tokens` quando o provedor informa (OpenAI/OpenRouter põem
+    em `usage.prompt_tokens_details.cached_tokens`; outros no topo do
+    `usage`): é o que permite medir se o cache de prompt está batendo.
+    """
     usage = getattr(response, "usage", None)
 
     if usage is None and isinstance(response, dict):
@@ -65,12 +74,46 @@ def extract_usage(response: Any) -> dict[str, int]:
     data: dict[str, int] = {}
 
     for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
-        value = usage.get(key) if isinstance(usage, dict) else getattr(usage, key, None)
+        value = _int_or_none(
+            usage.get(key) if isinstance(usage, dict) else getattr(usage, key, None)
+        )
 
-        if isinstance(value, int):
+        if value is not None:
             data[key] = value
 
+    cached = _cached_tokens(usage)
+
+    if cached is not None:
+        data["cached_tokens"] = cached
+
     return data
+
+
+def _cached_tokens(usage: Any) -> Optional[int]:
+    """`cached_tokens` em qualquer dos dois formatos conhecidos."""
+    direto = _int_or_none(
+        usage.get("cached_tokens")
+        if isinstance(usage, dict)
+        else getattr(usage, "cached_tokens", None)
+    )
+
+    if direto is not None:
+        return direto
+
+    details = (
+        usage.get("prompt_tokens_details")
+        if isinstance(usage, dict)
+        else getattr(usage, "prompt_tokens_details", None)
+    )
+
+    if details is None:
+        return None
+
+    return _int_or_none(
+        details.get("cached_tokens")
+        if isinstance(details, dict)
+        else getattr(details, "cached_tokens", None)
+    )
 
 
 class OpenRouterLLM:

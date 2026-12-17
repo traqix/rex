@@ -1100,7 +1100,16 @@ def test_worker_limita_historico_do_chat(tmp_path, monkeypatch):
 
     assert result["ok"] is True
     conteudos = [m["content"] for m in llm.seen[0]]
-    assert [c for c in conteudos if c.startswith("m")] == ["m6", "m7", "m8", "m9"]
+    # Corte em bloco: com limit=4 o bloco é 4, então saem 4 antigas de uma vez
+    # (m0..m3) e sobram 6 — o prefixo fica estável entre turnos.
+    assert [c for c in conteudos if c.startswith("m")] == [
+        "m4",
+        "m5",
+        "m6",
+        "m7",
+        "m8",
+        "m9",
+    ]
     assert conteudos[-1] == "agora"
 
 
@@ -2199,7 +2208,16 @@ def test_api_limita_historico_no_payload_do_job():
     enviado = manager.jobs[0]
 
     assert enviado["session_id"] == session_id
-    assert [m["content"] for m in enviado["history"]] == ["m6", "m7", "m8", "m9"]
+    # limit=4 -> bloco 4: o corte tira 4 mensagens de uma vez, então o payload
+    # fica entre `limit` e `limit + bloco - 1` (aqui 6), alinhado em `user`.
+    assert [m["content"] for m in enviado["history"]] == [
+        "m4",
+        "m5",
+        "m6",
+        "m7",
+        "m8",
+        "m9",
+    ]
 
     # o histórico completo continua no serviço (10 + 2 do último turno)
     assert len(client.get(f"/sessions/{session_id}").json()["history"]) == 12
@@ -2216,10 +2234,20 @@ def test_tail_history_alinha_para_comecar_em_user():
         {"role": "user", "content": "u3"},
     ]
 
-    assert [m["content"] for m in _tail_history(hist, 3)] == ["u2", "a2", "u3"]
-    assert [m["content"] for m in _tail_history(hist, 2)] == ["u3"]
+    # Corte em blocos (ver history.slide_in_blocks): o excesso só é cortado
+    # quando cabe num bloco inteiro; abaixo disso o histórico passa do limite.
+    assert [m["content"] for m in _tail_history(hist, 3)] == [
+        "u1",
+        "a1",
+        "u2",
+        "a2",
+        "u3",
+    ]
+    assert [m["content"] for m in _tail_history(hist, 2)] == ["u2", "a2", "u3"]
     assert _tail_history(hist, 10) == hist
     assert _tail_history([], 4) == []
+    # sempre começa em `user` (mesmo quando o bloco cai numa resposta)
+    assert _tail_history(hist[1:], 2)[0]["role"] == "user"
 
 
 def test_worker_equipe_respeita_history_limit(tmp_path):
@@ -2565,10 +2593,7 @@ def test_chat_imprime_cada_passo_novo_sem_repetir():
         "  · pensando (iteração 1)",
         "  · leu a.txt (0.1s)",
     ]
-    # 1ª batida trouxe passos (não repete cronômetro); a 2ª, sem nada novo,
-    # mostra o cronômetro com o último passo.
-    assert not any("trabalhando há 2s" in linha for linha in impresso)
-    assert any("trabalhando há 5s" in linha for linha in impresso)
+    assert not any("trabalhando há" in linha for linha in impresso)
 
 
 def test_progress_printer_ignora_turno_de_outra_sessao():
@@ -2581,7 +2606,89 @@ def test_progress_printer_ignora_turno_de_outra_sessao():
 
     impresso: list[str] = []
     printer = ProgressPrinter(Stub(), "s1", impresso.append)
-    printer.tick(3.0)
+    printer.tick(12.0)
 
     assert not any("· x" in linha for linha in impresso)
-    assert any("trabalhando há 3s" in linha for linha in impresso)
+    assert any("aguardando o modelo — 12s" in linha for linha in impresso)
+
+
+def test_heartbeat_nao_repete_a_cada_batida():
+    passos = [{"text": "pensando (iteração 1)", "seq": 1}]
+
+    class Stub:
+        def progress_snapshot(self):
+            return {"job": {"session": "s1", "progress": passos[-1], "steps": list(passos)}}
+
+        def status(self):
+            return {}
+
+    impresso: list[str] = []
+    printer = ProgressPrinter(Stub(), "s1", impresso.append)
+
+    for segundos in (2.5, 5.0, 7.5, 10.0, 20.0):
+        printer.tick(segundos)
+
+    # passo impresso uma vez; a atividade só volta depois de 10s sem nada novo
+    assert [linha for linha in impresso if linha.startswith("  · ")] == [
+        "  · pensando (iteração 1)",
+        "  · pensando (iteração 1) — 20s",
+    ]
+    assert not any("trabalhando há" in linha for linha in impresso)
+
+
+def test_chat_mostra_tokens_em_cache():
+    class Stub:
+        url = "http://teste"
+
+        def create_session(self):
+            return "s1"
+
+        def status(self):
+            return {"workspace": None}
+
+        def send(self, session_id, message, **kwargs):
+            return {
+                "reply": "ok",
+                "events": [],
+                "usage": {
+                    "prompt_tokens": 1000,
+                    "completion_tokens": 40,
+                    "total_tokens": 1040,
+                    "cached_tokens": 900,
+                },
+            }
+
+    impresso: list[str] = []
+    entradas = iter(["oi", "/exit"])
+
+    assert (
+        chat_repl(Stub(), read=lambda prompt: next(entradas), out=impresso.append) == 0
+    )
+
+    assert any(
+        "1040 tokens" in linha and "prompt 1000, cache 900" in linha
+        for linha in impresso
+    )
+
+
+def test_progresso_do_servico_traz_cached_tokens_do_usage(tmp_path, monkeypatch):
+    llm = RecordingLLM(
+        {
+            "role": "assistant",
+            "content": "ok",
+            "usage": {
+                "prompt_tokens": 500,
+                "completion_tokens": 10,
+                "total_tokens": 510,
+                "cached_tokens": 400,
+            },
+        }
+    )
+    _register_llm(monkeypatch, "_svc_cache", llm)
+    plugin = _llm_plugin(tmp_path, "_svc_cache", file_name="_svc_cache.py")
+    runner = Runner(workspace=tmp_path, config=_cfg(tmp_path), plugin_path=plugin)
+
+    resultado = runner.handle({"id": "j1", "message": "oi", "history": [], "options": {}})
+
+    assert resultado["usage"]["cached_tokens"] == 400
+    assert resultado["usage"]["total_tokens"] == 510

@@ -103,6 +103,8 @@ class Config:
     command_timeout: int = 120
     turn_timeout: float = 600.0  # tempo máximo de um turno no serviço (s)
     history_limit: int = 40      # mensagens de histórico enviadas ao modelo
+    max_tool_chars: int = 8000   # quanto de um resultado de ferramenta entra no contexto
+    tool_keep_full: int = 4      # quantos resultados de ferramenta ficam inteiros
     auto_approve: bool = False
 
     @classmethod
@@ -164,6 +166,8 @@ class Config:
             command_timeout=_as_int(values, "HARNESS_COMMAND_TIMEOUT", 120),
             turn_timeout=_as_float(values, "HARNESS_TURN_TIMEOUT", 600.0),
             history_limit=_as_int(values, "HARNESS_HISTORY_LIMIT", 40),
+            max_tool_chars=_as_int(values, "HARNESS_MAX_TOOL_CHARS", 8000),
+            tool_keep_full=_as_int(values, "HARNESS_TOOL_KEEP_FULL", 4),
             auto_approve=_as_bool(values, "HARNESS_AUTO_APPROVE", False),
         )
 

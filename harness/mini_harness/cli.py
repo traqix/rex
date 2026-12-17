@@ -204,6 +204,8 @@ def build_agent(
         build_system_prompt(config.workspace),
         max_turns=config.max_turns,
         max_tokens=config.max_tokens,
+        max_tool_chars=config.max_tool_chars,
+        tool_keep_full=config.tool_keep_full,
         on_assistant=on_assistant,
         on_tool_result=on_tool_result,
         on_error=on_error,

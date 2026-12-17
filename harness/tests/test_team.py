@@ -622,7 +622,10 @@ def test_memoria_do_agente_e_limitada(tmp_path):
 
     result = equipe.run("tarefa")
 
-    assert len(result.histories["dev"]) == 5
+    # Corte em bloco (bloco = 5 aqui): os 5 antigos que cabem + o que a rodada
+    # acrescentou (tarefa + resposta) — a memória passa do limite até o próximo
+    # bloco, e é isso que mantém o prefixo estável para o cache.
+    assert len(result.histories["dev"]) == 7
 
     conteudos = [m["content"] for m in dev.calls[0]["messages"]]
     assert [c for c in conteudos if c.startswith("m")] == [

@@ -5,8 +5,9 @@ Por isso o cliente repete a requisição enquanto o serviço estiver
 indisponível ou reiniciando — o chat continua aberto e a próxima resposta
 já vem da versão nova.
 
-O turno em si roda numa thread: o terminal mostra um heartbeat
-("trabalhando há Ns") e Ctrl+C cancela o turno no serviço.
+O turno em si roda numa thread: enquanto ele roda o terminal mostra o que o
+agente está fazendo ("leu shell.py", "escreveu nota.txt", "pensando
+(iteração 4)") e Ctrl+C cancela o turno no serviço.
 """
 
 from __future__ import annotations
@@ -250,12 +251,20 @@ def _describe_worker(status: dict[str, Any]) -> str:
 
 
 class ProgressPrinter:
-    """Mostra o andamento do turno: cada passo novo + o cronômetro.
+    """Mostra o que o agente está FAZENDO, não um cronômetro solto.
 
-    O turno é uma requisição HTTP só, então nada chega ao chat até o fim —
-    era daí o "trabalhando há Ns" mudo. A cada batida o cliente lê o
-    `/status` (leitura rápida, não espera o turno) e imprime o que o worker
-    informou: "leu shell.py", "escreveu teste.txt", "executou comando ...".
+    O turno é uma requisição HTTP só, então nada chega ao chat até o fim.
+    A cada batida o cliente lê o `/status` (leitura rápida, não espera o
+    turno) e imprime o que o worker informou:
+
+      · lendo harness/mini_harness/shell.py
+      · leu harness/mini_harness/shell.py (0.1s)
+      · escreveu teste.txt (0.0s)
+
+    Quando não há passo novo, repete a **atividade atual** (não "trabalhando
+    há Ns"), e só a cada `quiet_interval` segundos — durante uma chamada
+    longa ao modelo aparece `· pensando (iteração 4) — 10s`, que é o que
+    mostra que o turno está vivo e onde ele está.
     """
 
     def __init__(
@@ -263,11 +272,15 @@ class ProgressPrinter:
         client: "ServiceClient",
         session_id: str,
         out: Callable[[str], None],
+        *,
+        quiet_interval: float = 10.0,
     ) -> None:
         self.client = client
         self.session_id = session_id
         self.out = out
         self.seen = 0  # maior `seq` já impresso
+        self.quiet_interval = float(quiet_interval)
+        self.last_printed = 0.0  # segundos do turno na última linha impressa
 
     def _job(self) -> dict[str, Any]:
         # `progress_snapshot` não repete em caso de falha: o heartbeat nunca
@@ -313,11 +326,17 @@ class ProgressPrinter:
 
         if printed:
             # Passo novo já mostra que o agente está andando: não repete.
+            self.last_printed = seconds
             return
 
-        detail = str((job.get("progress") or {}).get("text") or "")
-        suffix = f" · {detail}" if detail else ""
-        self.out(f"  … trabalhando há {seconds:.0f}s{suffix} (Ctrl+C cancela)")
+        # Sem passo novo: repete a ATIVIDADE (não um cronômetro solto) e só
+        # de tempos em tempos, para não inundar o chat.
+        if seconds - self.last_printed < self.quiet_interval:
+            return
+
+        self.last_printed = seconds
+        atividade = str((job.get("progress") or {}).get("text") or "").strip()
+        self.out(f"  · {atividade or 'aguardando o modelo'} — {seconds:.0f}s")
 
 
 def git_summary(workspace: str | Path | None) -> str:
@@ -455,6 +474,7 @@ def chat_repl(
     out(f"Perigosos: {'liberados (/danger)' if danger_enabled else 'bloqueados'}")
     if model_override:
         out(f"Modelo: {model_override} (override)")
+    out("Durante o turno: Ctrl+C cancela o turno (o chat continua aberto).")
     out("=" * 60)
     out("")
     out(HELP_TEXT)
@@ -632,9 +652,11 @@ def chat_repl(
             usage = result.get("usage") or {}
 
             if usage.get("total_tokens"):
+                cache = usage.get("cached_tokens")
+                detalhe_cache = f", cache {cache}" if cache else ""
                 out(
                     f"  · uso: {usage.get('total_tokens')} tokens "
-                    f"(prompt {usage.get('prompt_tokens', 0)}"
+                    f"(prompt {usage.get('prompt_tokens', 0)}{detalhe_cache}"
                     f" / completion {usage.get('completion_tokens', 0)})"
                 )
 

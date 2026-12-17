@@ -1024,3 +1024,151 @@ def test_config_le_harness_auto_approve(tmp_path):
     assert ligado.auto_approve is True
     assert desligado.auto_approve is False
     assert ausente.auto_approve is False
+
+
+
+# ----------------------------------------------------------------------
+# 1+2: cache de prompt e orçamento de contexto no turno
+# ----------------------------------------------------------------------
+
+def _chamada(nome: str, argumentos: dict, ident: str = "c"):
+    return {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+            {
+                "id": ident,
+                "type": "function",
+                "function": {"name": nome, "arguments": json.dumps(argumentos)},
+            }
+        ],
+    }
+
+
+def test_resultado_de_ferramenta_e_limitado_no_contexto(tmp_path):
+    (tmp_path / "grande.txt").write_text("x" * 500, encoding="utf-8")
+
+    agent, llm = make_agent(
+        tmp_path,
+        _chamada("read_file", {"path": "grande.txt"}),
+        {"role": "assistant", "content": "pronto"},
+        max_tool_chars=100,
+    )
+
+    agent.run("leia")
+
+    contexto = [m for m in llm.calls[1]["messages"] if m.get("role") == "tool"]
+    conteudo = contexto[0]["content"]
+
+    assert conteudo.startswith("x" * 100)
+    assert "truncado: 400 caracteres omitidos" in conteudo
+    assert len(conteudo) < 250
+
+
+def test_resultados_antigos_de_ferramenta_viram_stub(tmp_path):
+    for indice in range(4):
+        (tmp_path / f"f{indice}.txt").write_text(f"conteudo-{indice}", encoding="utf-8")
+
+    respostas = [
+        _chamada("read_file", {"path": f"f{indice}.txt"}, ident=f"c{indice}")
+        for indice in range(4)
+    ]
+    respostas.append({"role": "assistant", "content": "li tudo"})
+
+    agent, llm = make_agent(tmp_path, *respostas, tool_keep_full=1)
+
+    agent.run("leia os quatro")
+
+    # Na última chamada ao modelo: só o último resultado está inteiro; os
+    # anteriores viraram stub de uma linha (o contexto não cresce sem fim).
+    mensagens = llm.calls[-1]["messages"]
+    tools = [m["content"] for m in mensagens if m.get("role") == "tool"]
+
+    assert tools[-1] == "conteudo-3"
+    for antigo in tools[:-1]:
+        assert antigo.startswith("[resultado antigo de read_file omitido")
+
+    assert any("chame read_file de novo se precisar" in c for c in tools[:-1])
+
+
+def test_ferramenta_repetida_com_os_mesmos_argumentos_nao_reexecuta(tmp_path):
+    (tmp_path / "a.txt").write_text("oi", encoding="utf-8")
+
+    agent, llm = make_agent(
+        tmp_path,
+        _chamada("read_file", {"path": "a.txt"}, ident="c1"),
+        _chamada("read_file", {"path": "a.txt"}, ident="c2"),
+        {"role": "assistant", "content": "chega"},
+    )
+
+    from mini_harness.agent import REPEAT_TOOL_MESSAGE
+
+    resultado = agent.run("leia a.txt")
+
+    assert resultado.completed
+    # na última chamada ao modelo, a segunda chamada idêntica já tinha recebido
+    # o aviso em vez do arquivo de novo
+    ultimas = [m for m in llm.calls[-1]["messages"] if m.get("role") == "tool"]
+    assert ultimas[-1]["content"] == REPEAT_TOOL_MESSAGE.format(name="read_file")
+
+
+def test_aviso_quando_so_leitura_insiste_demais(tmp_path):
+    from mini_harness.agent import READ_ONLY_NUDGE_MESSAGE
+
+    for indice in range(14):
+        (tmp_path / f"f{indice}.txt").write_text(f"c{indice}", encoding="utf-8")
+
+    respostas = [
+        _chamada("read_file", {"path": f"f{indice}.txt"}, ident=f"c{indice}")
+        for indice in range(14)
+    ]
+    respostas.append({"role": "assistant", "content": "ok"})
+
+    agent, llm = make_agent(tmp_path, *respostas, tool_keep_full=99)
+
+    agent.run("leia tudo")
+
+    avisos = [
+        m
+        for m in llm.calls[-1]["messages"]
+        if m.get("role") == "user" and str(m["content"]).startswith("AVISO:")
+    ]
+
+    # um aviso só (não entra em loop de aviso)
+    assert len(avisos) == 1
+    assert "Pare de reler" in avisos[0]["content"]
+    assert "write_file/edit_file" in avisos[0]["content"]
+
+
+def test_extract_usage_le_cached_tokens():
+    from mini_harness.llm import extract_usage
+
+    em_detalhes = {
+        "usage": {
+            "prompt_tokens": 100,
+            "completion_tokens": 20,
+            "total_tokens": 120,
+            "prompt_tokens_details": {"cached_tokens": 60},
+        }
+    }
+    no_topo = {"usage": {"prompt_tokens": 10, "total_tokens": 10, "cached_tokens": 4}}
+
+    assert extract_usage(em_detalhes)["cached_tokens"] == 60
+    assert extract_usage(no_topo)["cached_tokens"] == 4
+    assert "cached_tokens" not in extract_usage({"usage": {"prompt_tokens": 1}})
+
+
+def test_slide_in_blocks_corta_em_blocos_e_respeita_o_limite_pequeno():
+    from mini_harness.history import slide_in_blocks
+
+    itens = list(range(25))
+
+    # bloco de 10: tira 10 de uma vez quando o excesso cabe no bloco
+    assert slide_in_blocks(itens, 10) == list(range(10, 25))
+    # excesso menor que o bloco: não corta (prefixo estável)
+    assert slide_in_blocks(itens[:15], 10) == list(range(0, 15))
+    # limite menor que o bloco: bloco encolhe para o limite (fica entre
+    # `limit` e `limit + bloco - 1`)
+    assert slide_in_blocks(itens[:5], 2) == [2, 3, 4]
+    assert slide_in_blocks(itens[:5], 1) == [4]
+    assert slide_in_blocks(itens, 0) == itens

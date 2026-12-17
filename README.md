@@ -86,6 +86,8 @@ MODEL=deepseek/deepseek-v4.1-flash-1214
 | `HARNESS_COMMAND_TIMEOUT` | `120` | timeout de cada comando PowerShell (s) |
 | `HARNESS_TURN_TIMEOUT` | `600` | tempo máximo de um turno no serviço (s) — estourou, vira `504` **sem repetir** o job |
 | `HARNESS_HISTORY_LIMIT` | `40` | quantas mensagens do chat o modelo recebe — vale para o agente único e para a memória de cada agente da equipe; o payload serviço→worker já vai cortado (alinhado para começar em `user`) e o histórico completo continua em `/history` |
+| `HARNESS_MAX_TOOL_CHARS` | `8000` | teto do que **entra no contexto** por resultado de ferramenta (`read_file` pode trazer 500 KB); o resto vira `… (truncado: N caracteres omitidos)` |
+| `HARNESS_TOOL_KEEP_FULL` | `4` | quantos resultados de ferramenta ficam **inteiros** no contexto do turno; os mais antigos viram `[resultado antigo de read_file omitido — N caracteres; chame read_file de novo se precisar]` |
 | `HARNESS_AUTO_APPROVE` | `false` | libera **comandos comuns** por padrão (equivalente a deixar `--auto` sempre ligado). Os comandos perigosos **continuam** pedindo confirmação/bloqueados. O cliente lê esse padrão em `/status`; `--auto` liga e `/auto off` no chat desliga |
 
 > Existe um `.env.example` na raiz com todas as variáveis comentadas.
@@ -133,8 +135,8 @@ MINI-HARNESS/
    │     ├─ manager.py       WorkerManager, WorkerPool, WorkerProcess, Watcher, scan_paths
    │     └─ server.py        FastAPI: sessões, mensagens, status, reload, cancel
    ├─ tests/
-   │  ├─ test_mini_harness.py   78 testes
-   │  ├─ test_service.py        95 testes
+   │  ├─ test_mini_harness.py   84 testes
+   │  ├─ test_service.py        98 testes
    │  ├─ test_team.py           40 testes
    │  ├─ test_packaging.py       9 testes (requirements/.env.example/README/pyproject/CI)
    │  ├─ test_chatinput.py      23 testes (paste, cerca, continuação, Ctrl+C)
@@ -257,7 +259,7 @@ O banner do cliente mostra `Serviço`, `Sessão` e `Workspace: <caminho> (git: <
 
 A linha `Modo:` diz se os comandos comuns estão liberados. Sem `--auto`, o cliente **herda o padrão do serviço** (`HARNESS_AUTO_APPROVE`, lido em `/status`) e mostra `Modo: AUTO (padrão do serviço: HARNESS_AUTO_APPROVE)`; quando bloqueado, mostra `Modo: CONFIRMAÇÃO (comandos bloqueados)`. O `/auto on|off` do prompt sempre manda e vale só para aquele chat.
 
-Enquanto um turno roda, o chat mostra **o que o agente está fazendo**, a cada 2,5 s: cada passo novo do worker sai como uma linha (`· pensando (iteração 2)`, `· lendo harness/mini_harness/shell.py`, `· leu shell.py (0.1s)`, `· escreveu nota.txt (0.0s)`, `· executou comando Write-Output 'ola' (0.5s)`); quando não há passo novo, aparece o cronômetro `… trabalhando há Ns · <último passo> (Ctrl+C cancela)` — é o que mostra que o turno está vivo mesmo durante uma chamada longa ao modelo. **Ctrl+C cancela o turno no serviço** (`POST /sessions/{id}/cancel`) em vez de fechar o chat. Ao fim, se o provedor informar, aparece `· uso: X tokens (prompt A / completion B)`.
+Enquanto um turno roda, o chat mostra **o que o agente está fazendo** (o cliente consulta `/status` a cada 2,5 s): cada passo novo do worker sai como uma linha — `· pensando (iteração 2)`, `· lendo harness/mini_harness/shell.py`, `· leu shell.py (0.1s)`, `· escreveu nota.txt (0.0s)`, `· executou comando Write-Output 'ola' (0.5s)`. Quando não há passo novo (ex.: o modelo está demorando), aparece a **atividade atual, não um cronômetro solto** — `· pensando (iteração 4) — 30s` — e só depois de 10 s sem nada novo, para não inundar o chat. **Ctrl+C cancela o turno no serviço** (`POST /sessions/{id}/cancel`) em vez de fechar o chat. Ao fim, se o provedor informar, aparece `· uso: X tokens (prompt A, cache B / completion C)` — `cache` é `cached_tokens` (quando o provedor informa), o que mostra se o cache de prompt está batendo.
 
 ### Entrada multi-linha e paste
 
@@ -474,7 +476,7 @@ Invoke-Expression/iex, Start-Process, curl|wget | iex/powershell
 
 ```powershell
 cd C:\Users\Vaio\Downloads\MINI-HARNESS\harness
-python -m pytest -q          # 245 testes (+1 live, pulado por padrão)
+python -m pytest -q          # 254 testes (+1 live, pulado por padrão)
 python -m pytest -q tests\test_team.py
 $env:HARNESS_LIVE = "1"; python -m pytest -q -m live   # chama o OpenRouter real (gasta tokens)
 ```
@@ -486,8 +488,8 @@ que executam PowerShell/git de verdade; o teste `live` fica fora do CI (gasta to
 
 | Arquivo | Testes | Cobre |
 |---|---|---|
-| `tests/test_mini_harness.py` | 78 | workspace, toolbox, shell/política (inclusive negativa explicada, comando vazio e `HARNESS_AUTO_APPROVE`), agente (inclusive **sem limite** de iterações), config, adaptador LLM, CLI/REPL |
-| `tests/test_service.py` | 95 | protocolo, worker em memória, plugin, `WorkerManager` real (subprocesso), watcher/debounce, API via `TestClient`, hot reload fim a fim, canal persistente, uso de tokens, histórico limitado (agente, equipe e payload do job, com alinhamento), `allow_dangerous`, negativa explicada por política, `auto_approve` no `/status` e herança do modo pelo cliente, **andamento do turno (passos `progress` do worker, `job.steps` no `/status`, impressão no chat sem repetir)**, modelo por turno, `/health`+`/reload` sem travar em turno longo, `reload_when_idle`, morte no meio do turno → repete 1× (`retries`), morte sempre → não entra em laço, timeout sem retry e worker morto direto, cancelamento por sessão (não mata turno de outra; 409 e histórico intacto; sessão segue usável) e Ctrl+C no cliente, persistência das sessões em disco, heartbeat/retry do cliente, log do serviço em arquivo (subprocesso real), **pool `--workers N`: 2 workers em paralelo (tempo), cancel só na sessão certa, reload de todos os slots, status agregado via HTTP, `kill_worker`**, **`--version` nos 4 entrypoints**, **resumo de git (`git_summary`) e banner com workspace/git** |
+| `tests/test_mini_harness.py` | 84 | workspace, toolbox, shell/política (inclusive negativa explicada, comando vazio e `HARNESS_AUTO_APPROVE`), agente (inclusive **sem limite** de iterações), **orçamento de contexto (corte do resultado, stub dos antigos, trava de ferramenta repetida, aviso de só-leitura)**, `cached_tokens` no `usage`, corte em bloco do histórico, config, adaptador LLM, CLI/REPL |
+| `tests/test_service.py` | 98 | protocolo, worker em memória, plugin, `WorkerManager` real (subprocesso), watcher/debounce, API via `TestClient`, hot reload fim a fim, canal persistente, uso de tokens, histórico limitado (agente, equipe e payload do job, com alinhamento), `allow_dangerous`, negativa explicada por política, `auto_approve` no `/status` e herança do modo pelo cliente, **andamento do turno (passos `progress` do worker, `job.steps` no `/status`, impressão no chat sem repetir)**, modelo por turno, `/health`+`/reload` sem travar em turno longo, `reload_when_idle`, morte no meio do turno → repete 1× (`retries`), morte sempre → não entra em laço, timeout sem retry e worker morto direto, cancelamento por sessão (não mata turno de outra; 409 e histórico intacto; sessão segue usável) e Ctrl+C no cliente, persistência das sessões em disco, heartbeat/retry do cliente, log do serviço em arquivo (subprocesso real), **pool `--workers N`: 2 workers em paralelo (tempo), cancel só na sessão certa, reload de todos os slots, status agregado via HTTP, `kill_worker`**, **`--version` nos 4 entrypoints**, **resumo de git (`git_summary`) e banner com workspace/git** |
 | `tests/test_team.py` | 40 | canal (todos/subconjunto/cursor/erros), serialização do canal, memória por agente, ferramentas de canal, orquestração de equipe, integração com worker/serviço |
 | `tests/test_chatinput.py` | 23 | **entrada do chat**: paste multi-linha vira uma mensagem só (nos dois REPLs), bloco com cerca `"""`/`'''`/```` ``` ```` (fechar só com a mesma, truncar se não fechar), continuação com `\`, comando colado não é comando, Ctrl+C cancela a linha sem fechar o chat, EOF encerra, detector com erro/fora de console cai para linha a linha |
 | `tests/test_live.py` | 1 | opcional (`HARNESS_LIVE=1`): 1 chamada real ao provedor + `usage` |
@@ -556,6 +558,8 @@ Detalhes de formato: resultados multi-linha de ferramenta são **achatados em um
 ## Limitações conhecidas
 
 - **Sem limite por padrão**: iterações do agente (`max_turns`) e rodadas da equipe (`max_rounds`) são ilimitadas. Dois agentes que insistem em responder um ao outro podem não terminar nunca — defina `--max-turns`/`--max-rounds`/`MAX_ROUNDS`/`HARNESS_MAX_TURNS` quando quiser um teto.
+- **Contexto sob controle no turno**: cada resultado de ferramenta é cortado em `HARNESS_MAX_TOOL_CHARS` (padrão 8000) ao entrar no contexto e só os últimos `HARNESS_TOOL_KEEP_FULL` (padrão 4) ficam inteiros — os anteriores viram `[resultado antigo de <ferramenta> omitido — N caracteres; chame <ferramenta> de novo se precisar]`. Chamar a **mesma** ferramenta com os **mesmos** argumentos na mesma mensagem não executa de novo: volta um aviso para o modelo mudar de estratégia, e depois de 12 iterações só de leitura entra um `AVISO` único pedindo para escrever/editar ou responder. Isso não é um teto de iterações: o turno continua até o modelo responder sem ferramenta (ou `--max-turns`).
+- **Corte de histórico em bloco**: o payload do job e a memória dos agentes são cortados em blocos (`history.slide_in_blocks`, bloco de 10) em vez de 1 mensagem por turno — o prefixo do prompt fica estável entre cortes, o que deixa o cache do provedor bater. O tamanho pode ficar entre `HARNESS_HISTORY_LIMIT` e `HARNESS_HISTORY_LIMIT + bloco - 1`.
 - **Sessões persistidas em JSON, mas não há banco**: cada sessão vira `<workspace>/.mini-harness/sessions/<id>.json` (chat + canal + memória dos agentes) a cada turno; o `service.py` recarrega esses arquivos ao subir. Escrita atômica (arquivo `.tmp` + replace); falha de escrita é ignorada para não derrubar o serviço.
 - **Sem streaming token a token**: o turno só devolve a resposta no fim. O que existe é o **andamento por passo** (o worker manda `progress` no protocolo, o `/status` expõe em `job.steps`, o chat imprime cada passo novo) e o cancelamento por Ctrl+C. O texto do modelo não aparece enquanto é gerado.
 - **Memória por agente é limitada a `HARNESS_HISTORY_LIMIT` mensagens** (padrão 40; `MAX_AGENT_HISTORY` é só o padrão de `Team`), só `user`/`assistant`; chamadas de ferramenta não são reexecutadas nem guardadas. No agente único, o modelo recebe as últimas `HARNESS_HISTORY_LIMIT` mensagens do chat e o **payload serviço→worker já sai cortado** (alinhado para começar em `user`) — o histórico completo continua visível em `/history` e no JSON da sessão (que cresce sem teto; `/clear` zera).
@@ -595,7 +599,7 @@ python agent.py --version   # (idem service.py, client.py, team.py) -> mini-harn
 # chat: /auto on | off  e  /danger on | off     agente: --auto (pergunta nos perigosos)
 
 # --- testes ---
-python -m pytest -q                              # 229 testes (+1 live pulado)
+python -m pytest -q                              # 254 testes (+1 live pulado)
 python -m pytest -q tests/test_packaging.py      # requirements/.env.example/pyproject/CI
 $env:HARNESS_LIVE = "1"; python -m pytest -q -m live   # chamada real ao provedor
 

@@ -14,6 +14,37 @@ STOP_COMPLETED = "completed"
 STOP_MAX_TURNS = "max_turns"
 STOP_LLM_ERROR = "llm_error"
 
+# Orçamento de contexto (ver Config.max_tool_chars / Config.tool_keep_full).
+TOOL_KEEP_FULL = 4
+
+# Depois de N iterações só lendo/listando, sem escrever/editar nada nem rodar
+# comando, o agente recebe um aviso para sair do loop de leitura.
+READ_ONLY_NUDGE_AFTER = 12
+
+# Ferramentas que mudam algum estado (o resto é leitura).
+WRITE_TOOLS = frozenset({"write_file", "edit_file", "create_directory", "run_command"})
+
+REPEAT_TOOL_MESSAGE = (
+    "Você já chamou {name} com estes mesmos argumentos nesta mensagem e o "
+    "resultado está acima no histórico — repetir não muda nada. Use outro "
+    "argumento, faça a mudança (write_file/edit_file) ou responda ao usuário."
+)
+
+READ_ONLY_NUDGE_MESSAGE = (
+    "AVISO: você já fez {turns} iterações só lendo/inspecionando, sem nenhuma "
+    "escrita, edição ou comando. Pare de reler: faça a mudança agora "
+    "(write_file/edit_file/create_directory/run_command) ou responda ao "
+    "usuário explicando o que falta."
+)
+
+
+def clip_tool_output(text: str, limit: int | None) -> str:
+    """Limita o resultado que entra no contexto (o resto vira aviso)."""
+    if not limit or limit <= 0 or len(text) <= limit:
+        return text
+
+    return text[:limit] + f"\n… (truncado: {len(text) - limit} caracteres omitidos)"
+
 OnAssistant = Callable[[str], None]
 OnToolResult = Callable[[str, str], None]
 OnError = Callable[[Exception], None]
@@ -55,6 +86,12 @@ REGRAS DE TRABALHO:
 13. Não pare depois de criar um arquivo se a tarefa exigir testes.
 14. Seja objetivo nas explicações.
 15. Não invente conteúdo de arquivos.
+16. Não releia o mesmo arquivo com os mesmos argumentos: o resultado já está
+    no histórico — repetir só gasta contexto.
+17. Se já leu o suficiente para decidir, aja: escreva ou edite a mudança
+    agora, antes de abrir mais arquivos.
+18. Se algo deu errado ou travou, diga/escreva o que falhou (arquivo, erro,
+    o que vai fazer) em vez de continuar lendo sem produzir mudança.
 
 Você tem acesso às ferramentas, não ao computador diretamente.
 Para realizar qualquer ação, solicite a ferramenta correspondente.
@@ -106,6 +143,8 @@ class Agent:
         *,
         max_turns: int | None = None,
         max_tokens: int = 8000,
+        max_tool_chars: int | None = None,
+        tool_keep_full: int = TOOL_KEEP_FULL,
         on_assistant: Optional[OnAssistant] = None,
         on_tool_result: Optional[OnToolResult] = None,
         on_error: Optional[OnError] = None,
@@ -119,6 +158,10 @@ class Agent:
         # `None` (padrão) = sem limite de iterações. Um inteiro positivo limita.
         self.max_turns = int(max_turns) if max_turns and int(max_turns) > 0 else None
         self.max_tokens = int(max_tokens)
+        # Orçamento de contexto: quanto de cada resultado de ferramenta entra
+        # no prompt e quantos ficam inteiros (os antigos viram stub).
+        self.max_tool_chars = int(max_tool_chars) if max_tool_chars else None
+        self.tool_keep_full = max(0, int(tool_keep_full))
         self.on_assistant = on_assistant
         self.on_tool_result = on_tool_result
         self.on_error = on_error
@@ -130,6 +173,10 @@ class Agent:
             {"role": "system", "content": system_prompt}
         ]
 
+        # Qual ferramenta gerou cada `role: tool` (tool_call_id -> nome), para
+        # o stub dos resultados antigos dizer o que foi omitido.
+        self._tool_names: dict[str, str] = {}
+
     # ------------------------------------------------------------------
     # Histórico
     # ------------------------------------------------------------------
@@ -139,6 +186,43 @@ class Agent:
         self.messages = [
             {"role": "system", "content": self.system_prompt}
         ]
+        self._tool_names.clear()
+
+    # ------------------------------------------------------------------
+    # Orçamento de contexto
+    # ------------------------------------------------------------------
+
+    def _stub_old_tool_results(self) -> None:
+        """Troca resultados antigos de ferramenta por um stub de uma linha.
+
+        Só os últimos `tool_keep_full` ficam inteiros. Sem isso, um turno com
+        muitas iterações carrega no contexto todo o conteúdo já lido (um
+        `read_file` pode trazer centenas de KB) a cada nova chamada ao modelo.
+        """
+        if self.tool_keep_full <= 0:
+            return
+
+        indices = [
+            index
+            for index, message in enumerate(self.messages)
+            if message.get("role") == "tool"
+        ]
+
+        antigos = indices[: max(0, len(indices) - self.tool_keep_full)]
+
+        for index in antigos:
+            message = self.messages[index]
+            conteudo = message.get("content") or ""
+
+            if conteudo.startswith("[resultado antigo"):
+                continue
+
+            ident = message.get("tool_call_id") or ""
+            nome = self._tool_names.get(ident, "ferramenta")
+            message["content"] = (
+                f"[resultado antigo de {nome} omitido — {len(conteudo)} "
+                f"caracteres; chame {nome} de novo se precisar]"
+            )
 
     # ------------------------------------------------------------------
     # Loop
@@ -156,6 +240,11 @@ class Agent:
         last_text = ""
         usage: dict[str, int] = {}
         turn = 0
+        # Trava de loop: mesma ferramenta com os mesmos argumentos não roda
+        # duas vezes dentro da mesma mensagem.
+        seen_calls: set[tuple[str, str]] = set()
+        read_only = 0
+        nudged = False
 
         def add_usage(message: dict[str, Any]) -> None:
             counters = message.get("usage")
@@ -227,24 +316,60 @@ class Agent:
                 if parse_error:
                     result = f"Argumentos inválidos (JSON): {parse_error}"
                 else:
-                    if self.on_tool_call:
-                        try:
-                            self.on_tool_call(name, arguments)
-                        except Exception:  # progresso nunca derruba o loop
-                            pass
+                    chave = (name, json.dumps(arguments, sort_keys=True, default=str))
 
-                    result = self.toolbox.execute(name, arguments)
+                    if chave in seen_calls:
+                        # Loop de releitura: devolve o aviso em vez de repetir
+                        # a ferramenta (o resultado anterior já está no
+                        # histórico).
+                        result = REPEAT_TOOL_MESSAGE.format(name=name)
+                    else:
+                        seen_calls.add(chave)
+
+                        if self.on_tool_call:
+                            try:
+                                self.on_tool_call(name, arguments)
+                            except Exception:  # progresso nunca derruba o loop
+                                pass
+
+                        result = self.toolbox.execute(name, arguments)
 
                 executed.append(name)
 
+                if name in WRITE_TOOLS:
+                    read_only = 0
+                else:
+                    read_only += 1
+
                 if self.on_tool_result:
                     self.on_tool_result(name, result)
+
+                self._tool_names[call_id] = name
 
                 self.messages.append(
                     {
                         "role": "tool",
                         "tool_call_id": call_id,
-                        "content": str(result),
+                        "content": clip_tool_output(str(result), self.max_tool_chars),
+                    }
+                )
+
+                # Contexto sob controle: só os últimos `tool_keep_full`
+                # resultados ficam inteiros dentro do turno.
+                self._stub_old_tool_results()
+
+            # Insistiu só em leitura? Um aviso, uma vez, para não ficar em
+            # loop de reler sem nunca escrever.
+            if (
+                not nudged
+                and read_only >= READ_ONLY_NUDGE_AFTER
+                and self.messages[-1].get("role") == "tool"
+            ):
+                nudged = True
+                self.messages.append(
+                    {
+                        "role": "user",
+                        "content": READ_ONLY_NUDGE_MESSAGE.format(turns=turn),
                     }
                 )
 
