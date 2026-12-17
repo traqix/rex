@@ -69,6 +69,19 @@ def _as_float(source: Mapping[str, str], name: str, default: float) -> float:
         ) from None
 
 
+_TRUE_WORDS = frozenset({"1", "true", "sim", "on", "yes", "y", "ligado", "ligar"})
+
+
+def _as_bool(source: Mapping[str, str], name: str, default: bool = False) -> bool:
+    """Lê uma chave booleana: ausente/vazio = `default`; o resto é sim/não."""
+    raw = source.get(name)
+
+    if raw is None or not str(raw).strip():
+        return default
+
+    return str(raw).strip().lower() in _TRUE_WORDS
+
+
 @dataclass(frozen=True)
 class Config:
     """Parâmetros de execução do agente.
@@ -151,6 +164,7 @@ class Config:
             command_timeout=_as_int(values, "HARNESS_COMMAND_TIMEOUT", 120),
             turn_timeout=_as_float(values, "HARNESS_TURN_TIMEOUT", 600.0),
             history_limit=_as_int(values, "HARNESS_HISTORY_LIMIT", 40),
+            auto_approve=_as_bool(values, "HARNESS_AUTO_APPROVE", False),
         )
 
     def with_overrides(self, **changes) -> "Config":

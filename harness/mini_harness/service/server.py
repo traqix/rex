@@ -276,6 +276,7 @@ def create_app(
     sessions: SessionStore | None = None,
     logger: Any = None,
     history_limit: int = 40,
+    auto_approve: bool = False,
 ) -> FastAPI:
     """Monta a API. `manager` é qualquer objeto com call/reload/status."""
     store = sessions or SessionStore()
@@ -283,6 +284,9 @@ def create_app(
     app = FastAPI(title="Mini Harness Service", version="0.4.0")
     app.state.manager = manager
     app.state.sessions = store
+    # Padrão de comandos comuns (HARNESS_AUTO_APPROVE): o cliente lê isso em
+    # /status para começar em AUTO sem precisar de --auto em cada chat.
+    app.state.auto_approve = bool(auto_approve)
 
     @app.get("/health")
     def health() -> dict[str, Any]:
@@ -294,7 +298,9 @@ def create_app(
 
     @app.get("/status")
     def service_status() -> dict[str, Any]:
-        return manager.status()
+        payload = dict(manager.status())
+        payload["auto_approve"] = app.state.auto_approve
+        return payload
 
     @app.post("/reload")
     def reload_worker(wait: float = 0.0) -> dict[str, Any]:
@@ -531,6 +537,7 @@ def run_server(
     sessions: SessionStore | None = None,
     logger: Any = None,
     history_limit: int = 40,
+    auto_approve: bool = False,
 ) -> int:
     """Sobe o servidor HTTP (uvicorn). Retorna código de saída."""
     try:
@@ -548,6 +555,7 @@ def run_server(
             sessions=sessions,
             logger=logger,
             history_limit=history_limit,
+            auto_approve=auto_approve,
         ),
         host=host,
         port=port,

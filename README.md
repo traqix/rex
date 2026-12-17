@@ -86,6 +86,7 @@ MODEL=deepseek/deepseek-v4.1-flash-1214
 | `HARNESS_COMMAND_TIMEOUT` | `120` | timeout de cada comando PowerShell (s) |
 | `HARNESS_TURN_TIMEOUT` | `600` | tempo máximo de um turno no serviço (s) — estourou, vira `504` **sem repetir** o job |
 | `HARNESS_HISTORY_LIMIT` | `40` | quantas mensagens do chat o modelo recebe — vale para o agente único e para a memória de cada agente da equipe; o payload serviço→worker já vai cortado (alinhado para começar em `user`) e o histórico completo continua em `/history` |
+| `HARNESS_AUTO_APPROVE` | `false` | libera **comandos comuns** por padrão (equivalente a deixar `--auto` sempre ligado). Os comandos perigosos **continuam** pedindo confirmação/bloqueados. O cliente lê esse padrão em `/status`; `--auto` liga e `/auto off` no chat desliga |
 
 > Existe um `.env.example` na raiz com todas as variáveis comentadas.
 
@@ -245,7 +246,7 @@ python client.py --url http://127.0.0.1:9000 --auto --wait 300
 | Opção | Padrão | Função |
 |---|---|---|
 | `--url` | `http://127.0.0.1:8765` | endereço do serviço |
-| `--auto` | desligado | deixa o serviço executar comandos comuns |
+| `--auto` | padrão do serviço (`HARNESS_AUTO_APPROVE`) | deixa o serviço executar comandos comuns |
 | `--danger` | desligado | com `--auto`, libera também comandos perigosos (cuidado) |
 | `--model` | do serviço | modelo para os turnos desta sessão |
 | `--wait` | `120` | segundos que o cliente espera o serviço voltar (retry) |
@@ -253,6 +254,8 @@ python client.py --url http://127.0.0.1:9000 --auto --wait 300
 | `--version` | — | imprime a versão (`mini-harness 0.4.0`) e sai |
 
 O banner do cliente mostra `Serviço`, `Sessão` e `Workspace: <caminho> (git: <branch>, limpo | N alteração(ões) não commitada(s))` — o resumo do git é lido no workspace informado pelo serviço (`/status`) com `git rev-parse`/`git status`; se não for repositório (ou git ausente) a linha aparece sem o `(git: …)`. Funciona também em repositório sem commits (`symbolic-ref`).
+
+A linha `Modo:` diz se os comandos comuns estão liberados. Sem `--auto`, o cliente **herda o padrão do serviço** (`HARNESS_AUTO_APPROVE`, lido em `/status`) e mostra `Modo: AUTO (padrão do serviço: HARNESS_AUTO_APPROVE)`; quando bloqueado, mostra `Modo: CONFIRMAÇÃO (comandos bloqueados)`. O `/auto on|off` do prompt sempre manda e vale só para aquele chat.
 
 Enquanto um turno roda, o chat mostra `… trabalhando há Ns (Ctrl+C cancela)` a cada 5 s; **Ctrl+C cancela o turno no serviço** (`POST /sessions/{id}/cancel`) em vez de fechar o chat. Ao fim, se o provedor informar, aparece `· uso: X tokens (prompt A / completion B)`.
 
@@ -411,7 +414,7 @@ O que **não** é recarregado: o processo do serviço (código de `server.py`/`m
 | Método | Rota | Resposta |
 |---|---|---|
 | `GET` | `/health` | `{"status": "ok" \| "degraded", "worker": {...}}` |
-| `GET` | `/status` | `alive`, `pid`, `worker_started_at`, `service_uptime`, `workspace`, `reloads`, `retries`, `last_reload_at`, `last_error`, `plugin`, `model`, `job` (`{"id", "session", "elapsed"}` ou `null`), `max_workers`, `workers` (`[{slot, pid, alive, plugin, model, job}]`) |
+| `GET` | `/status` | `alive`, `pid`, `worker_started_at`, `service_uptime`, `workspace`, `reloads`, `retries`, `last_reload_at`, `last_error`, `plugin`, `model`, `job` (`{"id", "session", "elapsed"}` ou `null`), `max_workers`, `workers` (`[{slot, pid, alive, plugin, model, job}]`), `auto_approve` (padrão de `HARNESS_AUTO_APPROVE` que o cliente usa) |
 | `POST` | `/reload?wait=N` | `200 {"reloaded": true, "pid": ..., "duration": ...}`; `409` com `detail` (`busy: true` se havia turno em andamento e `wait` esgotou, ou o erro do código novo) |
 | `POST` | `/sessions` | `201 {"session_id": "..."}` |
 | `GET` | `/sessions` | `{"sessions": [...]}` |
@@ -458,8 +461,9 @@ git push --force/-f, git branch -D, git checkout -- / git checkout .,
 Invoke-Expression/iex, Start-Process, curl|wget | iex/powershell
 ```
 
-- **Prompt de aprovação** (modo agente único): `--auto` libera comandos comuns e **sempre** pergunta nos perigosos; sem `--auto`, pergunta em todos.
-- **No serviço não existe terminal para perguntar**: comandos perigosos ficam sempre bloqueados e os comuns só passam quando o cliente manda `auto=true` (`client.py --auto`).
+- **Prompt de aprovação** (modo agente único): `--auto` libera comandos comuns e **sempre** pergunta nos perigosos; sem `--auto`, pergunta em todos. `--ask` desliga mesmo que o `.env` ligue.
+- **No serviço não existe terminal para perguntar**: comandos perigosos ficam sempre bloqueados e os comuns só passam quando o cliente manda `auto=true` (`client.py --auto`, `/auto on` no chat, ou `HARNESS_AUTO_APPROVE=true` no `.env`). O cliente herda esse padrão do serviço pelo `/status`, então não é preciso repetir `--auto` em cada chat.
+- **A negativa é explicada**: quando quem nega é a política (e não o usuário), o modelo recebe o motivo acionável em vez de um "não autorizado" genérico — `Comando bloqueado: o modo automático está desligado. Para liberar comandos comuns use /auto on…` ou `Comando bloqueado: classificado como perigoso. No chat, ligue /auto on e depois /danger on…`. Comando vazio devolve `Comando vazio.` (o erro real não é mais mascarado pela negativa).
 - O shell roda com `GIT_TERMINAL_PROMPT=0`, `GIT_PAGER=cat`, `GIT_EDITOR=true`, `PAGER=cat` para não travar esperando entrada do usuário.
 - `git commit` e afins são comandos normais (não perigosos): funcionam com autorização — há teste real criando repositório, commitando e lendo `git log` pelo `ToolBox`.
 - A API HTTP escuta em `127.0.0.1` por padrão e **não tem autenticação**; não exponha em rede aberta sem colocar algo na frente.
@@ -470,7 +474,7 @@ Invoke-Expression/iex, Start-Process, curl|wget | iex/powershell
 
 ```powershell
 cd C:\Users\Vaio\Downloads\MINI-HARNESS\harness
-python -m pytest -q          # 229 testes (+1 live, pulado por padrão)
+python -m pytest -q          # 240 testes (+1 live, pulado por padrão)
 python -m pytest -q tests\test_team.py
 $env:HARNESS_LIVE = "1"; python -m pytest -q -m live   # chama o OpenRouter real (gasta tokens)
 ```
@@ -482,8 +486,8 @@ que executam PowerShell/git de verdade; o teste `live` fica fora do CI (gasta to
 
 | Arquivo | Testes | Cobre |
 |---|---|---|
-| `tests/test_mini_harness.py` | 72 | workspace, toolbox, shell/política, agente (inclusive **sem limite** de iterações), config, adaptador LLM, CLI/REPL |
-| `tests/test_service.py` | 85 | protocolo, worker em memória, plugin, `WorkerManager` real (subprocesso), watcher/debounce, API via `TestClient`, hot reload fim a fim, canal persistente, uso de tokens, histórico limitado (agente, equipe e payload do job, com alinhamento), `allow_dangerous`, modelo por turno, `/health`+`/reload` sem travar em turno longo, `reload_when_idle`, morte no meio do turno → repete 1× (`retries`), morte sempre → não entra em laço, timeout sem retry e worker morto direto, cancelamento por sessão (não mata turno de outra; 409 e histórico intacto; sessão segue usável) e Ctrl+C no cliente, persistência das sessões em disco, heartbeat/retry do cliente, log do serviço em arquivo (subprocesso real), **pool `--workers N`: 2 workers em paralelo (tempo), cancel só na sessão certa, reload de todos os slots, status agregado via HTTP, `kill_worker`**, **`--version` nos 4 entrypoints**, **resumo de git (`git_summary`) e banner com workspace/git** |
+| `tests/test_mini_harness.py` | 78 | workspace, toolbox, shell/política (inclusive negativa explicada, comando vazio e `HARNESS_AUTO_APPROVE`), agente (inclusive **sem limite** de iterações), config, adaptador LLM, CLI/REPL |
+| `tests/test_service.py` | 90 | protocolo, worker em memória, plugin, `WorkerManager` real (subprocesso), watcher/debounce, API via `TestClient`, hot reload fim a fim, canal persistente, uso de tokens, histórico limitado (agente, equipe e payload do job, com alinhamento), `allow_dangerous`, negativa explicada por política, `auto_approve` no `/status` e herança do modo pelo cliente, modelo por turno, `/health`+`/reload` sem travar em turno longo, `reload_when_idle`, morte no meio do turno → repete 1× (`retries`), morte sempre → não entra em laço, timeout sem retry e worker morto direto, cancelamento por sessão (não mata turno de outra; 409 e histórico intacto; sessão segue usável) e Ctrl+C no cliente, persistência das sessões em disco, heartbeat/retry do cliente, log do serviço em arquivo (subprocesso real), **pool `--workers N`: 2 workers em paralelo (tempo), cancel só na sessão certa, reload de todos os slots, status agregado via HTTP, `kill_worker`**, **`--version` nos 4 entrypoints**, **resumo de git (`git_summary`) e banner com workspace/git** |
 | `tests/test_team.py` | 40 | canal (todos/subconjunto/cursor/erros), serialização do canal, memória por agente, ferramentas de canal, orquestração de equipe, integração com worker/serviço |
 | `tests/test_chatinput.py` | 23 | **entrada do chat**: paste multi-linha vira uma mensagem só (nos dois REPLs), bloco com cerca `"""`/`'''`/```` ``` ```` (fechar só com a mesma, truncar se não fechar), continuação com `\`, comando colado não é comando, Ctrl+C cancela a linha sem fechar o chat, EOF encerra, detector com erro/fora de console cai para linha a linha |
 | `tests/test_live.py` | 1 | opcional (`HARNESS_LIVE=1`): 1 chamada real ao provedor + `usage` |
@@ -528,6 +532,9 @@ Detalhes de formato: resultados multi-linha de ferramenta são **achatados em um
 
 | Sintoma | Causa / solução |
 |---|---|
+| `run_command` devolve `Comando bloqueado: o modo automático está desligado…` | o modo auto está desligado: use `/auto on` no chat, `python client.py --auto` / `python agent.py --auto`, ou ponha `HARNESS_AUTO_APPROVE=true` em `harness/.env` (vale para os próximos turnos/processos). Ler, escrever e editar arquivos **não** passam por essa autorização — por isso só o `run_command` é bloqueado |
+| `run_command` devolve `Comando bloqueado: classificado como perigoso…` | o comando casou com a lista de perigosos (`Remove-Item`, `del`, `git reset --hard`, `iex`, …). No chat: `/auto on` e depois `/danger on`; no agente único: `--auto` e confirmar o pedido. Nunca é liberado sozinho |
+| `run_command` devolve `Comando vazio.` | o comando veio em branco (ou só espaços) |
 | `ERRO: OPENROUTER_API_KEY não encontrada` | falta a chave em `harness/.env` (ou no ambiente). Para testar sem rede: `--llm fake` |
 | `ERRO: não consegui falar com o serviço ...` | o serviço não está rodando (ou em outra porta): suba `python service.py` ou use `--url` correto |
 | `[cliente] serviço ocupado/reiniciando... aguardando...` | worker sendo trocado ou fora do ar — o cliente espera até `--wait` |
@@ -582,6 +589,10 @@ python agent.py --version   # (idem service.py, client.py, team.py) -> mini-harn
 # --- limites (opcionais; padrão = sem limite) ---
 # agente:  --max-turns N        (0 = sem limite)   |  .env: HARNESS_MAX_TURNS=N (0/vazio = sem limite)
 # equipe:  --max-rounds N       (0 = sem limite)   |  plugin: MAX_ROUNDS = N   (None/0 = sem limite)
+
+# --- comandos (padrão: bloqueados no serviço/chat) ---
+# .env: HARNESS_AUTO_APPROVE=true     (comandos comuns liberados por padrão)
+# chat: /auto on | off  e  /danger on | off     agente: --auto (pergunta nos perigosos)
 
 # --- testes ---
 python -m pytest -q                              # 229 testes (+1 live pulado)

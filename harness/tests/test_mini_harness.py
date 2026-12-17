@@ -33,7 +33,13 @@ from mini_harness.cli import (
 )
 from mini_harness.config import Config, ConfigError
 from mini_harness.llm import LLMError, OpenRouterLLM
-from mini_harness.shell import Shell, is_dangerous
+from mini_harness.shell import (
+    DENIED_AUTO_OFF,
+    DENIED_DANGEROUS,
+    DENIED_MESSAGE,
+    Shell,
+    is_dangerous,
+)
 from mini_harness.tools import TOOL_NAMES, ToolBox
 from mini_harness.workspace import Workspace, WorkspaceError
 
@@ -212,9 +218,7 @@ def test_toolbox_erros_viram_texto(tmp_path):
     assert toolbox.execute("read_file", {"path": "nao_existe.txt"}) == (
         "Arquivo não encontrado: nao_existe.txt"
     )
-    assert toolbox.execute("run_command", {"command": "  "}) == (
-        "Comando não autorizado pelo usuário."
-    )
+    assert toolbox.execute("run_command", {"command": "  "}) == "Comando vazio."
 
 
 def test_toolbox_bloqueia_escrita_fora_do_workspace(tmp_path):
@@ -938,3 +942,85 @@ def test_entry_point_agent_py_responde_help():
     assert process.returncode == 0, process.stderr
     assert "--auto" in process.stdout
     assert "--workspace" in process.stdout
+
+
+
+# ----------------------------------------------------------------------
+# Negativa explicada e comando vazio
+# ----------------------------------------------------------------------
+
+def test_negativa_de_politica_devolve_o_motivo_acionavel(tmp_path):
+    shell = Shell(
+        Workspace(tmp_path),
+        authorize=lambda command, dangerous: False,
+        deny_message=lambda command, dangerous: DENIED_AUTO_OFF,
+    )
+
+    result = shell.run("git status")
+
+    assert result.authorized is False
+    assert result.to_text() == DENIED_AUTO_OFF
+    assert "/auto on" in result.to_text()
+
+
+def test_negativa_perigosa_usa_o_motivo_de_perigo(tmp_path):
+    shell = Shell(
+        Workspace(tmp_path),
+        authorize=lambda command, dangerous: False,
+        deny_message=lambda command, dangerous: (
+            DENIED_DANGEROUS if dangerous else DENIED_AUTO_OFF
+        ),
+    )
+
+    assert shell.run("Remove-Item .\\x").to_text() == DENIED_DANGEROUS
+
+
+def test_sem_deny_message_vale_a_mensagem_de_usuario(tmp_path):
+    shell = Shell(Workspace(tmp_path), authorize=lambda command, dangerous: False)
+
+    assert shell.run("git status").to_text() == DENIED_MESSAGE
+
+
+def test_explicacao_que_falha_nao_derruba_a_execucao(tmp_path):
+    def explode(command, dangerous):
+        raise RuntimeError("boom")
+
+    shell = Shell(
+        Workspace(tmp_path),
+        authorize=lambda command, dangerous: False,
+        deny_message=explode,
+    )
+
+    assert shell.run("git status").to_text() == DENIED_MESSAGE
+
+
+def test_comando_vazio_reporta_o_motivo_e_nao_falta_de_autorizacao(tmp_path):
+    shell = Shell(Workspace(tmp_path), authorize=lambda command, dangerous: True)
+
+    result = shell.run("   ")
+
+    assert result.authorized is False
+    assert result.error == "Comando vazio."
+    assert result.to_text() == "Comando vazio."
+
+
+def test_config_le_harness_auto_approve(tmp_path):
+    ligado = Config.load(
+        workspace=tmp_path,
+        env_file=tmp_path / "nao_existe.env",
+        environ={"OPENROUTER_API_KEY": "x", "HARNESS_AUTO_APPROVE": "true"},
+    )
+    desligado = Config.load(
+        workspace=tmp_path,
+        env_file=tmp_path / "nao_existe.env",
+        environ={"OPENROUTER_API_KEY": "x", "HARNESS_AUTO_APPROVE": "false"},
+    )
+    ausente = Config.load(
+        workspace=tmp_path,
+        env_file=tmp_path / "nao_existe.env",
+        environ={"OPENROUTER_API_KEY": "x"},
+    )
+
+    assert ligado.auto_approve is True
+    assert desligado.auto_approve is False
+    assert ausente.auto_approve is False

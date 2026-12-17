@@ -178,11 +178,13 @@ def main(argv: list[str] | None = None) -> int:
     log_path = setup_logging(workspace, level=logging.WARNING)
     logger = logging.getLogger("mini-harness")
     logger.info(
-        "SERVICE START | workspace=%s | plugin=%s | llm=%s | turn_timeout=%ss",
+        "SERVICE START | workspace=%s | plugin=%s | llm=%s | turn_timeout=%ss "
+        "| auto_approve=%s",
         workspace,
         plugin,
         args.llm,
         turn_timeout,
+        config.auto_approve,
     )
 
     argv = build_worker_argv(workspace, plugin, args.llm, max_turns)
@@ -280,6 +282,7 @@ def main(argv: list[str] | None = None) -> int:
             sessions=store,
             logger=logger,
             history_limit=config.history_limit,
+            auto_approve=config.auto_approve,
         )
     except KeyboardInterrupt:
         pass

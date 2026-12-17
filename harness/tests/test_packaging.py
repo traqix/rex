@@ -37,6 +37,7 @@ KNOWN_ENV_VARS = frozenset(
         "HARNESS_COMMAND_TIMEOUT",
         "HARNESS_TURN_TIMEOUT",
         "HARNESS_HISTORY_LIMIT",
+        "HARNESS_AUTO_APPROVE",
     }
 )
 
@@ -169,6 +170,8 @@ def test_padroes_comentados_do_env_example_batem_com_o_codigo(tmp_path):
     assert padroes["HARNESS_COMMAND_TIMEOUT"] == str(config.command_timeout)
     assert padroes["HARNESS_TURN_TIMEOUT"] == str(int(config.turn_timeout))
     assert padroes["HARNESS_HISTORY_LIMIT"] == str(config.history_limit)
+    assert padroes["HARNESS_AUTO_APPROVE"] == str(config.auto_approve).lower()
+    assert config.auto_approve is False
     assert config.max_turns is None
 
 

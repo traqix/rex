@@ -128,6 +128,7 @@ class Team:
         workspace: str | Path,
         llm_factory: Callable[[AgentSpec], Any],
         approver: Optional[Callable[[str, bool], bool]] = None,
+        deny_message: Optional[Callable[[str, bool], str]] = None,
         out: Optional[Callable[[str], None]] = None,
         max_rounds: Optional[int] = None,
         agent_max_turns: Optional[int] = None,
@@ -151,7 +152,9 @@ class Team:
             raise ValueError("Agente sem nome.")
 
         self.workspace = Workspace(workspace)
-        self.shell = Shell(self.workspace, authorize=approver)
+        self.shell = Shell(
+            self.workspace, authorize=approver, deny_message=deny_message
+        )
         self.bus = bus if bus is not None else Channel(names)
 
         for name in names:

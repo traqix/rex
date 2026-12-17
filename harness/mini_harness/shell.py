@@ -42,6 +42,25 @@ MAX_OUTPUT_CHARS = 15_000
 # Aprovador: recebe (comando, é_perigoso) e devolve True para executar.
 Approver = Callable[[str, bool], bool]
 
+# Mensagem padrão quando a negação é uma decisão do usuário (modo terminal).
+DENIED_MESSAGE = "Comando não autorizado pelo usuário."
+
+# Motivos usados quando a negação é de política (serviço/equipe, sem terminal
+# para perguntar). São acionáveis: dizem ao modelo e ao usuário o que fazer.
+DENIED_AUTO_OFF = (
+    "Comando bloqueado: o modo automático está desligado. "
+    "Para liberar comandos comuns use /auto on no chat (ou --auto no agente, "
+    "ou HARNESS_AUTO_APPROVE=true no .env)."
+)
+DENIED_DANGEROUS = (
+    "Comando bloqueado: classificado como perigoso. "
+    "No chat, ligue /auto on e depois /danger on (no agente, --auto e "
+    "confirmar o pedido)."
+)
+
+# Traduz a negativa numa explicação legível (comando, é_perigoso) -> texto.
+DenyMessage = Callable[[str, bool], str]
+
 
 def is_dangerous(command: str) -> bool:
     """Classifica o comando como perigoso segundo `DANGEROUS_PATTERNS`."""
@@ -67,6 +86,7 @@ class CommandResult:
     stderr: str = ""
     error: Optional[str] = None
     dangerous: bool = False
+    denial: Optional[str] = None
 
     @property
     def succeeded(self) -> bool:
@@ -78,11 +98,13 @@ class CommandResult:
 
     def to_text(self) -> str:
         """Representação textual devolvida ao modelo."""
-        if not self.authorized:
-            return "Comando não autorizado pelo usuário."
-
+        # O erro concreto vem primeiro: um comando vazio ou um timeout tem
+        # motivo próprio e não pode virar "não autorizado".
         if self.error:
             return self.error
+
+        if not self.authorized:
+            return self.denial or DENIED_MESSAGE
 
         stdout = self.stdout[-MAX_OUTPUT_CHARS:]
         stderr = self.stderr[-MAX_OUTPUT_CHARS:]
@@ -103,11 +125,13 @@ class Shell:
         *,
         timeout: int = 120,
         authorize: Optional[Approver] = None,
+        deny_message: Optional[DenyMessage] = None,
         executable: str = "powershell.exe",
     ) -> None:
         self.workspace = workspace
         self.timeout = int(timeout)
         self.authorize: Approver = authorize or _deny_all
+        self.deny_message = deny_message
         self.executable = executable
 
     def build_argv(self, command: str) -> list[str]:
@@ -144,8 +168,19 @@ class Shell:
         dangerous = is_dangerous(command)
 
         if not bool(self.authorize(command, dangerous)):
+            denial = None
+
+            if self.deny_message is not None:
+                try:
+                    denial = str(self.deny_message(command, dangerous))
+                except Exception:  # explicação nunca derruba a execução
+                    denial = None
+
             return CommandResult(
-                command=command, authorized=False, dangerous=dangerous
+                command=command,
+                authorized=False,
+                dangerous=dangerous,
+                denial=denial,
             )
 
         try:

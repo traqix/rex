@@ -26,7 +26,7 @@ from ..agent import Agent, build_system_prompt
 from ..bus import Channel
 from ..config import Config
 from ..llm import OpenRouterLLM
-from ..shell import Shell
+from ..shell import DENIED_AUTO_OFF, DENIED_DANGEROUS, Shell
 from ..team import AgentSpec, Team, trim_history
 from ..tools import ToolBox
 from ..workspace import Workspace
@@ -47,6 +47,24 @@ from .protocol import (
 
 class PluginError(RuntimeError):
     """Plugin ausente ou inválido."""
+
+
+def policy(auto: bool, allow_dangerous: bool):
+    """Aprovador e explicação da negativa para turnos que vêm do serviço.
+
+    No serviço não há terminal para perguntar: comandos comuns passam com
+    `auto`; os perigosos só com `allow_dangerous` explícito, nunca sozinhos.
+    A negativa devolve um texto acionável (o modelo precisa saber que basta
+    pedir /auto on em vez de tentar de novo às cegas).
+    """
+
+    def approve(command: str, dangerous: bool) -> bool:
+        return auto and (not dangerous or allow_dangerous)
+
+    def deny_message(command: str, dangerous: bool) -> str:
+        return DENIED_DANGEROUS if (auto and dangerous) else DENIED_AUTO_OFF
+
+    return approve, deny_message
 
 
 def load_plugin(path: Path):
@@ -316,12 +334,14 @@ class Runner:
             else Channel([spec.name for spec in specs])
         )
 
+        approve, deny_message = policy(auto, allow_dangerous)
+
         team = Team(
             specs,
             workspace=self.workspace_root,
             llm_factory=lambda spec: self._team_llm(spec, model),
-            approver=lambda command, dangerous: auto
-            and (not dangerous or allow_dangerous),
+            approver=approve,
+            deny_message=deny_message,
             max_rounds=self.max_rounds(),
             agent_max_turns=self.config.max_turns,
             max_tokens=self.config.max_tokens,
@@ -401,11 +421,12 @@ class Runner:
 
         # No serviço não há terminal para perguntar: comandos comuns passam
         # com `auto`; perigosos só com `allow_dangerous` explícito.
+        approve, deny_message = policy(auto, allow_dangerous)
         shell = Shell(
             workspace,
             timeout=self.config.command_timeout,
-            authorize=lambda command, dangerous: auto
-            and (not dangerous or allow_dangerous),
+            authorize=approve,
+            deny_message=deny_message,
         )
 
         toolbox = ToolBox(workspace, shell, allowed=self.allowed_tools())

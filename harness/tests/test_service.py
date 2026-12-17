@@ -46,7 +46,7 @@ from mini_harness.service.protocol import (
 )
 from mini_harness.service.server import SessionStore, create_app
 from mini_harness.service.worker import FakeLLM, PluginError, Runner, load_plugin, serve
-from mini_harness.shell import Shell
+from mini_harness.shell import DENIED_AUTO_OFF, DENIED_DANGEROUS, Shell
 from mini_harness.tools import ToolBox
 from mini_harness.workspace import Workspace
 
@@ -1141,7 +1141,7 @@ def test_worker_allow_dangerous_libera_comando_perigoso(tmp_path, monkeypatch):
     negado = runner_for("_svc_danger_sem", _dangerous_script()).handle(
         {"id": "d1", "message": "apague", "history": [], "options": {"auto": True}}
     )
-    assert negado["events"][0]["result"] == "Comando não autorizado pelo usuário."
+    assert negado["events"][0]["result"] == DENIED_DANGEROUS
     assert alvo.exists()
 
     liberado = runner_for("_svc_danger_com", _dangerous_script()).handle(
@@ -2278,3 +2278,121 @@ def test_reload_when_idle_desiste_se_o_turno_demorar(tmp_path):
     finally:
         manager.stop()
 
+
+
+
+# ----------------------------------------------------------------------
+# Política de comandos: negativa explicada + padrão do serviço
+# ----------------------------------------------------------------------
+
+def _command_script(command: str):
+    return RecordingLLM(
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {
+                        "name": "run_command",
+                        "arguments": json.dumps({"command": command}),
+                    },
+                }
+            ],
+        },
+        {"role": "assistant", "content": "feito"},
+    )
+
+
+def _runner_com_comando(tmp_path, monkeypatch, registry_name: str, command: str) -> Runner:
+    _register_llm(monkeypatch, registry_name, _command_script(command))
+    plugin = _llm_plugin(tmp_path, registry_name, file_name=f"{registry_name}.py")
+    return Runner(workspace=tmp_path, config=_cfg(tmp_path), plugin_path=plugin)
+
+
+def test_worker_sem_auto_explica_como_liberar(tmp_path, monkeypatch):
+    runner = _runner_com_comando(tmp_path, monkeypatch, "_svc_sem_auto", "Write-Output 'oi'")
+
+    resultado = runner.handle(
+        {"id": "j1", "message": "rode", "history": [], "options": {"auto": False}}
+    )
+
+    assert resultado["events"][0]["result"] == DENIED_AUTO_OFF
+    assert "/auto on" in DENIED_AUTO_OFF
+
+
+def test_worker_com_auto_executa_comando_comum(tmp_path, monkeypatch):
+    runner = _runner_com_comando(
+        tmp_path, monkeypatch, "_svc_auto_ok", "Write-Output 'ola-auto'"
+    )
+
+    resultado = runner.handle(
+        {"id": "j1", "message": "rode", "history": [], "options": {"auto": True}}
+    )
+
+    texto = resultado["events"][0]["result"]
+    assert "EXIT CODE: 0" in texto
+    assert "ola-auto" in texto
+
+
+def test_status_expoe_auto_approve_do_servico():
+    negado = TestClient(create_app(FakeManager())).get("/status").json()
+    assert negado["auto_approve"] is False
+
+    ligado = TestClient(create_app(FakeManager(), auto_approve=True)).get("/status").json()
+    assert ligado["auto_approve"] is True
+
+
+def test_cliente_herda_auto_do_servico_quando_nao_pede_explicitamente():
+    class Stub:
+        url = "http://teste"
+
+        def __init__(self) -> None:
+            self.sent: list[dict] = []
+
+        def create_session(self) -> str:
+            return "s1"
+
+        def status(self) -> dict:
+            return {"alive": True, "auto_approve": True}
+
+        def send(self, session_id, message, **kwargs):
+            self.sent.append({"message": message, **kwargs})
+            return {"reply": "ok", "events": [], "usage": {}}
+
+        def cancel(self, session_id):
+            return False
+
+    stub = Stub()
+    entradas = iter(["rode", "/auto off", "outra", "/exit"])
+    printed: list[str] = []
+
+    assert chat_repl(stub, read=lambda prompt: next(entradas), out=printed.append) == 0
+
+    assert [envio["auto"] for envio in stub.sent] == [True, False]
+    assert any("HARNESS_AUTO_APPROVE" in linha for linha in printed)
+
+
+def test_cliente_com_auto_explicito_ignora_o_padrao_do_servico():
+    class Stub:
+        url = "http://teste"
+
+        def __init__(self) -> None:
+            self.sent: list[dict] = []
+
+        def create_session(self) -> str:
+            return "s1"
+
+        def status(self) -> dict:
+            return {"alive": True, "auto_approve": True}
+
+        def send(self, session_id, message, **kwargs):
+            self.sent.append({"message": message, **kwargs})
+            return {"reply": "ok", "events": [], "usage": {}}
+
+    stub = Stub()
+    entradas = iter(["rode", "/exit"])
+
+    assert chat_repl(stub, auto=False, read=lambda prompt: next(entradas), out=lambda m: None) == 0
+    assert [envio["auto"] for envio in stub.sent] == [False]

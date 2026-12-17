@@ -108,7 +108,7 @@ def main(argv: list[str] | None = None) -> int:
             timeout=config.timeout,
             max_retries=config.max_retries,
         ),
-        approver=make_approver(args.auto),
+        approver=make_approver(args.auto or config.auto_approve),
         max_rounds=args.max_rounds if args.max_rounds > 0 else None,
         agent_max_turns=config.max_turns,
     )
@@ -119,6 +119,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Modelo: {config.model}")
     print(f"Workspace: {workspace}")
     print(f"Agentes: {', '.join(spec.name for spec in specs)}")
+    print(f"Comandos: {'AUTO' if args.auto or config.auto_approve else 'CONFIRMAÇÃO'}")
     print("=" * 60)
 
     result = team.run(task)

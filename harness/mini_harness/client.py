@@ -322,7 +322,7 @@ HELP_TEXT = (
 def chat_repl(
     client: ServiceClient,
     *,
-    auto: bool = False,
+    auto: Optional[bool] = None,
     allow_dangerous: bool = False,
     model: Optional[str] = None,
     progress_interval: float = 5.0,
@@ -330,7 +330,11 @@ def chat_repl(
     has_pending: Optional[Callable[[], bool]] = None,
     out: Callable[[str], None] = print,
 ) -> int:
-    """Chat no terminal. Devolve o código de saída."""
+    """Chat no terminal. Devolve o código de saída.
+
+    `auto=None` herda o padrão do serviço (`HARNESS_AUTO_APPROVE`), que o
+    cliente lê em `/status`; `/auto on|off` no prompt sempre manda.
+    """
     try:
         session_id = client.create_session()
     except ServiceError as exc:
@@ -338,7 +342,6 @@ def chat_repl(
         out("Dica: inicie o serviço com 'python service.py' noutro terminal.")
         return 1
 
-    auto_enabled = bool(auto)
     danger_enabled = bool(allow_dangerous)
     model_override = (model or "").strip() or None
 
@@ -359,7 +362,14 @@ def chat_repl(
         resumo = git_summary(workspace)
         out(f"Workspace: {workspace}" + (f" (git: {resumo})" if resumo else ""))
 
-    out(f"Modo: {'AUTO' if auto_enabled else 'CONFIRMAÇÃO (comandos bloqueados)'}")
+    servico_auto = bool(status.get("auto_approve")) if isinstance(status, dict) else False
+    auto_enabled = auto if auto is not None else servico_auto
+
+    origem = ""
+    if auto is None and servico_auto:
+        origem = " (padrão do serviço: HARNESS_AUTO_APPROVE)"
+
+    out(f"Modo: {'AUTO' if auto_enabled else 'CONFIRMAÇÃO (comandos bloqueados)'}{origem}")
     out(f"Perigosos: {'liberados (/danger)' if danger_enabled else 'bloqueados'}")
     if model_override:
         out(f"Modelo: {model_override} (override)")
@@ -570,7 +580,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--auto",
         action="store_true",
-        help="Deixa o serviço executar comandos comuns.",
+        help=(
+            "Deixa o serviço executar comandos comuns. Sem esta opção vale o "
+            "padrão do serviço (HARNESS_AUTO_APPROVE)."
+        ),
     )
     parser.add_argument(
         "--danger",
@@ -606,7 +619,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     return chat_repl(
         client,
-        auto=args.auto,
+        # Sem --auto o modo vem do serviço (HARNESS_AUTO_APPROVE); /auto on|off
+        # no prompt continua mandando.
+        auto=True if args.auto else None,
         allow_dangerous=args.danger,
         model=args.model,
     )

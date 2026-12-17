@@ -353,16 +353,19 @@ def main(argv: list[str] | None = None) -> int:
             config, max_turns=args.max_turns if args.max_turns > 0 else None
         )
 
+    # --auto liga; --ask desliga mesmo que o .env ligue (HARNESS_AUTO_APPROVE).
+    auto_mode = args.auto or (config.auto_approve and not args.ask)
+
     config = config.with_overrides(
         model=args.model,
-        auto_approve=args.auto,
+        auto_approve=auto_mode,
     )
 
     log_path = setup_logging(workspace)
     logger = logging.getLogger(LOGGER_NAME)
     logger.info("SESSION START | modelo=%s | workspace=%s", config.model, workspace)
 
-    approver = make_approver(args.auto)
+    approver = make_approver(auto_mode)
 
     try:
         agent = build_agent(config, approver=approver, logger=logger)
@@ -375,7 +378,7 @@ def main(argv: list[str] | None = None) -> int:
         agent,
         model=config.model,
         workspace=workspace,
-        auto=args.auto,
+        auto=auto_mode,
         log_path=log_path,
     )
 
