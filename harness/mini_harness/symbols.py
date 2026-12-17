@@ -321,17 +321,45 @@ def imports_of(
     return mapa
 
 
+def _is_main_guard(test: ast.AST) -> bool:
+    """`if __name__ == "__main__":` (aceita `is`, `==` e a ordem invertida)."""
+    if not isinstance(test, ast.Compare) or len(test.ops) != 1:
+        return False
+
+    if not isinstance(test.ops[0], (ast.Eq, ast.Is)):
+        return False
+
+    lados = [ast.unparse(test.left)] + [ast.unparse(item) for item in test.comparators]
+    textos = {lado.strip("'\"") for lado in lados}
+
+    return "__name__" in lados and "__main__" in textos
+
+
+def has_main_guard(tree: ast.Module) -> bool:
+    """O arquivo executa algo quando chamado direto (`python arquivo.py`)? """
+    for node in tree.body:
+        if isinstance(node, ast.If) and _is_main_guard(node.test):
+            return True
+
+    return False
+
+
 def index_source(
     path: str, texto: str
-) -> tuple[list[Symbol], dict[str, str], str]:
-    """Símbolos e imports de UM fonte. Erro de sintaxe nunca derruba o índice."""
+) -> tuple[list[Symbol], dict[str, str], str, bool]:
+    """Símbolos, imports e se é entry point. Erro de sintaxe nunca derruba."""
     try:
         tree = ast.parse(texto, filename=path)
     except SyntaxError as exc:
-        return [], {}, f"SyntaxError: {exc.msg} (linha {exc.lineno})"
+        return [], {}, f"SyntaxError: {exc.msg} (linha {exc.lineno})", False
 
     modulo, eh_pacote = module_name(path)
     coletor = _Collector(path)
     coletor.visit(tree)
 
-    return coletor.symbols, imports_of(tree, modulo, eh_pacote), ""
+    return (
+        coletor.symbols,
+        imports_of(tree, modulo, eh_pacote),
+        "",
+        has_main_guard(tree),
+    )

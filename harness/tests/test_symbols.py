@@ -107,7 +107,7 @@ def _toolbox(tmp_path: Path) -> ToolBox:
 # ----------------------------------------------------------------------
 
 def test_extrai_funcao_classe_metodo_e_aninhadas():
-    symbols, imports, erro = index_source("app/servico.py", SERVICO)
+    symbols, imports, erro, eh_entrada = index_source("app/servico.py", SERVICO)
 
     assert erro == ""
 
@@ -135,7 +135,7 @@ def test_extrai_funcao_classe_metodo_e_aninhadas():
 
 
 def test_metodo_de_classe_vira_method_e_self_entra_na_chamada():
-    symbols, _, _ = index_source("app/modelos.py", MODELOS)
+    symbols, _, _, _ = index_source("app/modelos.py", MODELOS)
     por_qualname = {simbolo.qualname: simbolo for simbolo in symbols}
 
     assert por_qualname["Usuario"].kind == "class"
@@ -143,19 +143,38 @@ def test_metodo_de_classe_vira_method_e_self_entra_na_chamada():
     assert "self.buscar" in por_qualname["Usuario.existe"].calls
 
 
-def test_chamada_em_receptor_desconhecido_nao_promete_resolucao():
-    symbols, _, _ = index_source(
+def test_chamada_em_receptor_desconhecido_nao_promete_resolucao(tmp_path):
+    symbols, _, _, _ = index_source(
         "x.py", "def f(lista):\n    lista.append(1)\n    return len(lista)\n"
     )
 
-    assert symbols[0].calls == (".append",)  # len() é builtin: ignorado
+    # o receptor entra na chamada e `len()` (builtin) é ignorado
+    assert symbols[0].calls == ("lista.append",)
+
+    (tmp_path / "x.py").write_text(
+        "def f(lista):\n    lista.append(1)\n    return len(lista)\n",
+        encoding="utf-8",
+    )
+    # e o índice NÃO resolve `lista.append` para um `append` qualquer do projeto
+    (tmp_path / "outro.py").write_text(
+        "class Coisa:\n    def append(self, item):\n        return item\n",
+        encoding="utf-8",
+    )
+
+    indice = _indice(tmp_path)
+    alvo, confianca = indice.resolve_call(
+        indice.get("f")[0], "lista.append"
+    )
+
+    assert alvo is None and confianca == UNRESOLVED
 
 
 def test_erro_de_sintaxe_nao_derruba_o_indexador():
-    symbols, imports, erro = index_source("quebrado.py", QUEBRADO)
+    symbols, imports, erro, eh_entrada = index_source("quebrado.py", QUEBRADO)
 
     assert symbols == [] and imports == {}
     assert erro.startswith("SyntaxError")
+    assert eh_entrada is False
 
 
 # ----------------------------------------------------------------------
@@ -185,7 +204,7 @@ def test_find_filtra_por_tipo_e_aceita_regex(tmp_path):
 
     regex = indice.find("^valid", regex=True)
 
-    assert {s.name for s in regex} == {"validate_user"}
+    assert {s.name for s in regex} == {"validate_user", "validar"}
 
 
 def test_get_aceita_nome_qualname_e_arquivo_simbolo(tmp_path):
@@ -206,9 +225,9 @@ def test_resolve_chamada_aninhada_mesmo_arquivo_e_import(tmp_path):
 
     processar = indice.get("processar")[0]
 
-    # aninhada: resolvida (validar/calcular aparecem como "processar.validar")
-    alvo, confianca = indice.resolve_call(processar, ".get")
-    assert alvo is None and confianca == UNRESOLVED  # receptor desconhecido
+    # chamada em receptor desconhecido (`pedido.get`): não é resolvida
+    alvo, confianca = indice.resolve_call(processar, "pedido.get")
+    assert alvo is None and confianca == UNRESOLVED
 
     create_user = indice.get("create_user")[0]
 
@@ -219,6 +238,25 @@ def test_resolve_chamada_aninhada_mesmo_arquivo_e_import(tmp_path):
     mesmo_arquivo, confianca = indice.resolve_call(create_user, "save_user")
     assert mesmo_arquivo is not None and confianca == EXACT
     assert mesmo_arquivo.path == "app/servico.py"
+
+
+def test_resolve_chamada_aninhada_do_proprio_simbolo(tmp_path):
+    (tmp_path / "m.py").write_text(
+        "def externo():\n    return 1\n\n"
+        "def processo():\n"
+        "    def interno():\n        return externo()\n"
+        "    return interno()\n",
+        encoding="utf-8",
+    )
+
+    indice = _indice(tmp_path)
+    processo = indice.get("processo")[0]
+
+    alvo, confianca = indice.resolve_call(processo, "interno")
+
+    assert alvo is not None
+    assert alvo.qualname == "processo.interno"
+    assert confianca == EXACT
 
 
 def test_resolve_chamada_self_e_self_metodo(tmp_path):
@@ -292,7 +330,7 @@ def test_read_symbol_traz_aninhadas_dentro_do_codigo_sem_repetir(tmp_path):
     assert "[1] processar.validar" not in texto
     assert texto.count("def validar():") == 1
 
-    assert "ANINHADAS (já dentro do código acima): validar (l." in texto
+    assert "ANINHADAS (já dentro do código abaixo): validar (l." in texto
 
 
 def test_read_symbol_traz_dependencia_resolvida_por_import(tmp_path):
@@ -359,10 +397,14 @@ def test_read_symbol_sugere_parecidos_quando_nao_encontra(tmp_path):
     _projeto(tmp_path)
     indice = _indice(tmp_path)
 
-    texto = read_symbol_context(indice, "create_usr")
+    # não existe símbolo chamado exatamente "user", mas existe "create_user"
+    texto = read_symbol_context(indice, "user")
 
-    assert "Símbolo não encontrado: create_usr" in texto
+    assert "Símbolo não encontrado: user" in texto
     assert "create_user" in texto
+
+    # nada parecido: aponta para a busca por símbolo
+    assert "search_symbols" in read_symbol_context(indice, "zzzzzz")
 
 
 def test_search_symbols_lista_assinaturas_e_corta_por_orcamento(tmp_path):
@@ -423,7 +465,7 @@ def test_cache_em_disco_e_reaproveitado_por_outro_processo(tmp_path):
     assert primeiro.cache_path.is_file()
 
     dados = json.loads(primeiro.cache_path.read_text(encoding="utf-8"))
-    assert dados["version"] == 1
+    assert dados["version"] == 2
     assert "app/servico.py" in dados["files"]
 
     # "outro processo": índice novo, carrega o cache e não reparseia nada
@@ -504,3 +546,229 @@ def test_ferramentas_novas_constam_no_prompt_do_sistema(nome):
     from mini_harness.agent import build_system_prompt
 
     assert nome in build_system_prompt(Path.cwd())
+
+
+# ----------------------------------------------------------------------
+# Project Map
+# ----------------------------------------------------------------------
+
+def test_project_map_lista_pastas_arquivos_e_simbolos_de_topo(tmp_path):
+    from mini_harness.projectmap import project_map_text
+
+    _projeto(tmp_path)
+    indice = _indice(tmp_path)
+
+    texto = project_map_text(indice, max_chars=8_000)
+
+    assert texto.startswith("PROJETO: 5 arquivo(s) .py")
+    assert "MÓDULOS" in texto
+    assert "app/  (4 arquivo(s)" in texto
+    assert "servico.py: create_user, save_user, processar" in texto
+    # método de classe e aninhada NÃO viram símbolo de topo
+    assert "existe" not in texto.split("IMPORTS LOCAIS")[0]
+    assert "1 com erro de sintaxe" in texto  # quebrado.py
+
+
+def test_project_map_mostra_imports_locais_e_entradas(tmp_path):
+    from mini_harness.projectmap import project_map_text
+
+    _projeto(tmp_path)
+    (tmp_path / "app" / "main.py").write_text(
+        'from .servico import create_user\n\n'
+        'if __name__ == "__main__":\n'
+        "    print(create_user('x'))\n",
+        encoding="utf-8",
+    )
+    indice = _indice(tmp_path)
+
+    texto = project_map_text(indice, max_chars=8_000)
+
+    assert "IMPORTS LOCAIS" in texto
+    assert "-> servico" in texto  # nome relativo (prefixo comum removido)
+    assert "ENTRADAS" in texto and "app/main.py" in texto
+
+
+def test_project_map_resume_testes_em_vez_de_listar_cada_teste(tmp_path):
+    from mini_harness.projectmap import project_map_text
+
+    _projeto(tmp_path)
+    testes = tmp_path / "tests"
+    testes.mkdir()
+
+    for indice_teste in range(3):
+        (testes / f"test_{indice_teste}.py").write_text(
+            f"def test_a_{indice_teste}():\n    pass\n"
+            f"def test_b_{indice_teste}():\n    pass\n",
+            encoding="utf-8",
+        )
+
+    indice = _indice(tmp_path)
+    texto = project_map_text(indice, max_chars=8_000)
+
+    assert "TESTES: 3 em tests" in texto
+    # nomes de teste não aparecem no corpo do mapa
+    assert "test_a_0" not in texto
+    assert "tests/" not in texto.split("MÓDULOS")[1].split("IMPORTS")[0]
+
+
+def test_project_map_respeita_orcamento_e_aceita_escopo(tmp_path):
+    from mini_harness.projectmap import project_map_text
+
+    _projeto(tmp_path)
+    indice = _indice(tmp_path)
+
+    curto = project_map_text(indice, max_chars=900)
+    assert len(curto) <= 1_100
+
+    focado = project_map_text(indice, path="app", max_chars=8_000)
+    assert "(escopo: app)" in focado
+    assert "quebrado.py" not in focado
+
+    assert "Nenhum arquivo .py indexado em 'nao/existe'" in project_map_text(
+        indice, path="nao/existe"
+    )
+
+
+def test_project_map_como_ferramenta(tmp_path):
+    _projeto(tmp_path)
+    caixa = _toolbox(tmp_path)
+
+    assert "project_map" in TOOL_NAMES
+
+    saida = caixa.execute("project_map", {})
+
+    assert "PROJETO:" in saida and "MÓDULOS" in saida
+    assert "servico.py" in saida
+
+    escopo = caixa.execute("project_map", {"path": "app", "max_chars": 2_000})
+    assert "(escopo: app)" in escopo
+
+
+# ----------------------------------------------------------------------
+# Regressão: o agente NUNCA fica sem ver o resultado que acabou de pedir
+# ----------------------------------------------------------------------
+
+def test_historico_grande_nao_apaga_o_resultado_recente(tmp_path):
+    """Bug real: com histórico longo, a compactação apagava ATÉ o último resultado.
+
+    Sintoma relatado: "todas as saídas de ferramenta estão sendo substituídas
+    por [resultado antigo de X omitido]", inclusive um `echo OK1`. Causa: o
+    orçamento contava o histórico do chat e a janela descia até zero.
+    """
+    from mini_harness.agent import Agent, build_system_prompt
+
+    class LLM:
+        def __init__(self, respostas):
+            self.respostas = list(respostas)
+            self.calls = []
+
+        def complete(self, messages, tools, max_tokens=8000):
+            self.calls.append([dict(m) for m in messages])
+            return self.respostas.pop(0)
+
+    (tmp_path / "a.txt").write_text("conteudo-a", encoding="utf-8")
+    (tmp_path / "b.txt").write_text("conteudo-b", encoding="utf-8")
+
+    def chamada(ident, arquivo):
+        return {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": ident,
+                    "type": "function",
+                    "function": {
+                        "name": "read_file",
+                        "arguments": json.dumps({"path": arquivo}),
+                    },
+                }
+            ],
+        }
+
+    workspace = Workspace(tmp_path)
+    caixa = ToolBox(workspace, Shell(workspace, authorize=lambda c, d: False))
+    llm = LLM(
+        [
+            chamada("c1", "a.txt"),
+            chamada("c2", "b.txt"),
+            {"role": "assistant", "content": "ok"},
+        ]
+    )
+    agent = Agent(
+        llm,
+        caixa,
+        build_system_prompt(tmp_path),
+        max_tool_chars=8_000,
+        tool_keep_full=4,
+        context_budget=200,  # orçamento minúsculo: força a compactação
+    )
+
+    # histórico de chat grande, como numa sessão longa
+    for indice in range(10):
+        agent.messages.append({"role": "user", "content": f"pergunta {indice} " * 40})
+        agent.messages.append({"role": "assistant", "content": f"resposta {indice} " * 40})
+
+    agent.run("leia os dois arquivos")
+
+    ultima = [m for m in llm.calls[-1] if m.get("role") == "tool"]
+
+    # o resultado mais recente SEMPRE chega inteiro ao modelo
+    assert ultima[-1]["content"] == "conteudo-b"
+    assert not ultima[-1]["content"].startswith("[resultado antigo")
+
+
+def test_orcamento_nao_conta_o_historico_do_chat(tmp_path):
+    """O orçamento vale para o turno: histórico grande não dispara compactação."""
+    from mini_harness.agent import Agent, build_system_prompt
+
+    class LLM:
+        def __init__(self, respostas):
+            self.respostas = list(respostas)
+            self.calls = []
+
+        def complete(self, messages, tools, max_tokens=8000):
+            self.calls.append([dict(m) for m in messages])
+            return self.respostas.pop(0)
+
+    (tmp_path / "a.txt").write_text("conteudo", encoding="utf-8")
+
+    workspace = Workspace(tmp_path)
+    caixa = ToolBox(workspace, Shell(workspace, authorize=lambda c, d: False))
+    llm = LLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "c1",
+                        "type": "function",
+                        "function": {
+                            "name": "read_file",
+                            "arguments": json.dumps({"path": "a.txt"}),
+                        },
+                    }
+                ],
+            },
+            {"role": "assistant", "content": "ok"},
+        ]
+    )
+    agent = Agent(
+        llm,
+        caixa,
+        build_system_prompt(tmp_path),
+        tool_keep_full=4,
+        context_budget=5_000,
+    )
+
+    # 30 KB de histórico (muito acima do orçamento de 5.000)
+    for indice in range(10):
+        agent.messages.append({"role": "user", "content": "x" * 1_500})
+        agent.messages.append({"role": "assistant", "content": "y" * 1_500})
+
+    agent.run("leia a.txt")
+
+    tools = [m for m in llm.calls[-1] if m.get("role") == "tool"]
+
+    assert tools[-1]["content"] == "conteudo"
+    assert len(tools) == 1  # nada foi compactado à toa

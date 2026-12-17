@@ -102,8 +102,8 @@ Workspace: {Path(workspace_root).resolve()}
 Sistema: {_platform_label()}. Terminal: PowerShell.
 
 FERRAMENTAS: list_files, create_directory, read_file(offset/limit), read_files,
-search_text(pattern, path, context), search_symbols, read_symbol, write_file,
-edit_file, batch, run_command.
+search_text(pattern, path, context), project_map, search_symbols, read_symbol,
+write_file, edit_file, batch, run_command.
 
 ECONOMIA (cada ida ao modelo reenvia TODO o contexto — picotar uma operação
 por linha é o que estoura crédito e tempo):
@@ -119,11 +119,13 @@ por linha é o que estoura crédito e tempo):
   (recursive/pattern). NÃO use run_command com Get-Content, Select-String,
   Get-ChildItem, type ou findstr — cada um é uma volta a mais e vem com uma
   [DICA] pedindo a ferramenta certa.
-- CÓDIGO PYTHON: use `search_symbols` para achar uma função/classe pelo nome e
-  `read_symbol(name, depth=1)` para ver o código dela já com as funções
-  aninhadas, as dependências resolvidas e (references=True) quem a chama. É
-  uma leitura só, do índice local — não abra arquivos inteiros para descobrir
-  onde está algo nem para ver o que uma função chama.
+- CÓDIGO PYTHON: use `project_map` na 1ª volta para se localizar (pastas,
+  arquivos, símbolos de topo, imports locais, entradas e testes), `search_symbols`
+  para achar uma função/classe pelo nome e `read_symbol(name, depth=1)` para ver
+  o código dela já com as funções aninhadas, as dependências resolvidas e
+  (references=True) quem a chama. É uma leitura só, do índice local — não abra
+  arquivos inteiros para descobrir onde está algo nem para ver o que uma função
+  chama.
 - Não releia o mesmo arquivo nem repita comando com os mesmos argumentos: o
   resultado já está no histórico e repetir devolve um aviso, gastando contexto.
 - Saída grande de comando vem resumida (cabeçalho + últimas linhas + o
@@ -239,6 +241,10 @@ class Agent:
             {"role": "system", "content": system_prompt}
         ]
 
+        # Índice da mensagem do usuário que abriu o turno atual: o orçamento
+        # de contexto vale para o turno, não para o histórico do chat.
+        self._turn_start = 1
+
         # Qual ferramenta gerou cada `role: tool` (tool_call_id -> nome), para
         # o stub dos resultados antigos dizer o que foi omitido.
         self._tool_names: dict[str, str] = {}
@@ -260,6 +266,7 @@ class Agent:
         self._tool_names.clear()
         self._call_keys.clear()
         self._stubbed_keys.clear()
+        self._turn_start = 1
 
     # ------------------------------------------------------------------
     # Orçamento de contexto
@@ -275,18 +282,17 @@ class Agent:
         )
 
     def _context_chars(self) -> int:
-        """Tamanho do contexto do turno (fora o prompt de sistema).
+        """Tamanho do contexto do TURNO (fora o prompt de sistema e o histórico).
 
-        Conta o texto das mensagens E os argumentos das chamadas de
-        ferramenta: um `write_file` de 30 KB ocupa o mesmo espaço de um
-        resultado de 30 KB, e antes ficava no contexto para sempre.
+        Só conta o que a compactação controla: as mensagens criadas desde a
+        última mensagem do usuário. Se o histórico do chat entrasse na conta,
+        uma conversa longa (perto de `HARNESS_HISTORY_LIMIT`) estouraria o
+        orçamento em toda iteração — e a compactação passaria a apagar
+        resultado de ferramenta que o modelo acabou de receber.
         """
         total = 0
 
-        for message in self.messages:
-            if message.get("role") == "system":
-                continue
-
+        for message in self.messages[self._turn_start :]:
             content = message.get("content")
             if isinstance(content, str):
                 total += len(content)
@@ -390,10 +396,14 @@ class Agent:
         manter = self.tool_keep_full
         self._compact(manter)
 
+        # Orçamento estourado: aperta a janela até caber — mas NUNCA abaixo de
+        # 1. Zero aqui significava apagar também o resultado que o modelo
+        # acabou de receber: ele ficava sem ver nada do que pediu (só o
+        # marcador de "omitido") e repetia a chamada para sempre.
         while (
             self.context_budget > 0
             and self._context_chars() > self.context_budget
-            and manter > 0
+            and manter > 1
         ):
             manter -= 1
             self._compact(manter)
@@ -409,6 +419,9 @@ class Agent:
             raise ValueError("Mensagem do usuário vazia.")
 
         self.messages.append({"role": "user", "content": text})
+        # O turno começa aqui: o que veio antes é histórico (não é compactado
+        # por orçamento, só por quantidade de resultados de ferramenta).
+        self._turn_start = len(self.messages) - 1
 
         executed: list[str] = []
         last_text = ""

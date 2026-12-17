@@ -10,6 +10,7 @@ from typing import Any, Callable, Iterable
 
 from .bus import Channel, ChannelError
 from .codeindex import ProjectIndex
+from .projectmap import DEFAULT_MAP_CHARS, project_map_text
 from .shell import Shell
 from .symbolcontext import read_symbol_context, search_symbols_text
 from .workspace import Workspace, WorkspaceError
@@ -83,6 +84,17 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
             "context": {"type": "integer", "description": "Linhas de contexto."},
         },
         ["pattern"],
+    ),
+    _spec(
+        "project_map",
+        "Mapa do projeto pelo índice: pastas, arquivos com os símbolos de topo, "
+        "imports locais, entradas e testes. Use na 1ª volta em vez de listar "
+        "pastas e abrir arquivos para se localizar.",
+        {
+            "path": {"type": "string", "description": "subpasta (padrão: raiz)"},
+            "max_chars": {"type": "integer"},
+        },
+        [],
     ),
     _spec(
         "search_symbols",
@@ -276,6 +288,7 @@ class ToolBox:
             ),
             "run_command": self._run_command,
             "batch": self._batch,
+            "project_map": self._project_map,
             "search_symbols": self._search_symbols,
             "read_symbol": self._read_symbol,
         }
@@ -308,6 +321,13 @@ class ToolBox:
         self._symbol_index.refresh()
 
         return self._symbol_index
+
+    def _project_map(self, path: str | None = None, max_chars: int | None = None) -> str:
+        return project_map_text(
+            self._index(),
+            path=path,
+            max_chars=int(max_chars or min(DEFAULT_MAP_CHARS, self.workspace.max_result_chars)),
+        )
 
     def _search_symbols(
         self,

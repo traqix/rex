@@ -136,12 +136,18 @@ class Workspace:
         path: str,
         offset: int | None = None,
         limit: int | None = None,
+        max_chars: int | None = None,
     ) -> str:
         """Lê o arquivo inteiro ou uma faixa de linhas (1-based).
 
-        Com `offset`/`limit` devolve as linhas numeradas e diz o que falta —
-        é o que substitui `Get-Content ... -TotalCount N` em N idas ao shell.
-        Sem esses argumentos, devolve o conteúdo cru (como antes).
+        O corte é decidido por TAMANHO (chars), não por número de linhas:
+        - arquivo curto (sem `offset`/`limit`) volta cru, sem numeração;
+        - arquivo que não cabe no orçamento volta numerado e cortado no ponto
+          exato em que o orçamento acaba, dizendo o `offset` que continua — o
+          modelo nunca recebe um corte cego.
+        `limit` é apenas um teto de linhas; o orçamento manda.
+        `max_chars` reduz o orçamento desta chamada (usado por `read_files`
+        para dividir o mesmo teto entre vários arquivos).
         """
         file = self.resolve(path)
 
@@ -160,30 +166,66 @@ class Workspace:
                 "Arquivo não é texto UTF-8 ou contém dados binários."
             ) from None
 
-        if offset is None and limit is None:
+        if offset is not None and int(offset) < 1:
+            raise WorkspaceError(f"offset precisa ser >= 1 (recebido: {offset}).")
+        if limit is not None and int(limit) < 1:
+            raise WorkspaceError(f"limit precisa ser >= 1 (recebido: {limit}).")
+
+        orcamento = (
+            self.max_result_chars if max_chars is None else max(1, int(max_chars))
+        )
+
+        # Arquivo curto e sem faixa pedida: devolve cru (compatível com antes).
+        if offset is None and limit is None and len(text) <= orcamento:
             return text
 
         lines = text.splitlines()
         total = len(lines)
-        inicio = max(1, int(offset or 1))
-        final = total if limit is None else min(total, inicio + max(0, int(limit)) - 1)
 
-        if inicio > max(1, total):
+        if total == 0:
+            raise WorkspaceError(f"Arquivo vazio: {path} (0 linhas).")
+
+        inicio = max(1, int(offset or 1))
+
+        if inicio > total:
             raise WorkspaceError(
                 f"offset {inicio} passa do fim do arquivo ({total} linhas)."
             )
 
-        trecho = lines[inicio - 1 : final]
-        corpo = "\n".join(
-            f"{numero}: {linha[:MAX_LINE_CHARS]}"
-            for numero, linha in enumerate(trecho, inicio)
+        fim_pedido = (
+            total if limit is None else min(total, inicio + int(limit) - 1)
         )
+
+        # Monta linha a linha e para quando o orçamento de chars acaba;
+        # sempre devolve ao menos uma linha.
+        corpo_linhas: list[str] = []
+        usado = 0
+        final = inicio - 1
+
+        for numero in range(inicio, fim_pedido + 1):
+            linha = lines[numero - 1]
+            extra = len(linha) - MAX_LINE_CHARS
+            texto_linha = linha[:MAX_LINE_CHARS]
+            if extra > 0:
+                texto_linha += f" … (+{extra} chars nesta linha)"
+            item = f"{numero}: {texto_linha}"
+            custo = len(item) + 1
+            if corpo_linhas and usado + custo > orcamento:
+                break
+            corpo_linhas.append(item)
+            usado += custo
+            final = numero
+
         cabecalho = f"[{self.relative(file)}: linhas {inicio}-{final} de {total}]"
-        cauda = (
-            f"\n… continua; use offset={final + 1} para seguir."
-            if final < total
-            else "\n(fim do arquivo)"
-        )
+        corpo = "\n".join(corpo_linhas)
+
+        if final < total:
+            cauda = (
+                f"\n… continua; use offset={final + 1} para seguir "
+                f"({total - final} linhas restantes)."
+            )
+        else:
+            cauda = "\n(fim do arquivo)"
 
         return f"{cabecalho}\n{corpo}{cauda}"
 
@@ -290,10 +332,13 @@ class Workspace:
         outros: o erro dele aparece no lugar do conteúdo.
 
         `max_chars` (padrão: `max_result_chars`) é o orçamento TOTAL da
-        resposta: quando estouraria, os arquivos seguintes NÃO são lidos e a
-        resposta diz quantos ficaram de fora. Sem isso, ler 6 arquivos de 120
-        linhas virava um texto de 30 KB cortado no meio pelo agente — o modelo
-        recebia o começo do arquivo 1 e perdia o resto, gastando outra volta.
+        resposta, DIVIDIDO entre os arquivos ainda não lidos: cada um recebe
+        uma fatia justa e é truncado (com o `offset` para continuar) em vez de
+        o primeiro consumir tudo e os outros sumirem. Assim, ler 3 arquivos de
+        300 linhas devolve 3 começos úteis — não 1 arquivo inteiro e 2
+        descartados. Como rede de segurança, se nem com a fatia o bloco couber
+        no que resta, os arquivos seguintes não são lidos e a resposta diz
+        quantos ficaram de fora.
         """
         alvos = [str(item) for item in (paths or []) if str(item).strip()]
 
@@ -305,9 +350,18 @@ class Workspace:
         usados = 0
         lidos = 0
 
-        for caminho in alvos[:MAX_READ_FILES]:
+        # Reserva por arquivo para `=== caminho ===`, cabeçalho de faixa e
+        # rodapé de continuação: sem isso a fatia justa estouraria por pouco.
+        alvos_lidos = alvos[:MAX_READ_FILES]
+
+        for caminho in alvos_lidos:
+            restantes_agora = max(1, len(alvos_lidos) - lidos)
+            disponivel = max(1, orcamento - usados)
+            overhead = 120 + len(caminho)
+            fatia = max(1, disponivel // restantes_agora - overhead)
+
             try:
-                conteudo = self.read_file(caminho, limit=limit)
+                conteudo = self.read_file(caminho, limit=limit, max_chars=fatia)
             except WorkspaceError as exc:
                 conteudo = f"(não lido: {exc})"
 

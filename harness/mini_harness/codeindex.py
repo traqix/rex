@@ -18,6 +18,7 @@ from typing import Any, Iterator
 from .symbols import (
     EXACT,
     LIKELY,
+    SYMBOL_KINDS,
     UNRESOLVED,
     Symbol,
     index_source,
@@ -27,7 +28,7 @@ from .workspace import IGNORED_NAMES
 
 # Versão do formato do cache: mudou a estrutura dos símbolos? Sobe aqui e o
 # cache antigo é descartado (reindexação completa e automática).
-INDEX_VERSION = 1
+INDEX_VERSION = 2
 
 # Tetos de segurança do indexador.
 MAX_INDEXED_FILES = 2_000
@@ -47,6 +48,8 @@ class FileEntry:
     symbols: list[Symbol] = field(default_factory=list)
     imports: dict[str, str] = field(default_factory=dict)
     error: str = ""
+    # `if __name__ == "__main__":` no arquivo (entrada executável)
+    is_entry: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -58,6 +61,7 @@ class FileEntry:
             "symbols": [item.to_dict() for item in self.symbols],
             "imports": self.imports,
             "error": self.error,
+            "is_entry": self.is_entry,
         }
 
     @classmethod
@@ -74,6 +78,7 @@ class FileEntry:
             ],
             imports=dict(data.get("imports") or {}),
             error=str(data.get("error") or ""),
+            is_entry=bool(data.get("is_entry")),
         )
 
 
@@ -137,8 +142,10 @@ class ProjectIndex:
                 atual is not None
                 and atual.mtime_ns == stat.st_mtime_ns
                 and atual.size == stat.st_size
-                and not atual.error
             ):
+                # Arquivo com erro de sintaxe também fica registrado: só volta
+                # a ser lido quando o conteúdo muda (mtime/tamanho), nunca a
+                # cada consulta.
                 continue
 
             entrada = self._index_file(caminho, relativo, stat)
@@ -196,7 +203,7 @@ class ProjectIndex:
         except UnicodeDecodeError:
             return FileEntry(**base, digest=digest, error="arquivo não é UTF-8")
 
-        symbols, imports, erro = index_source(relativo, texto)
+        symbols, imports, erro, eh_entrada = index_source(relativo, texto)
         modulo, eh_pacote = module_name(relativo)
 
         return FileEntry(
@@ -207,6 +214,7 @@ class ProjectIndex:
             symbols=symbols,
             imports=imports,
             error=erro,
+            is_entry=eh_entrada,
         )
 
     def _rebuild(self) -> None:
@@ -283,6 +291,33 @@ class ProjectIndex:
 
     def entries(self) -> list[FileEntry]:
         return list(self._files.values())
+
+    def module_path(self, modulo: str) -> str | None:
+        """Caminho do arquivo que define o módulo (None se for externo)."""
+        return self._modules.get(modulo)
+
+    def local_imports(self, entry: FileEntry) -> list[str]:
+        """Módulos DO PROJETO que este arquivo importa (ordem estável)."""
+        achados: list[str] = []
+
+        for destino in entry.imports.values():
+            modulo, _, nome = destino.partition("|")
+
+            candidatos = [modulo]
+
+            if nome:
+                candidatos.append(f"{modulo}.{nome}" if modulo else nome)
+
+            for candidato in candidatos:
+                caminho = self._modules.get(candidato)
+
+                if caminho is None or caminho == entry.path:
+                    continue
+
+                if candidato not in achados:
+                    achados.append(candidato)
+
+        return sorted(achados)
 
     def broken(self) -> list[FileEntry]:
         """Arquivos que não puderam ser indexados (sintaxe ilegível etc.)."""
@@ -434,19 +469,30 @@ class ProjectIndex:
         caminho = self._modules.get(modulo)
 
         if caminho is not None:
-            # `import mod` / `from pkg import mod` -> função dentro do módulo
-            for outro in self._symbols_in(caminho):
-                if outro.name == nome and not importado:
+            simbolos = self._symbols_in(caminho)
+
+            # `import mod` -> mod.funcao()
+            if not importado:
+                for outro in simbolos:
+                    if outro.name == nome:
+                        return outro
+
+            # `from mod import funcao` (o próprio nome importado)
+            elif importado == nome:
+                for outro in simbolos:
+                    if outro.name == nome:
+                        return outro
+
+            # `from mod import Classe` -> Classe.metodo()
+            for outro in simbolos:
+                if outro.qualname == f"{importado}.{nome}":
                     return outro
 
         if importado:
-            # `from mod import Classe` -> método da classe, ou submódulo
-            if caminho is not None:
-                for outro in self._symbols_in(caminho):
-                    if outro.qualname == f"{importado}.{nome}":
-                        return outro
-
-            submódulo = self._modules.get(f"{modulo}.{importado}" if modulo else importado)
+            # `from pkg import submod` -> submod.funcao()
+            submódulo = self._modules.get(
+                f"{modulo}.{importado}" if modulo else importado
+            )
 
             if submódulo is not None:
                 for outro in self._symbols_in(submódulo):

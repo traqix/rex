@@ -26,7 +26,7 @@ MAX_REFERENCES_SHOWN = 8
 MAX_OMITTED_SHOWN = 6
 
 # Espaço reservado no orçamento para o resumo final (orçamento + omitidos).
-RESUMO_RESERVE = 450
+RESUMO_RESERVE = 300
 
 
 def _code_block(symbol: Symbol, code: str) -> str:
@@ -149,6 +149,9 @@ def read_symbol_context(
     texto_cabecalho = "\n".join(cabecalho)
 
     # ---- rodapé (montado ANTES: é ele que diz o que ficou de fora) -----
+    # Piso: cabeçalho + assinatura + rodapé já são ~1.000 chars; abaixo disso
+    # não sobra código nenhum para o modelo ler.
+    orcamento = max(MIN_CONTEXT_CHARS, int(max_chars))
     rodape: list[str] = []
 
     if nao_resolvidas:
@@ -164,7 +167,9 @@ def read_symbol_context(
         usados_por = index.references(alvo)
 
         if usados_por:
-            mostrados = usados_por[:MAX_REFERENCES_SHOWN]
+            # Orçamento apertado é para código, não para lista de nomes.
+            limite_refs = MAX_REFERENCES_SHOWN if orcamento >= 3_500 else 3
+            mostrados = usados_por[:limite_refs]
             sobra_refs = len(usados_por) - len(mostrados)
             lista = ", ".join(
                 f"{item.qualname} ({item.path}:{item.span})" for item in mostrados
@@ -177,9 +182,6 @@ def read_symbol_context(
 
     # Reserva: o resumo final (orçamento + omitidos) é limitado por construção.
     reserva = sum(len(linha) + 1 for linha in rodape) + RESUMO_RESERVE
-    # Piso: cabeçalho + assinatura + rodapé já são ~1.000 chars; abaixo disso
-    # não sobra código nenhum para o modelo ler.
-    orcamento = max(MIN_CONTEXT_CHARS, int(max_chars))
     limite_codigo = max(300, orcamento - len(texto_cabecalho) - reserva)
 
     partes = [texto_cabecalho]

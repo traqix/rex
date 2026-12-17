@@ -24,15 +24,16 @@ O projeto tem três formas de uso, todas sobre o mesmo núcleo:
 6. [Modo 2 — serviço em background + chat (hot reload)](#modo-2--serviço-em-background--chat-hot-reload)
 7. [Modo 3 — multi-agente + canal](#modo-3--multi-agente--canal)
 8. [Ferramentas do agente](#ferramentas-do-agente)
-9. [Custo de contexto (tokens)](#custo-de-contexto-tokens)
-10. [Como funciona o hot reload](#como-funciona-o-hot-reload)
-11. [API HTTP do serviço](#api-http-do-serviço)
-12. [Segurança e autorização de comandos](#segurança-e-autorização-de-comandos)
-13. [Testes](#testes)
-14. [Logs e diagnóstico](#logs-e-diagnóstico)
-15. [Problemas comuns](#problemas-comuns)
-16. [Limitações conhecidas](#limitações-conhecidas)
-17. [Referência rápida](#referência-rápida)
+9. [Índice de símbolos (ler código sem gastar LLM)](#índice-de-símbolos-ler-código-sem-gastar-llm)
+10. [Custo de contexto (tokens)](#custo-de-contexto-tokens)
+11. [Como funciona o hot reload](#como-funciona-o-hot-reload)
+12. [API HTTP do serviço](#api-http-do-serviço)
+13. [Segurança e autorização de comandos](#segurança-e-autorização-de-comandos)
+14. [Testes](#testes)
+15. [Logs e diagnóstico](#logs-e-diagnóstico)
+16. [Problemas comuns](#problemas-comuns)
+17. [Limitações conhecidas](#limitações-conhecidas)
+18. [Referência rápida](#referência-rápida)
 
 ---
 
@@ -130,6 +131,11 @@ MINI-HARNESS/
    │  ├─ chatinput.py        leitura de mensagem: paste multi-linha, cerca, continuação
    │  ├─ bus.py              Canal/Message entre agentes
    │  ├─ team.py             AgentSpec, Team (rodadas), TeamResult
+   │  ├─ symbols.py          AST: funções/métodos/classes, aninhadas, chamadas (com receptor)
+   │  ├─ codeindex.py        ProjectIndex: índice incremental em .mini-harness/index.json,
+   │  │                      busca, resolução de chamadas (EXACT/LIKELY/UNRESOLVED), referências
+   │  ├─ symbolcontext.py    read_symbol_context: código + aninhadas + dependências + orçamento
+   │  ├─ projectmap.py       project_map: pastas, símbolos de topo, imports locais, entradas, testes
    │  ├─ client.py           cliente HTTP do serviço + chat de terminal (+ git_summary)
    │  └─ service/
    │     ├─ protocol.py      mensagens JSON-lines supervisor <-> worker
@@ -138,6 +144,7 @@ MINI-HARNESS/
    │     └─ server.py        FastAPI: sessões, mensagens, status, reload, cancel
    ├─ tests/
    │  ├─ test_mini_harness.py  101 testes
+   │  ├─ test_symbols.py        37 testes (índice AST, project_map/read_symbol/search_symbols)
    │  ├─ test_service.py        99 testes
    │  ├─ test_team.py           40 testes
    │  ├─ test_packaging.py       9 testes (requirements/.env.example/README/pyproject/CI)
@@ -380,6 +387,9 @@ Semântica do `Channel`:
 | `read_file` | `path`, `offset`, `limit` | UTF-8; limite `max_read_bytes`; com `offset`/`limit` devolve a faixa com linhas numeradas (`[arq: linhas 10-14 de 30]`) e o `offset` seguinte — é o que substitui `Get-Content -TotalCount N` |
 | `search_text` | `pattern`, `path`, `max_results`, `ignore_case`, `context` | texto/regex em arquivo ou pasta, devolve `caminho:linha: texto` (até 60 ocorrências **ou** o teto de caracteres da resposta, com aviso) — substitui `Select-String`/`findstr`, uma chamada em vez de uma por arquivo |
 | `read_files` | `paths`, `limit` | lê vários arquivos numa chamada (`=== caminho ===` por arquivo; `limit` = linhas por arquivo, padrão 120); a resposta tem **orçamento total de caracteres** — o que não couber vem como "N arquivo(s) não lidos" em vez de texto picotado |
+| `project_map` | `path`, `max_chars` | mapa do projeto montado do índice: pastas, arquivos com os **símbolos de topo**, **imports locais** (quem importa quem), **entradas** (`if __name__ == "__main__"`) e **testes** (resumidos, não um por linha). Use na 1ª volta em vez de listar pastas |
+| `search_symbols` | `pattern`, `kind`, `max_results` | procura funções/métodos/classes no **índice AST** do projeto (sem abrir arquivo) e devolve `arquivo:linhas  kind  assinatura  — doc` |
+| `read_symbol` | `name`, `depth`, `references`, `max_chars` | lê **uma** função/classe pelo nome: o código (com as aninhadas já dentro), as dependências locais resolvidas por import/`self` (sem repetir) e, com `references=True`, quem a chama. Ver "Índice de símbolos" |
 | `write_file` | `path`, `content` | limite `max_write_bytes`; cria pastas |
 | `edit_file` | `path`, `old_text`, `new_text` | `old_text` precisa ser **único**; 0 ou 2+ ocorrências = erro |
 | `run_command` | `command` | PowerShell no workspace, com autorização prévia; saída acima de 2 KB vai para `.mini-harness/toolout/` e volta resumida (cabeçalho + últimas linhas + caminho do arquivo) |
@@ -391,27 +401,92 @@ Qualquer erro previsto (fora do workspace, arquivo ausente, JSON inválido, argu
 
 ---
 
+## Índice de símbolos (ler código sem gastar LLM)
+
+O harness mantém um índice **local** do código Python (parser `ast`, sem dependência nova):
+
+- o que existe: funções, métodos, classes, **funções aninhadas**, decorators, assinatura, docstring, linhas;
+- o que cada uma **chama** (com o receptor: `validar()`, `self._add()`, `modulo.funcao()`, `obj.metodo()`) e de onde vem cada **import** (inclusive relativo);
+- **quem chama quem** (referências) e qual arquivo/módulo define cada nome.
+
+Ele fica em `<workspace>/.mini-harness/index.json` e é **incremental**: cada arquivo só é reparseado quando muda (`mtime_ns` + tamanho; o conteúdo tem digest blake2b). Reiniciar o serviço não reindexa o projeto.
+
+O modelo consulta por três ferramentas:
+
+```
+project_map()                      # 1ª volta: onde estou?
+  PROJETO: 37 arquivo(s) .py, 841 símbolo(s)
+  MÓDULOS
+  mini_harness/  (17 arquivo(s), 236 símbolo(s))
+    agent.py: _is_trivial_result, _with_note, ..., RunResult, Agent
+    codeindex.py: FileEntry, ProjectIndex
+    ...
+  IMPORTS LOCAIS (quem importa quem) — nomes relativos a `mini_harness.`
+    agent -> llm, tools
+    service.worker -> agent, config, llm, shell, symbolcontext, ...
+  ENTRADAS (`python <arquivo>`): agent.py, service.py, client.py, team.py
+  TESTES: 7 em tests — test_service.py, test_symbols.py, ...
+
+search_symbols(pattern="compact", kind="function")
+  - harness/mini_harness/agent.py:393-...  function  def _enforce_context(self) -> None  — Mantém o contexto ...
+
+read_symbol(name="_enforce_context", depth=1, references=True)
+  SÍMBOLO: Agent._enforce_context  (method)
+  ARQUIVO: harness/mini_harness/agent.py  linhas 356-393
+  ASSINATURA: def _enforce_context(self) -> None
+  ANINHADAS (já dentro do código abaixo): ...
+  --- harness/mini_harness/agent.py:356-393 ---
+  <código>
+  --- DEPENDÊNCIAS (1 nível) — 3 símbolo(s), sem repetir ---
+  [1] Agent._live_tool_results  (...:340-345, EXACT — chamada direta a partir de Agent._enforce_context)
+  ...
+  USADO POR (2, casamento por nome): Agent.run (...), Agent._context_chars (...)
+  ORÇAMENTO: 8000 chars | usados ~1200
+```
+
+Regras que evitam contexto inútil (o índice **não inventa** dependência):
+
+| Grau | Quando |
+|---|---|
+| `EXACT` | função aninhada do próprio símbolo, outro símbolo no mesmo arquivo, `self.metodo`/`cls.metodo`, import resolvido para o módulo/arquivo |
+| `LIKELY` | nome **único** no projeto inteiro, sem import que o ligue ali (palpite estrutural, declarado como tal) |
+| `UNRESOLVED` | `obj.metodo()` (receptor desconhecido), biblioteca, nome ambíguo — listado no rodapé, **não** carregado |
+
+Detalhes que economizam contexto de verdade:
+
+- as **funções aninhadas não voltam duas vezes**: elas já estão dentro das linhas do pai, então entram só como uma linha no cabeçalho (`ANINHADAS (já dentro do código abaixo): validar (l.17-18)`);
+- o **alvo nunca é trocado** por uma dependência: se o orçamento não comportar tudo, as dependências vão para a lista de "omitidos" e o código principal fica (cortado no fim, com a linha exata para continuar lendo com `read_file(offset)`) — piso de 1500 caracteres, teto padrão `HARNESS_MAX_TOOL_CHARS`;
+- `references=True` custa uma linha de rodapé (até 8 nomes), não uma busca por arquivo.
+
+Limites conhecidos: só **Python** por enquanto (o resto do projeto continua com `search_text`/`read_file`); chamada em objeto (`obj.metodo()`) e dispatch dinâmico não são resolvidos; não há resolução de tipos ainda.
+
+O `project_map` usa o mesmo índice e divide o orçamento por seção (60% módulos, 25% imports, o resto rodapé), então num projeto grande ele não vira "só a listagem da primeira pasta": o que não coube aparece como `… (mapa cortado: N linha(s) fora do orçamento — use path='subpasta')`. Ele lista **só símbolos de topo** por arquivo (métodos e aninhadas ficam para o `read_symbol`) e resume os testes em uma linha — 400 testes não podem encher o mapa de nomes de `test_*`.
+
+---
+
 ## Custo de contexto (tokens)
 
 Cada ida ao modelo reenvia **o prompt de sistema + as especificações das ferramentas + todo o histórico do turno**. Numa volta, isso é o que realmente pesa:
 
 | Parte | Tamanho | Pago em |
 |---|---|---|
-| Prompt de sistema | ~3,0 KB (~760 tokens) | toda iteração |
-| Especificações das 9 ferramentas | ~3,8 KB (~940 tokens) | toda iteração |
+| Prompt de sistema | ~3,6 KB (~900 tokens) | toda iteração |
+| Especificações das 12 ferramentas | ~5,3 KB (~1 320 tokens) | toda iteração |
 | Resultado de ferramenta que entra no contexto | até `HARNESS_MAX_TOOL_CHARS` (8 KB) cada | toda iteração a partir daquela |
 | Argumentos de `write_file`/`edit_file`/`batch` | até `HARNESS_MAX_WRITE_BYTES` | toda iteração a partir daquela |
 | Histórico do chat (`HARNESS_HISTORY_LIMIT`, 40 mensagens) | variável | toda iteração |
 
-Ou seja: um turno com 20 iterações paga ~34 mil tokens só de cabeçalho, e o custo **cresce a cada iteração** porque o contexto inteiro é reenviado. O harness corta isso em cinco pontos:
+Ou seja: um turno com 20 iterações paga ~44 mil tokens só de cabeçalho, e o custo **cresce a cada iteração** porque o contexto inteiro é reenviado. O harness corta isso em cinco pontos:
 
-1. **Cabeçalho enxuto** — o prompt de sistema (3070 caracteres) cita as ferramentas pelo nome e manda a descrição detalhada só nas especificações (que o modelo já recebe em toda chamada); as descrições das ferramentas também foram reduzidas.
+1. **Cabeçalho enxuto** — o prompt de sistema (3,4 KB) cita as ferramentas pelo nome e manda a descrição detalhada só nas especificações (que o modelo já recebe em toda chamada); as descrições das ferramentas são curtas. (Eram 8,8 KB de cabeçalho antes desta revisão; a maior parte do ganho veio de enxugar prompt e specs.)
 2. **`batch`** — a unidade de trabalho é a volta, não a operação: ler 4 arquivos ou escrever 3 + rodar teste cabe numa única resposta, em vez de 4-5 voltas.
 3. **Compactação em blocos** — resultados antigos de ferramenta viram stub de uma linha, mas **de bloco em bloco** (`keep + bloco`, com `bloco = HARNESS_TOOL_KEEP_FULL`): entre dois cortes o prefixo enviado ao modelo é idêntico, então o **cache de prompt** do provedor continua batendo. Cortar a cada volta (janela deslizante) mudava o prefixo em toda chamada: o cache caía a partir do primeiro resultado recompactado.
 4. **Argumentos volumosos viram stub** — o conteúdo de um `write_file` (ou a lista de um `batch`) já está no disco; fora da janela, os argumentos viram `{"omitido": "argumentos de write_file omitidos do contexto (N caracteres)"}` (JSON válido). Antes esse texto era reenviado inteiro em cada iteração do turno.
-5. **Orçamento do turno** — `HARNESS_CONTEXT_BUDGET` (40000 caracteres, fora o prompt de sistema) é o freio de emergência: passando disso, a janela encolhe até caber.
+5. **Orçamento do turno** — `HARNESS_CONTEXT_BUDGET` (40000 caracteres) é o freio de emergência: passando disso, a janela encolhe até caber. Ele mede **só o turno atual** (o que vem depois da última mensagem do usuário) — se contasse o histórico do chat, uma conversa longa estouraria o orçamento em toda iteração e a compactação apagaria resultado que o modelo acabou de receber. E a janela nunca desce abaixo de **1** resultado: o mais recente sempre chega inteiro ao modelo.
 
 Ferramentas de leitura também param antes do corte cego: `read_files` tem um **orçamento total** de caracteres (padrão `max_result_chars`, alinhado a `HARNESS_MAX_TOOL_CHARS`) e diz quantos arquivos ficaram de fora em vez de entregar um texto picotado no meio; `search_text` para em `max_results` **ou** no teto de caracteres, com aviso.
+
+E a maior economia não é cortar contexto, é **não precisar dele**: `project_map` + `search_symbols` + `read_symbol` respondem "onde está X, o que tem dentro, o que chama e quem usa" numa volta só, do índice local (seção anterior) — em vez de 3-4 voltas de `list_files`/`search_text`/`read_file`.
 
 Como saber se está funcionando: a linha de uso do chat mostra o cache.
 
@@ -523,7 +598,7 @@ Invoke-Expression/iex, Start-Process, curl|wget | iex/powershell
 
 ```powershell
 cd C:\Users\Vaio\Downloads\MINI-HARNESS\harness
-python -m pytest -q          # 272 testes (+1 live, pulado por padrão)
+python -m pytest -q          # 309 testes (+1 live, pulado por padrão)
 python -m pytest -q tests\test_team.py
 $env:HARNESS_LIVE = "1"; python -m pytest -q -m live   # chama o OpenRouter real (gasta tokens)
 ```
@@ -540,6 +615,7 @@ que executam PowerShell/git de verdade; o teste `live` fica fora do CI (gasta to
 | `tests/test_team.py` | 40 | canal (todos/subconjunto/cursor/erros), serialização do canal, memória por agente, ferramentas de canal, orquestração de equipe, integração com worker/serviço |
 | `tests/test_chatinput.py` | 23 | **entrada do chat**: paste multi-linha vira uma mensagem só (nos dois REPLs), bloco com cerca `"""`/`'''`/```` ``` ```` (fechar só com a mesma, truncar se não fechar), continuação com `\`, comando colado não é comando, Ctrl+C cancela a linha sem fechar o chat, EOF encerra, detector com erro/fora de console cai para linha a linha |
 | `tests/test_live.py` | 1 | opcional (`HARNESS_LIVE=1`): 1 chamada real ao provedor + `usage` |
+| `tests/test_symbols.py` | 37 | índice AST (funções/métodos/classes/aninhadas), resolução de chamadas com confiança (aninhada, mesmo arquivo, `self.`, import relativo, nome único, receptor desconhecido), referências, contexto com orçamento e deduplicação, indexação incremental + cache em disco, arquivo com erro de sintaxe, **`project_map` (pastas, símbolos de topo, imports locais, entradas, testes resumidos, escopo por `path`, orçamento)**, `search_symbols`/`read_symbol` no `ToolBox` e regressão do "agente cego" (último resultado nunca é compactado; orçamento não conta o histórico) |
 | `tests/test_packaging.py` | 9 | `requirements.txt` pinado e compatível com o ambiente instalado; `.env.example` cita exatamente as variáveis do `Config` e seus padrões comentados batem com o código; README manda instalar via `requirements.txt`; `pyproject.toml` casa com `mini_harness.__version__` e usa as mesmas versões pinadas; `.github/workflows/ci.yml` roda a suíte no Windows com `--version` |
 
 O que é simulado e o que é real:
@@ -651,7 +727,7 @@ python agent.py --version   # (idem service.py, client.py, team.py) -> mini-harn
 # chat: /auto on | off  e  /danger on | off     agente: --auto (pergunta nos perigosos)
 
 # --- testes ---
-python -m pytest -q                              # 272 testes (+1 live pulado)
+python -m pytest -q                              # 309 testes (+1 live pulado)
 python -m pytest -q tests/test_packaging.py      # requirements/.env.example/pyproject/CI
 $env:HARNESS_LIVE = "1"; python -m pytest -q -m live   # chamada real ao provedor
 

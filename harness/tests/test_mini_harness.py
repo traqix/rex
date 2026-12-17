@@ -1204,9 +1204,11 @@ def test_orcamento_de_contexto_forca_a_compactacao(tmp_path):
     agent.run("leia")
 
     # 4 resultados de 200 chars = 800 > orçamento de 300: mesmo com a janela
-    # cheia (keep=4), o contexto é compactado até caber.
+    # cheia (keep=4), o contexto é compactado até caber — o último resultado
+    # NUNCA é apagado (senão o modelo fica sem ver o que acabou de pedir).
     tools = _textos_de_ferramenta(llm.calls[-1])
-    assert all(texto.startswith("[resultado antigo") for texto in tools)
+    assert all(texto.startswith("[resultado antigo") for texto in tools[:-1])
+    assert tools[-1] == "x" * 200 + "3"
 
     # sem orçamento (0) nada disso acontece
     respostas = [
