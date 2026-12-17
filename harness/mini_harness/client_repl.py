@@ -353,8 +353,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--timeout",
         type=float,
-        default=900.0,
-        help="Segundos máximos por turno antes de desistir (padrão: 900).",
+        default=0.0,
+        help=(
+            "Segundos máximos de espera por um turno (padrão: 0 = sem prazo; "
+            "Ctrl+C cancela no serviço). Com prazo, se estourar o cliente "
+            "procura a resposta no histórico antes de desistir."
+        ),
     )
     return parser
 

@@ -88,7 +88,7 @@ MODEL=deepseek/deepseek-v4.1-flash-1214
 | `HARNESS_MAX_READ_BYTES` | `500000` | limite de leitura de arquivo |
 | `HARNESS_MAX_WRITE_BYTES` | `500000` | limite de escrita/edição de arquivo |
 | `HARNESS_COMMAND_TIMEOUT` | `120` | timeout de cada comando PowerShell (s) |
-| `HARNESS_TURN_TIMEOUT` | `600` | tempo máximo de um turno no serviço (s) — estourou, vira `504` **sem repetir** o job |
+| `HARNESS_TURN_TIMEOUT` | `86400` | tempo máximo de um turno no serviço (s) — estourou, vira `504` **sem repetir** o job |
 | `HARNESS_HISTORY_LIMIT` | `40` | quantas mensagens do chat o modelo recebe — vale para o agente único e para a memória de cada agente da equipe; o payload serviço→worker já vai cortado (alinhado para começar em `user`) e o histórico completo continua em `/history` |
 | `HARNESS_MAX_TOOL_CHARS` | `16000` | teto do que **entra no contexto** por resultado de ferramenta (`read_file` pode trazer 500 KB); o resto vira `… (truncado: N caracteres omitidos)` |
 | `HARNESS_TOOL_KEEP_FULL` | `4` | quantos resultados de ferramenta ficam **inteiros** no contexto do turno; os mais antigos viram `[resultado antigo de read_file omitido — N caracteres; chame read_file de novo se precisar]` |
@@ -228,7 +228,7 @@ python service.py --version                  # mini-harness 0.4.0
 | `--no-watch` | — | desliga o hot reload automático |
 | `--workers` | `1` | workers em paralelo; `1` = turnos serializados (padrão), `N` = até N turnos simultâneos |
 | `--max-turns` | do `.env` | teto explícito de iterações (`0` remove esse teto; orçamento de tokens/chamadas segue ativo) |
-| `--turn-timeout` | `HARNESS_TURN_TIMEOUT` / `600` | segundos máximos por turno |
+| `--turn-timeout` | `HARNESS_TURN_TIMEOUT` / `86400` | segundos máximos por turno |
 | `--sessions-dir` | `<workspace>/.mini-harness/sessions` | onde persistir as sessões em JSON |
 | `--log-level` | `warning` | log do uvicorn |
 
@@ -248,7 +248,7 @@ python client.py --url http://127.0.0.1:9000 --auto --wait 300
 | `--danger` | desligado | com `--auto`, libera também comandos perigosos (cuidado) |
 | `--model` | do serviço | modelo para os turnos desta sessão |
 | `--wait` | `120` | segundos que o cliente espera o serviço voltar (retry) |
-| `--timeout` | `900` | segundos máximos de espera por um turno |
+| `--timeout` | `0` (sem prazo) | segundos máximos de espera por um turno; `0` = espera até o modelo terminar (Ctrl+C cancela no serviço). Com prazo e estouro, o cliente procura a resposta no histórico antes de desistir |
 | `--version` | — | imprime a versão (`mini-harness 0.4.0`) e sai |
 
 O banner do cliente mostra `Serviço`, `Sessão` e `Workspace: <caminho> (git: <branch>, limpo | N alteração(ões) não commitada(s))` — o resumo do git é lido no workspace informado pelo serviço (`/status`) com `git rev-parse`/`git status`; se não for repositório (ou git ausente) a linha aparece sem o `(git: …)`. Funciona também em repositório sem commits (`symbolic-ref`).
@@ -679,6 +679,8 @@ Detalhes de formato: resultados multi-linha de ferramenta são **achatados em um
 | `HTTP 503` | worker indisponível: veja `last_error` em `/status` |
 | `HTTP 502` | turno não concluído — o `detail` traz a causa real (`llm_error: Falha ao consultar o modelo: 401 ...`). O cliente **não** repete 502 |
 | `HTTP 504` | turno passou de `HARNESS_TURN_TIMEOUT`/`--turn-timeout`; o worker travado é descartado e o job **não** é repetido |
+| `ERRO: tempo esgotado esperando o serviço responder (Ns)` | o cliente tinha `--timeout N` e o turno passou disso — o serviço **está de pé** e o turno continua lá. O cliente tenta ler a resposta no histórico antes de mostrar o erro. Use `--timeout 0` (padrão, sem prazo) ou `HARNESS_MAX_TURN_TOKENS`/`HARNESS_MAX_TURNS` para o turno terminar antes |
+| `ERRO: Serviço inacessível: …` (só conexão) | o serviço não respondeu à conexão: não está rodando, outra porta, ou o processo morreu (veja `.mini-harness/logs/agent.log`; `exit code 3221225786` = o console recebeu Ctrl+C) |
 | `HTTP 409` no `/messages` | turno cancelado (por `/cancel` ou Ctrl+C no cliente) |
 | Turno "travado", mas `/status` mostra `job.elapsed` subindo | é o turno rodando; Ctrl+C no cliente cancela, `/status` em outro terminal mostra o andamento |
 | Turno/equipe não termina | não há limite por padrão. Imponha teto: `--max-turns N` (agente), `--max-rounds N` / `MAX_ROUNDS = N` (equipe) ou `HARNESS_MAX_TURNS=N` no `.env`. Contra turno que só relê há a trava de ferramenta/resultado repetido (veja "Limitações conhecidas") |
