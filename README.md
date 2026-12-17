@@ -82,6 +82,8 @@ MODEL=deepseek/deepseek-v4.1-flash-1214
 | `HARNESS_TIMEOUT` | `120.0` | timeout HTTP da chamada ao modelo (s) |
 | `HARNESS_MAX_RETRIES` | `2` | tentativas HTTP do cliente OpenAI |
 | `HARNESS_MAX_TURNS` | *(vazio = **sem limite**)* | máximo de iterações por mensagem; `0`/`ilimitado`/`sem limite`/vazio = sem limite |
+| `HARNESS_MAX_TURN_TOKENS` | `100000` | orçamento acumulado de tokens do turno; `0` = sem teto por tokens (a chamada que cruza o teto já foi cobrada) |
+| `HARNESS_MAX_MODEL_CALLS` | `48` | máximo de chamadas ao modelo por turno, como proteção secundária |
 | `HARNESS_MAX_TOKENS` | `8000` | `max_tokens` da resposta |
 | `HARNESS_MAX_READ_BYTES` | `500000` | limite de leitura de arquivo |
 | `HARNESS_MAX_WRITE_BYTES` | `500000` | limite de escrita/edição de arquivo |
@@ -146,7 +148,7 @@ MINI-HARNESS/
    ├─ tests/
    │  ├─ test_mini_harness.py  101 testes
    │  ├─ test_symbols.py        37 testes (índice AST, project_map/read_symbol/search_symbols)
-   │  ├─ test_retrieval.py     11 testes (contexto inicial, tarefa do anexo, isolamento por tarefa, stack trace, testes relacionados, ferramenta composta, sobreposição)
+   │  ├─ test_retrieval.py     20 testes (contexto inicial, cache compartilhado, bloqueio de faixas, compactação, stack trace, ferramenta composta, métricas)
    │  ├─ test_service.py        99 testes
    │  ├─ test_team.py           40 testes
    │  ├─ test_packaging.py       9 testes (requirements/.env.example/README/pyproject/CI)
@@ -189,11 +191,11 @@ cd C:\Users\Vaio\Downloads\MINI-HARNESS\harness
 python agent.py                                  # confirma cada comando
 python agent.py --auto                           # libera comandos comuns
 python agent.py --workspace .. --model <modelo> --max-turns 20
-python agent.py --auto --max-turns 0             # sem limite de iterações
+python agent.py --auto --max-turns 0             # remove só o teto explícito; orçamento segue ativo
 ```
 
 - Workspace padrão: **diretório atual** (`Path.cwd()`).
-- **Sem limite de iterações por padrão**: o agente roda até o modelo responder sem chamar ferramenta. Para impor um teto, use `--max-turns N` (ou `HARNESS_MAX_TURNS=N` no `.env`); `--max-turns 0` remove o limite.
+- `--max-turns`/`HARNESS_MAX_TURNS` continuam opcionais, mas todo turno também tem orçamento padrão de 100 mil tokens e teto secundário de 48 chamadas. Configure `HARNESS_MAX_TURN_TOKENS` e `HARNESS_MAX_MODEL_CALLS`; `0` em tokens desativa esse orçamento.
 - **Entrada igual à do chat cliente** (`chatinput.py`): paste multi-linha vira uma mensagem só, bloco com `"""`/`'''`/```` ``` ````, continuação com `\`, comandos só em linha única, Ctrl+C cancela a linha sem fechar o agente.
 - Log: `<workspace>/.mini-harness/logs/agent.log` (rotativo, 5 MB × 3 backups).
 - Comandos locais no prompt:
@@ -242,7 +244,7 @@ python service.py --version                  # mini-harness 0.4.0
 | `--interval` | `0.25` | intervalo entre varreduras do vigia |
 | `--no-watch` | — | desliga o hot reload automático |
 | `--workers` | `1` | workers em paralelo; `1` = turnos serializados (padrão), `N` = até N turnos simultâneos |
-| `--max-turns` | do `.env` | teto de iterações por turno (`0` = sem limite) |
+| `--max-turns` | do `.env` | teto explícito de iterações (`0` remove esse teto; orçamento de tokens/chamadas segue ativo) |
 | `--turn-timeout` | `HARNESS_TURN_TIMEOUT` / `600` | segundos máximos por turno |
 | `--sessions-dir` | `<workspace>/.mini-harness/sessions` | onde persistir as sessões em JSON |
 | `--log-level` | `warning` | log do uvicorn |
@@ -348,7 +350,7 @@ python team.py "revise a pasta plugins" --agents dev,qa,revisor --auto
 python team.py "tarefa maior" --agents dev,qa --max-rounds 4     # com teto de rodadas
 ```
 
-`--agents` usa o catálogo padrão (`dev`, `revisor`); nomes novos viram `agente <nome>`. `--max-rounds 0` (padrão) = **sem limite de rodadas**; um inteiro positivo impõe teto. O teto de iterações de cada agente vem de `HARNESS_MAX_TURNS` (vazio/`0` = sem limite, padrão).
+`--agents` usa o catálogo padrão (`dev`, `revisor`); nomes novos viram `agente <nome>`. `--max-rounds 0` (padrão) = **sem limite de rodadas**; um inteiro positivo impõe teto. `HARNESS_MAX_TURNS` define o teto explícito por agente; cada turno também respeita os orçamentos de tokens e chamadas ao modelo.
 
 ### Como a conversa funciona
 
@@ -414,9 +416,11 @@ O harness mantém um índice **local** do código Python (parser `ast`, sem depe
 
 Ele fica em `<workspace>/.mini-harness/index.json` e é **incremental**: cada arquivo só é reparseado quando muda (`mtime_ns` + tamanho; o conteúdo tem digest blake2b). Reiniciar o serviço não reindexa o projeto.
 
-Antes da primeira chamada ao LLM, o `ContextPlanner` usa o índice e pistas explícitas da tarefa para pré-carregar um pacote local limitado: símbolos mencionados, funções aninhadas e dependências diretas, caminhos/linhas de stack trace, ocorrências lexicais e testes com nomes relacionados. A busca é determinística e conservadora; não tenta adivinhar intenção sem evidência. O pacote informa arquivos e símbolos de origem e pode ser complementado com `inspect_code`.
+Antes da primeira chamada ao LLM, o `ContextPlanner` usa o índice e pistas explícitas da tarefa para pré-carregar um pacote local limitado: símbolos mencionados, funções aninhadas e dependências diretas, caminhos/linhas de stack trace, ocorrências lexicais e testes com nomes relacionados. A busca lexical automática tem tetos de 40 arquivos, 4 MB e um alvo de 350 ms, verificado entre arquivos; cada arquivo também respeita `HARNESS_MAX_READ_BYTES`. O índice poda diretórios ignorados e limita cada atualização a 2.000 arquivos e 10.000 diretórios. Métricas do contexto mostram o que foi examinado e quando a travessia atingiu um teto. A busca é determinística e conservadora; não tenta adivinhar intenção sem evidência. O pacote informa arquivos e símbolos de origem e pode ser complementado com `inspect_code`.
 
 O pacote inicial é medido junto com cada turno. No chat e no log do serviço, as métricas mostram chamadas ao LLM, ferramentas pedidas/executadas, linhas solicitadas, linhas novas e sobrepostas, e tamanho do contexto pré-carregado. `metrics` também aparece na resposta HTTP do turno.
+
+Durante o turno, o agente mantém cobertura de linhas por arquivo/versionamento para o contexto inicial e resultados de leitura ainda visíveis. Releitura totalmente coberta é bloqueada com uma mensagem para reutilizar o contexto; leitura parcialmente sobreposta retorna só as linhas novas. Resultados compactados deixam de contar como cobertura visível, e uma edição invalida a cobertura da versão anterior. `Workspace` reutiliza snapshots UTF-8 com cache LRU limitado, compartilhado por leitura em faixa, busca textual e extração de símbolos; gravações do Harness invalidam o snapshot.
 
 O fluxo do índice expõe três ferramentas principais:
 
@@ -623,7 +627,7 @@ que executam PowerShell/git de verdade; o teste `live` fica fora do CI (gasta to
 | `tests/test_team.py` | 40 | canal (todos/subconjunto/cursor/erros), serialização do canal, memória por agente, ferramentas de canal, orquestração de equipe, integração com worker/serviço |
 | `tests/test_chatinput.py` | 23 | **entrada do chat**: paste multi-linha vira uma mensagem só (nos dois REPLs), bloco com cerca `"""`/`'''`/```` ``` ```` (fechar só com a mesma, truncar se não fechar), continuação com `\`, comando colado não é comando, Ctrl+C cancela a linha sem fechar o chat, EOF encerra, detector com erro/fora de console cai para linha a linha |
 | `tests/test_live.py` | 1 | opcional (`HARNESS_LIVE=1`): 1 chamada real ao provedor + `usage` |
-| `tests/test_retrieval.py` | 11 | planejador local antes do LLM, tarefa do anexo, isolamento por tarefa, stack trace, testes relacionados, orçamento, ferramenta composta, leituras em batch e medição de sobreposição |
+| `tests/test_retrieval.py` | 20 | planejador local antes do LLM, tarefa do anexo, isolamento por tarefa, cache compartilhado, bloqueio de faixas, compactação, stack trace, ferramenta composta e métricas |
 | `tests/test_symbols.py` | 37 | índice AST (funções/métodos/classes/aninhadas), resolução de chamadas com confiança (aninhada, mesmo arquivo, `self.`, import relativo, nome único, receptor desconhecido), referências, contexto com orçamento e deduplicação, indexação incremental + cache em disco, arquivo com erro de sintaxe, **`project_map` (pastas, símbolos de topo, imports locais, entradas, testes resumidos, escopo por `path`, orçamento)**, `search_symbols`/`read_symbol` no `ToolBox` e regressão do "agente cego" (último resultado nunca é compactado; orçamento não conta o histórico) |
 | `tests/test_packaging.py` | 9 | `requirements.txt` pinado e compatível com o ambiente instalado; `.env.example` cita exatamente as variáveis do `Config` e seus padrões comentados batem com o código; README manda instalar via `requirements.txt`; `pyproject.toml` casa com `mini_harness.__version__` e usa as mesmas versões pinadas; `.github/workflows/ci.yml` roda a suíte no Windows com `--version` |
 
@@ -689,7 +693,7 @@ Detalhes de formato: resultados multi-linha de ferramenta são **achatados em um
 
 ## Limitações conhecidas
 
-- **Sem limite por padrão**: iterações do agente (`max_turns`) e rodadas da equipe (`max_rounds`) são ilimitadas. Dois agentes que insistem em responder um ao outro podem não terminar nunca — defina `--max-turns`/`--max-rounds`/`MAX_ROUNDS`/`HARNESS_MAX_TURNS` quando quiser um teto.
+- `max_turns` e rodadas da equipe (`max_rounds`) seguem opcionais. Cada agente tem orçamento de 100 mil tokens e teto secundário de 48 chamadas por turno; configure `HARNESS_MAX_TURN_TOKENS` e `HARNESS_MAX_MODEL_CALLS` para ajustar.
 - **Contexto sob controle no turno**: cada resultado de ferramenta é cortado em `HARNESS_MAX_TOOL_CHARS` (padrão 8000) ao entrar no contexto e só os últimos `HARNESS_TOOL_KEEP_FULL` (padrão 4) ficam inteiros — os anteriores viram `[resultado antigo de <ferramenta> omitido — N caracteres; chame <ferramenta> de novo se precisar]`. A compactação é **em blocos** (não a cada volta) e os **argumentos volumosos** de chamadas antigas (`write_file`, `edit_file`, `batch`) também viram stub — veja "Custo de contexto (tokens)".
 - **Contra o turno que não sai do lugar** (o log real já teve 121 iterações e 178 resultados num turno só, com o mesmo arquivo lido 7× e o mesmo comando bloqueado 6×):
   - **ferramenta repetida**: mesma ferramenta com os mesmos argumentos na mesma mensagem não executa de novo — volta `Você já chamou <ferramenta> com estes mesmos argumentos…`;
@@ -714,9 +718,9 @@ Detalhes de formato: resultados multi-linha de ferramenta são **achatados em um
 ```powershell
 cd C:\Users\Vaio\Downloads\MINI-HARNESS\harness
 
-# --- iniciar (sem limite de iterações/rodadas por padrão) ---
+# --- iniciar ---
 python agent.py                                  # agente único (cwd = workspace)
-python agent.py --auto --max-turns 0             # 0 = sem limite (padrão)
+python agent.py --auto --max-turns 0             # remove o teto explícito; tokens/chamadas seguem limitados
 python service.py                                # serviço + hot reload em 127.0.0.1:8765
 python service.py --llm fake                     # idem, worker simulado (sem chave)
 python service.py --workers 2                    # 2 workers: turnos em paralelo
@@ -727,8 +731,10 @@ python team.py "tarefa" --max-rounds 4           # equipe com teto de rodadas
 # --- versão ---
 python agent.py --version   # (idem service.py, client.py, team.py) -> mini-harness 0.4.0
 
-# --- limites (opcionais; padrão = sem limite) ---
-# agente:  --max-turns N        (0 = sem limite)   |  .env: HARNESS_MAX_TURNS=N (0/vazio = sem limite)
+# --- limites configuráveis ---
+# agente:  --max-turns N        (0 remove teto explícito) | .env: HARNESS_MAX_TURNS=N
+# tokens:  .env: HARNESS_MAX_TURN_TOKENS=100000 (0 = sem teto; padrão por turno)
+# chamadas: .env: HARNESS_MAX_MODEL_CALLS=48 (teto secundário por turno)
 # equipe:  --max-rounds N       (0 = sem limite)   |  plugin: MAX_ROUNDS = N   (None/0 = sem limite)
 
 # --- comandos (padrão: bloqueados no serviço/chat) ---

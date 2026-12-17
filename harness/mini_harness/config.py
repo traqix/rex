@@ -109,6 +109,8 @@ class Config:
     timeout: float = 120.0
     max_retries: int = 2
     max_turns: int | None = None  # None = sem limite de iterações
+    max_turn_tokens: int | None = 100_000  # teto acumulado por turno (0 = sem teto)
+    max_model_calls: int = 48  # proteção secundária quando o provedor não informa uso
     max_tokens: int = 8000
     max_read_bytes: int = 500_000
     max_write_bytes: int = 500_000
@@ -173,6 +175,10 @@ class Config:
             timeout=_as_float(values, "HARNESS_TIMEOUT", 120.0),
             max_retries=_as_retries(values, "HARNESS_MAX_RETRIES", 2),
             max_turns=_as_limit(values, "HARNESS_MAX_TURNS"),
+            max_turn_tokens=_as_limit(values, "HARNESS_MAX_TURN_TOKENS")
+            if "HARNESS_MAX_TURN_TOKENS" in values
+            else 100_000,
+            max_model_calls=max(1, _as_int(values, "HARNESS_MAX_MODEL_CALLS", 48)),
             max_tokens=_as_int(values, "HARNESS_MAX_TOKENS", 8000),
             max_read_bytes=_as_int(values, "HARNESS_MAX_READ_BYTES", 500_000),
             max_write_bytes=_as_int(values, "HARNESS_MAX_WRITE_BYTES", 500_000),

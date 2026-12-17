@@ -220,6 +220,8 @@ def build_agent(
         toolbox,
         build_system_prompt(config.workspace),
         max_turns=config.max_turns,
+        max_turn_tokens=config.max_turn_tokens,
+        max_model_calls=config.max_model_calls,
         max_tokens=config.max_tokens,
         max_tool_chars=config.max_tool_chars,
         tool_keep_full=config.tool_keep_full,

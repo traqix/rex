@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 
 from .codeindex import ProjectIndex
-from .projectmap import project_map_text
 from .symbolcontext import read_symbol_context
 from .symbols import Symbol
 from .workspace import Workspace, WorkspaceError
@@ -17,6 +17,9 @@ DEFAULT_CONTEXT_CHARS = 6_000
 MAX_SYMBOLS = 4
 MAX_SEARCH_HITS = 16
 MAX_QUERY_TERMS = 8
+MAX_SEARCH_FILES = 40
+MAX_SEARCH_BYTES = 4_000_000
+MAX_SEARCH_SECONDS = 0.35
 
 _PATH = re.compile(
     r"(?<![\w])(?:[\w.-]+[\\/])*[\w.-]+\.(?:py|md|rst|txt|toml|ini|json|ya?ml|ps1|cfg|xml)(?::\d+(?::\d+)?)?",
@@ -47,6 +50,12 @@ class ContextPack:
     index_files_parsed: int = 0
     read_ranges: tuple[tuple[str, int, int], ...] = ()
     read_totals: tuple[tuple[str, int], ...] = ()
+    search_files_scanned: int = 0
+    search_bytes_scanned: int = 0
+    index_directories_scanned: int = 0
+    index_traversal_truncated: bool = False
+    search_time_ms: int = 0
+    search_truncated: bool = False
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -57,6 +66,12 @@ class ContextPack:
             "index_files_parsed": self.index_files_parsed,
             "read_ranges": [list(item) for item in self.read_ranges],
             "read_totals": [list(item) for item in self.read_totals],
+            "search_files_scanned": self.search_files_scanned,
+            "search_bytes_scanned": self.search_bytes_scanned,
+            "index_directories_scanned": self.index_directories_scanned,
+            "index_traversal_truncated": self.index_traversal_truncated,
+            "search_time_ms": self.search_time_ms,
+            "search_truncated": self.search_truncated,
         }
 
 
@@ -74,10 +89,14 @@ class ContextPlanner:
         index: ProjectIndex,
         *,
         max_chars: int = DEFAULT_CONTEXT_CHARS,
+        max_search_seconds: float = MAX_SEARCH_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.workspace = workspace
         self.index = index
         self.max_chars = max(1_000, int(max_chars))
+        self.max_search_seconds = max(0.01, float(max_search_seconds))
+        self.clock = clock
 
     def prepare(self, query: str) -> ContextPack:
         query = (query or "").strip()
@@ -90,6 +109,10 @@ class ContextPlanner:
         terms = self._terms(query)
         symbols = self._rank_symbols(query, terms, paths)
         chunks: list[tuple[str, tuple[str, ...], tuple[str, ...], int]] = []
+        search_files_scanned = 0
+        search_bytes_scanned = 0
+        search_started = 0.0
+        search_truncated = False
         covered: dict[str, list[tuple[int, int]]] = {}
 
         # Exact symbol retrieval includes nested definitions and direct local
@@ -142,18 +165,51 @@ class ContextPlanner:
         # numbers and neighboring code. Search is limited to named files when
         # the user supplied paths; otherwise it spans the workspace.
         if terms:
+            search_started = self.clock()
             pattern = "|".join(re.escape(term) for term in terms)
-            search_paths = paths or [
-                entry.path for entry in sorted(self.index.entries(), key=lambda item: item.path)
-                if not entry.error
-            ]
+            entries = [entry for entry in self.index.entries() if not entry.error]
+            term_set = {term.lower() for term in terms}
+            entries.sort(key=lambda entry: (
+                -sum(term in Path(entry.path).name.lower() for term in term_set),
+                entry.path,
+            ))
+            candidates = entries
+            if paths:
+                search_paths = paths[:MAX_SEARCH_FILES]
+                sizes = {}
+                for target in search_paths:
+                    try:
+                        sizes[target] = self.workspace.resolve(target).stat().st_size
+                    except (WorkspaceError, OSError):
+                        sizes[target] = 0
+            else:
+                candidates = [
+                    entry
+                    for entry in entries
+                    if entry.size <= min(MAX_SEARCH_BYTES, self.workspace.max_read_bytes)
+                ]
+                if len(candidates) > MAX_SEARCH_FILES or len(candidates) < len(entries):
+                    search_truncated = True
+                search_paths = [entry.path for entry in candidates[:MAX_SEARCH_FILES]]
+                sizes = {entry.path: entry.size for entry in candidates}
             hit_parts: list[str] = []
             paths_in_hits: list[str] = []
             count = 0
-            for target in search_paths:
+            for candidate_index, target in enumerate(search_paths):
                 if len(hit_parts) >= MAX_SEARCH_HITS:
+                    search_truncated = candidate_index < len(search_paths)
+                    break
+                if self.clock() - search_started >= self.max_search_seconds:
+                    search_truncated = True
                     break
                 try:
+                    entry_size = sizes.get(target, 0)
+                    if entry_size > self.workspace.max_read_bytes:
+                        search_truncated = True
+                        continue
+                    if search_bytes_scanned + entry_size > MAX_SEARCH_BYTES:
+                        search_truncated = True
+                        continue
                     hits = self.workspace.search_text(
                         pattern,
                         path=target,
@@ -163,6 +219,8 @@ class ContextPlanner:
                     )
                 except WorkspaceError:
                     continue
+                search_files_scanned += 1
+                search_bytes_scanned += entry_size
                 if not hits or hits.startswith("Nenhuma ocorr\u00eancia"):
                     continue
                 hits, novos_hits = self._remove_covered_hits(hits, covered)
@@ -190,16 +248,6 @@ class ContextPlanner:
                     continue
                 chunks.append((f"ARQUIVO EXPLICITAMENTE CITADO: {path}\n{excerpt}", (path,), (), 0))
 
-        # If nothing explicit matched, provide a compact structural map. This
-        # avoids paying a tool round just to discover the project layout.
-        if not chunks and self.index.entries():
-            try:
-                overview = project_map_text(self.index, max_chars=min(1_800, self.max_chars))
-            except Exception:
-                overview = ""
-            if overview:
-                chunks.append((f"MAPA LOCAL DO PROJETO:\n{overview}", (), (), 0))
-
         text, files, symbol_names, hits, ranges, totals = self._pack(chunks)
         return ContextPack(
             text=text,
@@ -210,6 +258,14 @@ class ContextPlanner:
             index_files_parsed=parsed,
             read_ranges=ranges,
             read_totals=totals,
+            search_files_scanned=search_files_scanned,
+            search_bytes_scanned=search_bytes_scanned,
+            index_directories_scanned=self.index.directories_scanned,
+            index_traversal_truncated=self.index.traversal_truncated,
+            search_time_ms=(
+                max(0, int((self.clock() - search_started) * 1_000)) if terms else 0
+            ),
+            search_truncated=search_truncated,
         )
 
     def _paths(self, query: str) -> list[str]:

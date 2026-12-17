@@ -279,6 +279,7 @@ class ToolBox:
         self._read_interceptor: Callable[[str, dict[str, Any], Callable[[], str]], str] | None = None
         if self._symbol_index is not None:
             self._symbol_index.set_source_reader(workspace.read_text_snapshot)
+            workspace.add_change_listener(self._symbol_index.invalidate_path)
 
         self._handlers: dict[str, Callable[..., str]] = {
             "list_files": lambda path=".", recursive=False, pattern=None: (
@@ -327,7 +328,7 @@ class ToolBox:
     # Código (índice de símbolos)
     # ------------------------------------------------------------------
 
-    def _index(self) -> ProjectIndex:
+    def _index(self, *, refresh: bool = True) -> ProjectIndex:
         """Índice de símbolos do workspace, atualizado a cada consulta."""
         if self._symbol_index is None:
             self._symbol_index = ProjectIndex(
@@ -337,8 +338,10 @@ class ToolBox:
                 ),
                 source_reader=self.workspace.read_text_snapshot,
             )
+            self.workspace.add_change_listener(self._symbol_index.invalidate_path)
 
-        self._symbol_index.refresh()
+        if refresh:
+            self._symbol_index.refresh()
 
         return self._symbol_index
 
@@ -347,7 +350,7 @@ class ToolBox:
         if self._context_planner is None:
             self._context_planner = ContextPlanner(
                 self.workspace,
-                self._index(),
+                self._index(refresh=False),
                 max_chars=min(6_000, self.workspace.max_result_chars),
             )
         return self._context_planner.prepare(query)
@@ -356,14 +359,14 @@ class ToolBox:
         if self._context_planner is None:
             self._context_planner = ContextPlanner(
                 self.workspace,
-                self._index(),
+                self._index(refresh=False),
                 max_chars=min(6_000, self.workspace.max_result_chars),
             )
         planner = self._context_planner
         if max_chars is not None:
             planner = ContextPlanner(
                 self.workspace,
-                self._index(),
+                self._index(refresh=False),
                 max_chars=max(1_000, min(int(max_chars), self.workspace.max_result_chars)),
             )
         pack = planner.prepare(query)

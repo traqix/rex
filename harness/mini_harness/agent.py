@@ -21,8 +21,12 @@ STOP_LLM_ERROR = "llm_error"
 STOP_DEADLINE = "deadline"
 STOP_STAGNATED = "stagnated"
 STOP_TURN_CEILING = "turn_ceiling"
+STOP_TOKEN_BUDGET = "token_budget"
+STOP_CALL_BUDGET = "call_budget"
 
-SOFT_STOPS = frozenset({STOP_DEADLINE, STOP_STAGNATED, STOP_TURN_CEILING})
+SOFT_STOPS = frozenset(
+    {STOP_DEADLINE, STOP_STAGNATED, STOP_TURN_CEILING, STOP_TOKEN_BUDGET, STOP_CALL_BUDGET}
+)
 
 # Orçamento de contexto (ver Config.max_tool_chars / Config.tool_keep_full).
 TOOL_KEEP_FULL = 4
@@ -101,6 +105,14 @@ TURN_CEILING_MESSAGE = (
     "Parei no teto de {limit} voltas deste turno para não rodar em círculo. "
     "O que já foi feito está no histórico — peça para continuar de onde parou "
     "(ou defina HARNESS_MAX_TURNS para um limite próprio)."
+)
+TOKEN_BUDGET_MESSAGE = (
+    "Parei ao atingir o orçamento de {limit} tokens neste turno. "
+    "O histórico e o trabalho concluído foram preservados."
+)
+CALL_BUDGET_MESSAGE = (
+    "Parei ao atingir o limite de {limit} chamadas ao modelo neste turno. "
+    "O histórico e o trabalho concluído foram preservados."
 )
 
 # Avisos de loop: prefixo -> tipo. Servem para o andamento do turno (chat/log)
@@ -287,6 +299,8 @@ class Agent:
         deadline: float | None = None,
         stagnation_limit: int | None = STAGNATION_LIMIT,
         turn_ceiling: int | None = TURN_CEILING,
+        max_turn_tokens: int | None = 100_000,
+        max_model_calls: int = 48,
         context_builder: Optional[Callable[[str], Any]] = None,
         on_assistant: Optional[OnAssistant] = None,
         on_tool_result: Optional[OnToolResult] = None,
@@ -316,6 +330,8 @@ class Agent:
         self.stagnation_limit = max(0, int(stagnation_limit or 0))
         # Teto de voltas quando `max_turns` é None (0 = sem teto).
         self.turn_ceiling = max(0, int(turn_ceiling or 0))
+        self.max_turn_tokens = max(0, int(max_turn_tokens or 0))
+        self.max_model_calls = max(1, int(max_model_calls))
         self.context_builder = context_builder
         self.on_assistant = on_assistant
         self.on_tool_result = on_tool_result
@@ -847,6 +863,12 @@ class Agent:
             "context_symbols": 0,
             "context_search_hits": 0,
             "index_files_parsed": 0,
+            "index_directories_scanned": 0,
+            "index_traversal_truncated": 0,
+            "search_files_scanned": 0,
+            "search_bytes_scanned": 0,
+            "search_time_ms": 0,
+            "search_truncated": 0,
         }
         read_coverage: dict[str, list[tuple[int, int]]] = {}
         read_totals: dict[str, int] = {}
@@ -857,6 +879,25 @@ class Agent:
             try:
                 pack = self.context_builder(text)
                 context = str(getattr(pack, "text", pack) or "").strip()
+                metrics["index_files_parsed"] = int(
+                    getattr(pack, "index_files_parsed", 0) or 0
+                )
+                metrics["index_directories_scanned"] = int(
+                    getattr(pack, "index_directories_scanned", 0) or 0
+                )
+                metrics["index_traversal_truncated"] = int(
+                    bool(getattr(pack, "index_traversal_truncated", False))
+                )
+                metrics["search_files_scanned"] = int(
+                    getattr(pack, "search_files_scanned", 0) or 0
+                )
+                metrics["search_bytes_scanned"] = int(
+                    getattr(pack, "search_bytes_scanned", 0) or 0
+                )
+                metrics["search_time_ms"] = int(getattr(pack, "search_time_ms", 0) or 0)
+                metrics["search_truncated"] = int(
+                    bool(getattr(pack, "search_truncated", False))
+                )
                 for path, start, end in getattr(pack, "read_ranges", ()) or ():
                     self._merge_coverage(context_coverage, path, int(start), int(end))
                     signature = self.toolbox.workspace.file_version(path)
@@ -871,9 +912,6 @@ class Agent:
                     metrics["context_symbols"] = len(getattr(pack, "symbols", ()) or ())
                     metrics["context_search_hits"] = int(
                         getattr(pack, "search_hits", 0) or 0
-                    )
-                    metrics["index_files_parsed"] = int(
-                        getattr(pack, "index_files_parsed", 0) or 0
                     )
             except Exception as exc:
                 # A local index failure must not prevent the LLM from helping.
@@ -913,6 +951,11 @@ class Agent:
             for key, value in counters.items():
                 if isinstance(value, int):
                     usage[key] = usage.get(key, 0) + value
+            if "total_tokens" not in counters:
+                prompt = counters.get("prompt_tokens", 0)
+                completion = counters.get("completion_tokens", 0)
+                if isinstance(prompt, int) and isinstance(completion, int):
+                    usage["total_tokens"] = usage.get("total_tokens", 0) + prompt + completion
 
         read_policy_state: dict[str, Any] | None = None
 
@@ -1109,6 +1152,28 @@ class Agent:
             return "\n\n".join(parts)
 
         while True:
+            if self.max_turn_tokens and usage.get("total_tokens", 0) >= self.max_turn_tokens:
+                return RunResult(
+                    turns=turn,
+                    final_message=_with_note(
+                        last_text, TOKEN_BUDGET_MESSAGE.format(limit=self.max_turn_tokens)
+                    ),
+                    stopped_reason=STOP_TOKEN_BUDGET,
+                    tool_calls=executed,
+                    usage=usage,
+                    metrics=metrics,
+                )
+            if turn >= self.max_model_calls:
+                return RunResult(
+                    turns=turn,
+                    final_message=_with_note(
+                        last_text, CALL_BUDGET_MESSAGE.format(limit=self.max_model_calls)
+                    ),
+                    stopped_reason=STOP_CALL_BUDGET,
+                    tool_calls=executed,
+                    usage=usage,
+                    metrics=metrics,
+                )
             if self.max_turns is not None and turn >= self.max_turns:
                 return RunResult(
                     turns=turn,
@@ -1178,6 +1243,29 @@ class Agent:
 
             add_usage(message)
 
+            calls = message.get("tool_calls") or []
+            metrics["tool_calls"] += len(calls)
+            if (
+                self.max_turn_tokens
+                and usage.get("total_tokens", 0) >= self.max_turn_tokens
+                and calls
+            ):
+                content = message.get("content") or ""
+                if content:
+                    last_text = content
+                    if self.on_assistant:
+                        self.on_assistant(content)
+                return RunResult(
+                    turns=turn,
+                    final_message=_with_note(
+                        last_text, TOKEN_BUDGET_MESSAGE.format(limit=self.max_turn_tokens)
+                    ),
+                    stopped_reason=STOP_TOKEN_BUDGET,
+                    tool_calls=executed,
+                    usage=usage,
+                    metrics=metrics,
+                )
+
             self.messages.append(self._clean_assistant(message))
 
             content = message.get("content") or ""
@@ -1186,8 +1274,6 @@ class Agent:
                 if self.on_assistant:
                     self.on_assistant(content)
 
-            calls = message.get("tool_calls") or []
-            metrics["tool_calls"] += len(calls)
             if not calls:
                 return RunResult(
                     turns=turn,

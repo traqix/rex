@@ -7,7 +7,7 @@ import re
 import threading
 from collections import OrderedDict
 from pathlib import Path
-from typing import Sequence
+from typing import Callable, Sequence
 
 # Pastas ignoradas na listagem (ruído de ferramentas).
 IGNORED_NAMES = frozenset(
@@ -58,6 +58,12 @@ class Workspace:
         self._text_cache_chars = 0
         self._text_cache_lock = threading.RLock()
         self._file_generations: dict[Path, int] = {}
+        self._change_listeners: list[Callable[[Path], None]] = []
+
+    def add_change_listener(self, callback: Callable[[Path], None]) -> None:
+        """Register an in-process observer for successful file writes."""
+        if callback not in self._change_listeners:
+            self._change_listeners.append(callback)
 
     def _read_text(self, file: Path) -> str:
         """Read one UTF-8 snapshot, reusing it across range reads and searches."""
@@ -95,6 +101,13 @@ class Workspace:
             cached = self._text_cache.pop(key, None)
             if cached is not None:
                 self._text_cache_chars -= len(cached[1])
+        for callback in tuple(self._change_listeners):
+            try:
+                callback(file.resolve())
+            except Exception:
+                # Cache/index observers must never turn a successful write
+                # into a failed tool operation.
+                continue
 
     # ------------------------------------------------------------------
     # Caminhos

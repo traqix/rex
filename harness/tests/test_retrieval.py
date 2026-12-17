@@ -85,6 +85,33 @@ def test_prepare_ignores_paths_outside_workspace(tmp_path):
     assert "C:/private/secrets.py" not in pack.files
 
 
+def test_consulta_sem_pista_nao_anexa_mapa_nem_varre_workspace(tmp_path):
+    _project(tmp_path)
+
+    pack = _planner(tmp_path).prepare("oi, pode me ajudar?")
+
+    assert pack.text == ""
+    assert pack.search_files_scanned == 0
+    assert pack.search_bytes_scanned == 0
+
+
+def test_busca_local_respeita_teto_de_tempo(tmp_path):
+    _project(tmp_path)
+    moments = iter((0.0, 1.0, 2.0))
+    planner = ContextPlanner(
+        Workspace(tmp_path),
+        ProjectIndex(tmp_path),
+        max_search_seconds=0.1,
+        clock=lambda: next(moments),
+    )
+
+    pack = planner.prepare("investigue sem_novidade")
+
+    assert pack.search_truncated is True
+    assert pack.search_files_scanned == 0
+    assert pack.search_time_ms == 2_000
+
+
 def test_workspace_reuses_file_snapshot_and_invalidates_after_write(tmp_path, monkeypatch):
     _project(tmp_path)
     workspace = Workspace(tmp_path)
@@ -131,6 +158,55 @@ def test_symbol_retrieval_and_file_tools_share_snapshot_cache(tmp_path, monkeypa
     workspace.read_file("pkg/service.py", offset=1, limit=2)
 
     assert disk_reads == 1
+    assert toolbox._symbol_index.refreshes == 1
+
+
+def test_escrita_de_ferramenta_invalida_simbolos_antigos(tmp_path):
+    (tmp_path / "modulo.py").write_text(
+        "def funcao_antiga():\n    return 1\n", encoding="utf-8"
+    )
+    workspace = Workspace(tmp_path)
+    index = ProjectIndex(tmp_path)
+    toolbox = ToolBox(workspace, Shell(workspace), symbol_index=index)
+    index.refresh()
+    assert index.get("funcao_antiga")
+
+    toolbox.execute(
+        "write_file",
+        {"path": "modulo.py", "content": "def funcao_nova():\n    return 2\n"},
+    )
+
+    assert index.get("funcao_antiga") == []
+    resultado = toolbox.execute("search_symbols", {"pattern": "funcao_nova"})
+    assert "funcao_nova" in resultado
+
+
+def test_escrita_invalida_cache_persistido_mesmo_com_mtime_e_tamanho_iguais(tmp_path):
+    source = tmp_path / "modulo.py"
+    source.write_text("def funcao_alpha():\n    return 1\n", encoding="utf-8")
+    persisted = ProjectIndex(tmp_path)
+    persisted.refresh()
+    old_stat = source.stat()
+    assert persisted.cache_path.is_file()
+
+    workspace = Workspace(tmp_path)
+    cold_index = ProjectIndex(tmp_path)
+    toolbox = ToolBox(workspace, Shell(workspace), symbol_index=cold_index)
+    toolbox.execute(
+        "write_file",
+        {"path": "modulo.py", "content": "def funcao_bravo():\n    return 2\n"},
+    )
+    source_stat = source.stat()
+    assert source_stat.st_size == old_stat.st_size
+    source.touch()
+    import os
+
+    os.utime(source, ns=(old_stat.st_atime_ns, old_stat.st_mtime_ns))
+
+    cold_index.refresh()
+
+    assert cold_index.get("funcao_alpha") == []
+    assert cold_index.get("funcao_bravo")
 
 
 def test_inspect_code_is_exposed_as_a_composite_tool(tmp_path):

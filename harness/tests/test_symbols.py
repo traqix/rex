@@ -490,6 +490,47 @@ def test_indice_ignora_pastas_de_ruido_e_arquivo_quebrado(tmp_path):
     assert indice.stats()["arquivos_com_erro"] == 1
 
 
+def test_indice_para_no_teto_de_arquivos_sem_percorrer_subarvore(tmp_path):
+    for number in range(5):
+        (tmp_path / f"mod{number}.py").write_text(
+            f"def func_{number}():\n    return {number}\n", encoding="utf-8"
+        )
+    deep = tmp_path / "z_deep"
+    deep.mkdir()
+    (deep / "late.py").write_text("def late():\n    pass\n", encoding="utf-8")
+
+    indice = ProjectIndex(tmp_path, max_files=3)
+    indice.refresh()
+
+    assert [entry.path for entry in indice.entries()] == ["mod0.py", "mod1.py", "mod2.py"]
+    assert indice.directories_scanned == 1
+    assert indice.traversal_truncated is True
+
+
+def test_indice_nao_marca_truncamento_se_todos_os_arquivos_cabem_no_teto(tmp_path):
+    for number in range(3):
+        (tmp_path / f"mod{number}.py").write_text("x = 1\n", encoding="utf-8")
+
+    indice = ProjectIndex(tmp_path, max_files=3)
+    indice.refresh()
+
+    assert len(indice.entries()) == 3
+    assert indice.traversal_truncated is False
+
+
+def test_indice_tem_teto_de_diretorios_e_poda_os_ignorados(tmp_path):
+    for folder in ("a", "b", ".git", "node_modules"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "module.py").write_text("def item():\n    pass\n", encoding="utf-8")
+
+    indice = ProjectIndex(tmp_path, max_directories=2)
+    indice.refresh()
+
+    assert indice.directories_scanned == 2
+    assert indice.traversal_truncated is True
+    assert all(".git" not in entry.path and "node_modules" not in entry.path for entry in indice.entries())
+
+
 # ----------------------------------------------------------------------
 # Ferramentas no ToolBox
 # ----------------------------------------------------------------------

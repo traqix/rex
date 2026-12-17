@@ -22,7 +22,9 @@ from typing import Any
 import pytest
 
 from mini_harness.agent import (
+    STOP_CALL_BUDGET,
     STOP_MAX_TURNS,
+    STOP_TOKEN_BUDGET,
     STOP_TURN_CEILING,
     TURN_CEILING,
     Agent,
@@ -213,6 +215,39 @@ def test_turno_normal_longo_nao_bate_no_teto(tmp_path):
 
     assert resultado.completed is True
     assert resultado.turns == 13
+
+
+def test_orcamento_de_tokens_bloqueia_proxima_ferramenta(tmp_path):
+    llm = AlwaysLLM(
+        lambda _: {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [chamada("c1", "read_file", {"path": "nao-ler.txt"})],
+            "usage": {"prompt_tokens": 90, "completion_tokens": 10, "total_tokens": 100},
+        }
+    )
+    resultado = agent_com(tmp_path, llm, max_turn_tokens=100).run("leia")
+
+    assert resultado.stopped_reason == STOP_TOKEN_BUDGET
+    assert resultado.turns == 1
+    assert resultado.tool_calls == []
+    assert resultado.metrics["tool_calls"] == 1
+    assert not (tmp_path / "nao-ler.txt").exists()
+
+
+def test_limite_de_chamadas_para_loop_sem_usage(tmp_path):
+    llm = AlwaysLLM(
+        lambda n: {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [chamada(f"c{n}", "read_file", {"path": f"f{n}.txt"})],
+        }
+    )
+    resultado = agent_com(tmp_path, llm, max_turn_tokens=0, max_model_calls=2).run("leia")
+
+    assert resultado.stopped_reason == STOP_CALL_BUDGET
+    assert resultado.turns == 2
+    assert llm.n == 2
 
 
 # ----------------------------------------------------------------------

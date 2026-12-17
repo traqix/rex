@@ -644,6 +644,8 @@ def test_config_le_arquivo_env(tmp_path):
     assert config.api_key == "do-arquivo"
     assert config.model == "modelo-do-arquivo"
     assert config.max_turns == 7
+    assert config.max_turn_tokens == 100_000
+    assert config.max_model_calls == 48
     assert config.workspace == tmp_path.resolve()
 
 

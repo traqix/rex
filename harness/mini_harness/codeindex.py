@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -33,6 +35,7 @@ INDEX_VERSION = 2
 # Tetos de segurança do indexador.
 MAX_INDEXED_FILES = 2_000
 MAX_INDEXED_FILE_BYTES = 1_000_000
+MAX_INDEX_DIRECTORIES = 10_000
 
 
 @dataclass
@@ -91,6 +94,7 @@ class ProjectIndex:
         *,
         cache_path: str | Path | None = None,
         max_files: int = MAX_INDEXED_FILES,
+        max_directories: int = MAX_INDEX_DIRECTORIES,
         source_reader: Callable[[str | Path], str] | None = None,
     ) -> None:
         self.root = Path(root).resolve()
@@ -99,10 +103,13 @@ class ProjectIndex:
             if cache_path is not None
             else self.root / ".mini-harness" / "index.json"
         )
-        self.max_files = int(max_files)
+        self.max_files = max(1, int(max_files))
+        self.max_directories = max(1, int(max_directories))
         self._source_reader = source_reader
+        self._lock = threading.RLock()
 
         self._files: dict[str, FileEntry] = {}
+        self._invalidated_paths: set[str] = set()
         self._by_name: dict[str, list[Symbol]] = {}
         self._by_qualname: dict[str, Symbol] = {}
         self._modules: dict[str, str] = {}
@@ -110,6 +117,8 @@ class ProjectIndex:
         # Quantos arquivos foram realmente reprocessados (AST) no último refresh.
         self.files_parsed = 0
         self.refreshes = 0
+        self.directories_scanned = 0
+        self.traversal_truncated = False
 
     def set_source_reader(self, reader: Callable[[str | Path], str]) -> None:
         """Share workspace snapshot caching for symbol-source excerpts."""
@@ -120,6 +129,10 @@ class ProjectIndex:
     # ------------------------------------------------------------------
 
     def refresh(self) -> None:
+        with self._lock:
+            self._refresh_locked()
+
+    def _refresh_locked(self) -> None:
         """Reindexa só o que mudou (stat por arquivo; AST só nos alterados)."""
         if not self._loaded:
             self._load_cache()
@@ -127,13 +140,15 @@ class ProjectIndex:
 
         self.files_parsed = 0
         self.refreshes += 1
+        self.directories_scanned = 0
+        self.traversal_truncated = False
         vistos: set[str] = set()
         mudou = False
+        for relativo in self._invalidated_paths:
+            if self._files.pop(relativo, None) is not None:
+                mudou = True
 
         for caminho in self._iter_python_files():
-            if len(vistos) >= self.max_files:
-                break
-
             relativo = caminho.relative_to(self.root).as_posix()
 
             try:
@@ -171,18 +186,63 @@ class ProjectIndex:
 
         if mudou:
             self._save_cache()
+        self._invalidated_paths.clear()
 
     def _iter_python_files(self) -> Iterator[Path]:
-        for caminho in sorted(self.root.rglob("*.py")):
-            if not caminho.is_file():
+        """Walk deterministically, pruning ignored folders and stopping at caps."""
+        pending = [self.root]
+        yielded = 0
+        while pending:
+            if self.directories_scanned >= self.max_directories:
+                self.traversal_truncated = True
+                return
+
+            folder = pending.pop()
+            self.directories_scanned += 1
+            try:
+                with os.scandir(folder) as iterator:
+                    entries = sorted(iterator, key=lambda item: item.name.lower())
+            except OSError:
                 continue
 
-            partes = caminho.relative_to(self.root).parts
+            child_directories: list[Path] = []
+            for entry_index, entry in enumerate(entries):
+                if entry.name in IGNORED_NAMES:
+                    continue
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        child_directories.append(Path(entry.path))
+                    elif entry.name.endswith(".py") and entry.is_file(follow_symlinks=False):
+                        yield Path(entry.path)
+                        yielded += 1
+                        if yielded >= self.max_files:
+                            self.traversal_truncated = bool(
+                                entry_index < len(entries) - 1
+                                or child_directories
+                                or pending
+                            )
+                            return
+                except OSError:
+                    continue
 
-            if IGNORED_NAMES & set(partes):
-                continue
+            pending.extend(reversed(child_directories))
 
-            yield caminho
+    def invalidate_path(self, path: str | Path) -> None:
+        """Drop one cached file immediately after a workspace write."""
+        candidate = Path(path)
+        if not candidate.is_absolute():
+            candidate = self.root / candidate
+        try:
+            relative = candidate.resolve().relative_to(self.root).as_posix()
+        except (OSError, ValueError):
+            return
+
+        with self._lock:
+            self._invalidated_paths.add(relative)
+            if relative in self._files:
+                del self._files[relative]
+                self._rebuild()
+                self._save_cache()
 
     def _index_file(self, caminho: Path, relativo: str, stat) -> FileEntry | None:
         base = {
@@ -289,14 +349,16 @@ class ProjectIndex:
     # ------------------------------------------------------------------
 
     def symbols(self) -> list[Symbol]:
-        return [
-            simbolo
-            for entrada in self._files.values()
-            for simbolo in entrada.symbols
-        ]
+        with self._lock:
+            return [
+                simbolo
+                for entrada in self._files.values()
+                for simbolo in entrada.symbols
+            ]
 
     def entries(self) -> list[FileEntry]:
-        return list(self._files.values())
+        with self._lock:
+            return list(self._files.values())
 
     def module_path(self, modulo: str) -> str | None:
         """Caminho do arquivo que define o módulo (None se for externo)."""
@@ -340,6 +402,8 @@ class ProjectIndex:
                 if simbolo.kind in ("function", "method")
             ),
             "classes": sum(1 for s in self.symbols() if s.kind == "class"),
+            "directories_scanned": self.directories_scanned,
+            "traversal_truncated": int(self.traversal_truncated),
         }
 
     def find(
@@ -403,6 +467,10 @@ class ProjectIndex:
         return [simbolo for _, simbolo in candidatos[: max(1, limit)]]
 
     def get(self, query: str) -> list[Symbol]:
+        with self._lock:
+            return self._get_locked(query)
+
+    def _get_locked(self, query: str) -> list[Symbol]:
         """Resolve um nome: `símbolo`, `Classe.metodo` ou `arquivo.py:símbolo`."""
         texto = (query or "").strip()
 
