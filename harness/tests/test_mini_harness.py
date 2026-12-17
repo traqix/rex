@@ -1177,3 +1177,109 @@ def test_slide_in_blocks_corta_em_blocos_e_respeita_o_limite_pequeno():
     assert slide_in_blocks(itens[:5], 2) == [2, 3, 4]
     assert slide_in_blocks(itens[:5], 1) == [4]
     assert slide_in_blocks(itens, 0) == itens
+
+
+
+# ----------------------------------------------------------------------
+# Contra o loop: resultado repetido, estagnação, só-leitura e prazo
+# ----------------------------------------------------------------------
+
+def test_resultado_identico_nao_conta_como_informacao_nova(tmp_path):
+    alvo = tmp_path / "grande.txt"
+    alvo.write_text("linha repetida\n" * 50, encoding="utf-8")
+
+    from mini_harness.agent import DUPLICATE_RESULT_MESSAGE
+
+    # dois comandos DIFERENTES que produzem exatamente a mesma saída
+    respostas = [
+        _chamada("run_command", {"command": "Get-Content grande.txt"}, ident="c1"),
+        _chamada("run_command", {"command": "type grande.txt"}, ident="c2"),
+        {"role": "assistant", "content": "parei"},
+    ]
+
+    agent, llm = make_agent(
+        tmp_path, *respostas, authorize=lambda command, dangerous: True
+    )
+
+    agent.run("leia o arquivo")
+
+    ultimas = [m for m in llm.calls[-1]["messages"] if m.get("role") == "tool"]
+    assert ultimas[-1]["content"] == DUPLICATE_RESULT_MESSAGE.format(name="run_command")
+
+
+def test_para_quando_so_repete_ou_e_bloqueado(tmp_path):
+    from mini_harness.agent import STALL_LIMIT, STALLED_STOP_MESSAGE, STOP_STALLED
+
+    # comando perigoso sempre bloqueado, com variações (nunca é "repetido"
+    # pelos argumentos, mas o resultado é sempre o mesmo aviso)
+    respostas = [
+        _chamada("run_command", {"command": f"Remove-Item .\\x{indice}"}, ident=f"c{indice}")
+        for indice in range(20)
+    ]
+    respostas.append({"role": "assistant", "content": "desisti"})
+
+    agent, llm = make_agent(tmp_path, *respostas)
+
+    resultado = agent.run("apague")
+
+    assert resultado.stopped_reason == STOP_STALLED
+    assert resultado.turns <= STALL_LIMIT + 2  # não vai até a resposta 21
+    assert STALLED_STOP_MESSAGE.split("{")[0].strip()[:20] in resultado.final_message
+    assert len(llm.calls) < 20
+
+
+def test_para_quando_so_leitura_passa_do_teto(tmp_path):
+    from mini_harness.agent import (
+        READ_ONLY_HARD_STOP,
+        READ_ONLY_STOP_MESSAGE,
+        STOP_READ_ONLY,
+    )
+
+    respostas = [
+        {"role": "assistant", "content": f"lendo {indice}"}
+        for indice in range(1)
+    ]
+
+    # list_files com resultados distintos (cada pasta tem um arquivo próprio):
+    # é só leitura, mas cada iteração traz informação nova.
+    for indice in range(READ_ONLY_HARD_STOP + 5):
+        pasta = tmp_path / f"pasta{indice}"
+        pasta.mkdir()
+        (pasta / f"arq{indice}.txt").write_text("x", encoding="utf-8")
+        respostas.insert(
+            indice,
+            _chamada("list_files", {"path": f"pasta{indice}"}, ident=f"c{indice}"),
+        )
+
+    respostas.append({"role": "assistant", "content": "terminei"})
+
+    agent, llm = make_agent(tmp_path, *respostas)
+
+    resultado = agent.run("liste")
+
+    assert resultado.stopped_reason == STOP_READ_ONLY
+    assert resultado.turns <= READ_ONLY_HARD_STOP + 1
+    assert "só lendo/listando" in resultado.final_message
+    assert "Parei" in READ_ONLY_STOP_MESSAGE
+
+
+def test_prazo_do_turno_fecha_antes_do_timeout(tmp_path):
+    import time as _time
+
+    from mini_harness.agent import DEADLINE_STOP_MESSAGE, STOP_DEADLINE
+
+    (tmp_path / "a.txt").write_text("oi", encoding="utf-8")
+
+    agent, llm = make_agent(
+        tmp_path,
+        _chamada("read_file", {"path": "a.txt"}),
+        {"role": "assistant", "content": "nao deveria chegar aqui"},
+        deadline=_time.monotonic() - 1,  # já vencido
+    )
+
+    resultado = agent.run("leia")
+
+    assert resultado.stopped_reason == STOP_DEADLINE
+    assert resultado.turns == 0
+    assert resultado.final_message == DEADLINE_STOP_MESSAGE
+    assert llm.calls == []  # não chamou o modelo depois do prazo

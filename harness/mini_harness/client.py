@@ -281,6 +281,23 @@ class ProgressPrinter:
         self.seen = 0  # maior `seq` já impresso
         self.quiet_interval = float(quiet_interval)
         self.last_printed = 0.0  # segundos do turno na última linha impressa
+        # Passos idênticos em sequência são agrupados antes de sair na tela
+        # ("· executou comando X (4x)") em vez de virar 4 linhas repetidas.
+        self._buffer_text = ""
+        self._buffer_count = 0
+
+    def _flush(self) -> None:
+        if not self._buffer_text:
+            return
+
+        sufixo = f" ({self._buffer_count}x)" if self._buffer_count > 1 else ""
+        self.out(f"  · {self._buffer_text}{sufixo}")
+        self._buffer_text = ""
+        self._buffer_count = 0
+
+    def flush(self) -> None:
+        """Imprime o que ficou pendente (chamado no fim do turno)."""
+        self._flush()
 
     def _job(self) -> dict[str, Any]:
         # `progress_snapshot` não repete em caso de falha: o heartbeat nunca
@@ -321,7 +338,15 @@ class ProgressPrinter:
                 continue
 
             agente = f"{step.get('agent')} · " if step.get("agent") else ""
-            self.out(f"  · {agente}{texto}")
+            linha = f"{agente}{texto}"
+
+            if linha == self._buffer_text:
+                self._buffer_count += 1
+            else:
+                self._flush()
+                self._buffer_text = linha
+                self._buffer_count = 1
+
             printed = True
 
         if printed:
@@ -334,6 +359,7 @@ class ProgressPrinter:
         if seconds - self.last_printed < self.quiet_interval:
             return
 
+        self._flush()
         self.last_printed = seconds
         atividade = str((job.get("progress") or {}).get("text") or "").strip()
         self.out(f"  · {atividade or 'aguardando o modelo'} — {seconds:.0f}s")
@@ -610,6 +636,8 @@ def chat_repl(
                 out("Histórico limpo (chat, canal e memória dos agentes).")
                 continue
 
+            printer = ProgressPrinter(client, session_id, out)
+
             try:
                 result = client.send(
                     session_id,
@@ -618,11 +646,11 @@ def chat_repl(
                     allow_dangerous=danger_enabled,
                     model=model_override,
                     progress=(
-                        ProgressPrinter(client, session_id, out).tick
-                        if progress_interval > 0
-                        else None
+                        printer.tick if progress_interval > 0 else None
                     ),
                 )
+
+                printer.flush()
             except KeyboardInterrupt:
                 cancelled = client.cancel(session_id)
                 out(

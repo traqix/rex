@@ -53,9 +53,13 @@ DUPLICATE_RESULT_MESSAGE = (
     "responda ao usuário."
 )
 
-# Resultados menores que isso não contam como "repetidos" (um comando sem
-# saída devolve sempre o mesmo "EXIT CODE: 0 / STDOUT vazio").
-DUPLICATE_MIN_CHARS = 40
+# Comando que roda sem imprimir nada devolve sempre o mesmo
+# "EXIT CODE: 0 / STDOUT vazio / STDERR vazio": isso não é "repetido".
+TRIVIAL_SHELL_RESULT_CHARS = 40
+
+
+def _is_trivial_result(text: str) -> bool:
+    return text.startswith("EXIT CODE:") and len(text) <= TRIVIAL_SHELL_RESULT_CHARS
 
 READ_ONLY_STOP_MESSAGE = (
     "Parei: foram {turns} iterações seguidas só lendo/listando, sem nenhuma "
@@ -412,10 +416,7 @@ class Agent:
                             texto.encode("utf-8", errors="replace")
                         ).hexdigest()
 
-                        if (
-                            len(texto) >= DUPLICATE_MIN_CHARS
-                            and digest in seen_results
-                        ):
+                        if not _is_trivial_result(texto) and digest in seen_results:
                             # Comando diferente, resultado idêntico: nada de
                             # novo (ex.: mesmo arquivo relido, mesmo comando
                             # bloqueado de novo).

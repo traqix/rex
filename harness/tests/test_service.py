@@ -2692,3 +2692,35 @@ def test_progresso_do_servico_traz_cached_tokens_do_usage(tmp_path, monkeypatch)
 
     assert resultado["usage"]["cached_tokens"] == 400
     assert resultado["usage"]["total_tokens"] == 510
+
+
+def test_chat_agrupa_passos_identicos_em_sequencia():
+    passos = [
+        {"text": "executou comando git status (0.3s)", "seq": 1},
+        {"text": "executou comando git status (0.3s)", "seq": 2},
+        {"text": "executou comando git status (0.3s)", "seq": 3},
+        {"text": "leu a.txt (0.1s)", "seq": 4},
+    ]
+
+    class Stub:
+        def progress_snapshot(self):
+            return {
+                "job": {
+                    "session": "s1",
+                    "progress": passos[-1],
+                    "steps": list(passos),
+                }
+            }
+
+        def status(self):
+            return {}
+
+    impresso: list[str] = []
+    printer = ProgressPrinter(Stub(), "s1", impresso.append)
+    printer.tick(2.5)
+    printer.flush()
+
+    # três passos idênticos seguidos viram uma linha com (3x)
+    assert "  · executou comando git status (0.3s) (3x)" in impresso
+    assert "  · leu a.txt (0.1s)" in impresso
+    assert sum("git status" in linha for linha in impresso) == 1
