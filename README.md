@@ -82,8 +82,8 @@ MODEL=deepseek/deepseek-v4.1-flash-1214
 | `HARNESS_TIMEOUT` | `120.0` | timeout HTTP da chamada ao modelo (s) |
 | `HARNESS_MAX_RETRIES` | `2` | tentativas HTTP do cliente OpenAI |
 | `HARNESS_MAX_TURNS` | *(vazio = **sem limite**)* | máximo de iterações por mensagem; `0`/`ilimitado`/`sem limite`/vazio = sem limite |
-| `HARNESS_MAX_TURN_TOKENS` | `100000` | orçamento acumulado de tokens do turno; `0` = sem teto por tokens (a chamada que cruza o teto já foi cobrada) |
-| `HARNESS_MAX_MODEL_CALLS` | `48` | máximo de chamadas ao modelo por turno, como proteção secundária |
+| `HARNESS_MAX_TURN_TOKENS` | *(vazio = sem limite)* | orçamento acumulado opcional de tokens por turno; `0`/vazio = sem limite |
+| `HARNESS_MAX_MODEL_CALLS` | *(vazio = sem limite)* | teto opcional de chamadas ao modelo por turno; `0`/vazio = sem limite |
 | `HARNESS_MAX_TOKENS` | `8000` | `max_tokens` da resposta |
 | `HARNESS_MAX_READ_BYTES` | `500000` | limite de leitura de arquivo |
 | `HARNESS_MAX_WRITE_BYTES` | `500000` | limite de escrita/edição de arquivo |
@@ -195,7 +195,7 @@ python agent.py --auto --max-turns 0             # remove só o teto explícito;
 ```
 
 - Workspace padrão: **diretório atual** (`Path.cwd()`).
-- `--max-turns`/`HARNESS_MAX_TURNS` continuam opcionais, mas todo turno também tem orçamento padrão de 100 mil tokens e teto secundário de 48 chamadas. Configure `HARNESS_MAX_TURN_TOKENS` e `HARNESS_MAX_MODEL_CALLS`; `0` em tokens desativa esse orçamento.
+- Não há teto automático de iterações, tokens ou chamadas. `--max-turns`, `HARNESS_MAX_TURNS`, `HARNESS_MAX_TURN_TOKENS` e `HARNESS_MAX_MODEL_CALLS` só limitam quando configurados explicitamente. O freio de estagnação encerra ciclos sem informação ou ação nova.
 - **Entrada igual à do chat cliente** (`chatinput.py`): paste multi-linha vira uma mensagem só, bloco com `"""`/`'''`/```` ``` ````, continuação com `\`, comandos só em linha única, Ctrl+C cancela a linha sem fechar o agente.
 - Log: `<workspace>/.mini-harness/logs/agent.log` (rotativo, 5 MB × 3 backups).
 - Comandos locais no prompt:
@@ -350,7 +350,7 @@ python team.py "revise a pasta plugins" --agents dev,qa,revisor --auto
 python team.py "tarefa maior" --agents dev,qa --max-rounds 4     # com teto de rodadas
 ```
 
-`--agents` usa o catálogo padrão (`dev`, `revisor`); nomes novos viram `agente <nome>`. `--max-rounds 0` (padrão) = **sem limite de rodadas**; um inteiro positivo impõe teto. `HARNESS_MAX_TURNS` define o teto explícito por agente; cada turno também respeita os orçamentos de tokens e chamadas ao modelo.
+`--agents` usa o catálogo padrão (`dev`, `revisor`); nomes novos viram `agente <nome>`. `--max-rounds 0` (padrão) = **sem limite de rodadas**; um inteiro positivo impõe teto. `HARNESS_MAX_TURNS`, `HARNESS_MAX_TURN_TOKENS` e `HARNESS_MAX_MODEL_CALLS` definem limites opcionais por agente/turno.
 
 ### Como a conversa funciona
 
@@ -693,7 +693,7 @@ Detalhes de formato: resultados multi-linha de ferramenta são **achatados em um
 
 ## Limitações conhecidas
 
-- `max_turns` e rodadas da equipe (`max_rounds`) seguem opcionais. Cada agente tem orçamento de 100 mil tokens e teto secundário de 48 chamadas por turno; configure `HARNESS_MAX_TURN_TOKENS` e `HARNESS_MAX_MODEL_CALLS` para ajustar.
+- `max_turns` e rodadas da equipe (`max_rounds`) seguem opcionais. Tokens e chamadas também não têm teto padrão; configure os limites por variável de ambiente quando precisar de um teto operacional.
 - **Contexto sob controle no turno**: cada resultado de ferramenta é cortado em `HARNESS_MAX_TOOL_CHARS` (padrão 8000) ao entrar no contexto e só os últimos `HARNESS_TOOL_KEEP_FULL` (padrão 4) ficam inteiros — os anteriores viram `[resultado antigo de <ferramenta> omitido — N caracteres; chame <ferramenta> de novo se precisar]`. A compactação é **em blocos** (não a cada volta) e os **argumentos volumosos** de chamadas antigas (`write_file`, `edit_file`, `batch`) também viram stub — veja "Custo de contexto (tokens)".
 - **Contra o turno que não sai do lugar** (o log real já teve 121 iterações e 178 resultados num turno só, com o mesmo arquivo lido 7× e o mesmo comando bloqueado 6×):
   - **ferramenta repetida**: mesma ferramenta com os mesmos argumentos na mesma mensagem não executa de novo — volta `Você já chamou <ferramenta> com estes mesmos argumentos…`;
@@ -732,9 +732,9 @@ python team.py "tarefa" --max-rounds 4           # equipe com teto de rodadas
 python agent.py --version   # (idem service.py, client.py, team.py) -> mini-harness 0.4.0
 
 # --- limites configuráveis ---
-# agente:  --max-turns N        (0 remove teto explícito) | .env: HARNESS_MAX_TURNS=N
-# tokens:  .env: HARNESS_MAX_TURN_TOKENS=100000 (0 = sem teto; padrão por turno)
-# chamadas: .env: HARNESS_MAX_MODEL_CALLS=48 (teto secundário por turno)
+# agente:  --max-turns N        (0 = sem teto) | .env: HARNESS_MAX_TURNS=N
+# tokens:  .env: HARNESS_MAX_TURN_TOKENS=N (0/vazio = sem teto)
+# chamadas: .env: HARNESS_MAX_MODEL_CALLS=N (0/vazio = sem teto)
 # equipe:  --max-rounds N       (0 = sem limite)   |  plugin: MAX_ROUNDS = N   (None/0 = sem limite)
 
 # --- comandos (padrão: bloqueados no serviço/chat) ---

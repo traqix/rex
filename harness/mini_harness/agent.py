@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -76,12 +77,10 @@ STALE_TOOL_MESSAGE = (
     "(write_file/edit_file) e responda ao usuário."
 )
 
-# Quantas vezes uma chamada cujo resultado JÁ saiu do contexto pode ser
-# reexecutada dentro da mesma mensagem. Sem este teto a trava de repetição
-# ficava inerte: com a janela curta (`tool_keep_full`), quase toda releitura
-# era tratada como "revivência" e o agente relia o mesmo arquivo para sempre
-# (sintoma real: 10 releituras de agent.py, 37 iterações, nada escrito).
-MAX_TOOL_REVIVALS = 1
+# Cache de resultados já vistos pelo modelo. Replays são permitidos quando a
+# compactação removeu o conteúdo, mas o cache tem limites de memória.
+MAX_CACHED_TOOL_RESULTS = 64
+MAX_CACHED_TOOL_CHARS = 8 * 1024 * 1024
 
 # Voltas seguidas sem NENHUMA informação nova (só avisos de repetição/duplicado):
 # freio para o turno terminar com uma resposta em vez de ser cancelado no meio.
@@ -89,17 +88,15 @@ MAX_TOOL_REVIVALS = 1
 STAGNATION_LIMIT = 10
 
 STAGNATION_STOP_MESSAGE = (
-    "Parei porque as últimas voltas não trouxeram informação nova (as mesmas "
-    "chamadas, com os mesmos argumentos, e o resultado já está no histórico). "
-    "Diga o que fazer a seguir ou peça para continuar de onde parou."
+    "Parei porque as últimas voltas não trouxeram dados novos nem uma ação "
+    "que alterasse o trabalho. O que já foi feito continua no histórico; "
+    "peça para continuar de onde parou."
 )
 
-# Teto de segurança do turno. O padrão do projeto é `max_turns` vazio = "sem
-# limite"; só que o freio de estagnação não pega o modelo que VARIA os
-# argumentos (lê arquivos diferentes, roda comandos diferentes que falham de
-# jeitos diferentes) — nesse caso só um teto de voltas encerra o turno.
-# Vale apenas quando `max_turns` é None; um `max_turns` explícito manda. 0 = sem teto.
-TURN_CEILING = 60
+# Sem teto de iterações por padrão. `max_turns`/`turn_ceiling` continuam
+# disponíveis como limites explícitos; estagnação barra apenas ciclos sem
+# informação ou ação nova.
+TURN_CEILING: int | None = None
 
 TURN_CEILING_MESSAGE = (
     "Parei no teto de {limit} voltas deste turno para não rodar em círculo. "
@@ -299,8 +296,8 @@ class Agent:
         deadline: float | None = None,
         stagnation_limit: int | None = STAGNATION_LIMIT,
         turn_ceiling: int | None = TURN_CEILING,
-        max_turn_tokens: int | None = 100_000,
-        max_model_calls: int = 48,
+        max_turn_tokens: int | None = None,
+        max_model_calls: int | None = None,
         context_builder: Optional[Callable[[str], Any]] = None,
         on_assistant: Optional[OnAssistant] = None,
         on_tool_result: Optional[OnToolResult] = None,
@@ -330,8 +327,12 @@ class Agent:
         self.stagnation_limit = max(0, int(stagnation_limit or 0))
         # Teto de voltas quando `max_turns` é None (0 = sem teto).
         self.turn_ceiling = max(0, int(turn_ceiling or 0))
-        self.max_turn_tokens = max(0, int(max_turn_tokens or 0))
-        self.max_model_calls = max(1, int(max_model_calls))
+        self.max_turn_tokens = (
+            int(max_turn_tokens) if max_turn_tokens and int(max_turn_tokens) > 0 else None
+        )
+        self.max_model_calls = (
+            int(max_model_calls) if max_model_calls and int(max_model_calls) > 0 else None
+        )
         self.context_builder = context_builder
         self.on_assistant = on_assistant
         self.on_tool_result = on_tool_result
@@ -358,12 +359,20 @@ class Agent:
         # quais dessas já tiveram o resultado stubado — rever um resultado
         # stubado é permitido; repetir um que está no contexto não.
         self._call_keys: dict[str, tuple[str, str]] = {}
+        self._call_arguments: dict[str, tuple[str, dict[str, Any]]] = {}
+        self._call_versions: dict[
+            str, dict[str, tuple[str, tuple[int, ...]]]
+        ] = {}
         self._stubbed_keys: set[tuple[str, str]] = set()
         # Resultado integral das chamadas que já saíram da janela do contexto.
         # Rever uma chamada stubada devolve ISTO, sem reexecutar a ferramenta:
         # reler o mesmo arquivo do disco daria o mesmo texto e custaria mais
         # uma volta (o modelo relia o mesmo arquivo 5-7 vezes por turno).
-        self._result_cache: dict[tuple[str, str], str] = {}
+        self._result_cache: OrderedDict[tuple[str, str], str] = OrderedDict()
+        self._result_cache_versions: dict[
+            tuple[str, str], dict[str, tuple[str, tuple[int, ...]]]
+        ] = {}
+        self._result_cache_chars = 0
 
     # ------------------------------------------------------------------
     # Histórico
@@ -376,8 +385,12 @@ class Agent:
         ]
         self._tool_names.clear()
         self._call_keys.clear()
+        self._call_arguments.clear()
+        self._call_versions.clear()
         self._stubbed_keys.clear()
         self._result_cache.clear()
+        self._result_cache_versions.clear()
+        self._result_cache_chars = 0
         self._turn_start = 1
 
     # ------------------------------------------------------------------
@@ -415,6 +428,77 @@ class Agent:
 
         return total
 
+    def _result_source_versions(
+        self, name: str, arguments: dict[str, Any], content: str
+    ) -> dict[str, tuple[str, tuple[int, ...]]] | None:
+        """Return file versions that make a cached tool result valid."""
+        paths: set[str] = set()
+        if name == "read_file":
+            if arguments.get("path"):
+                paths.add(str(arguments["path"]))
+        elif name == "read_files":
+            paths.update(str(path) for path in arguments.get("paths", []) if path)
+        elif name == "search_text":
+            target = str(arguments.get("path") or ".")
+            try:
+                resolved = self.toolbox.workspace.resolve(target)
+            except WorkspaceError:
+                return None
+            if not resolved.is_file():
+                return None
+            paths.add(self.toolbox.workspace.relative(resolved))
+        elif name in {"read_symbol", "inspect_code"}:
+            paths.update(
+                match.group(1).replace("\\", "/")
+                for match in re.finditer(r"--- ([^\r\n:]+):\d+-\d+ ---", content)
+            )
+        else:
+            return None
+
+        if not paths:
+            return None
+        versions: dict[str, tuple[str, tuple[int, ...]]] = {}
+        for path in paths:
+            normalized = path.replace("\\", "/")
+            signature = self.toolbox.workspace.file_version(normalized)
+            if signature is None:
+                return None
+            versions[self._coverage_path(normalized)] = (normalized, signature)
+        return versions
+
+    def _cache_result(
+        self,
+        key: tuple[str, str],
+        content: str,
+        versions: dict[str, tuple[str, tuple[int, ...]]] | None,
+    ) -> None:
+        if versions is None or len(content) > MAX_CACHED_TOOL_CHARS:
+            self._drop_cached_result(key)
+            return
+        self._drop_cached_result(key)
+        self._result_cache[key] = content
+        self._result_cache_versions[key] = versions
+        self._result_cache_chars += len(content)
+        while self._result_cache and (
+            len(self._result_cache) > MAX_CACHED_TOOL_RESULTS
+            or self._result_cache_chars > MAX_CACHED_TOOL_CHARS
+        ):
+            oldest = next(iter(self._result_cache))
+            self._drop_cached_result(oldest)
+
+    def _drop_cached_result(self, key: tuple[str, str]) -> None:
+        old = self._result_cache.pop(key, None)
+        if old is not None:
+            self._result_cache_chars -= len(old)
+        self._result_cache_versions.pop(key, None)
+
+    def _cached_result_is_current(self, key: tuple[str, str]) -> bool:
+        versions = self._result_cache_versions.get(key)
+        return bool(versions) and all(
+            self.toolbox.workspace.file_version(path) == signature
+            for path, signature in versions.values()
+        )
+
     def _compact(self, manter: int, proteger_desde: int | None = None) -> None:
         """Compacta o contexto: só os últimos `manter` resultados ficam inteiros.
 
@@ -447,9 +531,11 @@ class Agent:
 
             if chave is not None:
                 self._stubbed_keys.add(chave)
-                # Guarda o texto que saiu do contexto: é ele que volta se o
-                # modelo repetir a chamada.
-                self._result_cache[chave] = conteudo
+                call = self._call_arguments.get(ident)
+                if call is not None:
+                    self._cache_result(
+                        chave, conteudo, self._call_versions.get(ident)
+                    )
 
             message["content"] = (
                 f"[resultado antigo de {nome} omitido — {len(conteudo)} "
@@ -696,8 +782,8 @@ class Agent:
             start, end = int(header.group(2)), int(header.group(3))
             return (
                 f"LEITURA BLOQUEADA: {path} linhas {start}-{end} já foram "
-                "entregues ao modelo. Reutilize o contexto/histórico; se a "
-                "resposta antiga foi compactada, peça um trecho ainda não lido."
+                "entregues e seguem visíveis no contexto atual. Reutilize esse "
+                "trecho; uma alteração do arquivo libera a próxima leitura."
             )
 
         grouped: list[list[tuple[int, str]]] = []
@@ -718,6 +804,34 @@ class Agent:
                 + "\n".join(line for _, line in group)
             )
         return "\n\n".join(parts)
+
+    @staticmethod
+    def _visible_numbered_ranges(
+        result: str,
+    ) -> tuple[list[tuple[str, int, int]], dict[str, int]]:
+        """Measure only numbered lines that survived clipping/compaction."""
+        headers = list(
+            re.finditer(r"\[([^\]\r\n]+): linhas (\d+)-(\d+) de (\d+)\]", result)
+        )
+        ranges: list[tuple[str, int, int]] = []
+        totals: dict[str, int] = {}
+        for index, header in enumerate(headers):
+            path = header.group(1).replace("\\", "/")
+            total = int(header.group(4))
+            totals[Agent._coverage_path(path)] = total
+            end = headers[index + 1].start() if index + 1 < len(headers) else len(result)
+            body = result[header.end():end]
+            visible = sorted({int(match.group(1)) for match in re.finditer(r"(?m)^(\d+): ", body)})
+            if not visible:
+                continue
+            start = previous = visible[0]
+            for line in visible[1:]:
+                if line != previous + 1:
+                    ranges.append((path, start, previous))
+                    start = line
+                previous = line
+            ranges.append((path, start, previous))
+        return ranges, totals
 
     @staticmethod
     def _record_metrics(
@@ -775,29 +889,27 @@ class Agent:
         ranges: list[tuple[str, int, int]] = []
         if name == "read_file":
             path = str(arguments.get("path") or "")
-            header = re.search(r"\[([^\]]+): linhas (\d+)-(\d+) de (\d+)\]", result)
-            if header:
-                path = header.group(1).replace("\\", "/")
-                ranges.append((path, int(header.group(2)), int(header.group(3))))
+            ranges, visible_totals = Agent._visible_numbered_ranges(result)
+            has_range_header = bool(
+                re.search(r"\[[^\]\r\n]+: linhas \d+-\d+ de \d+\]", result)
+            )
+            if ranges:
+                path = ranges[0][0]
                 if totals is not None:
-                    totals[Agent._coverage_path(path)] = int(header.group(4))
-            elif path and not result.lower().startswith(("arquivo n\u00e3o encontrado", "arquivo excede", "arquivo vazio")):
+                    totals.update(visible_totals)
+            elif (
+                not has_range_header
+                and path
+                and not result.lower().startswith(("arquivo n\u00e3o encontrado", "arquivo excede", "arquivo vazio"))
+            ):
                 total = max(1, len(result.splitlines()))
                 ranges.append((path.replace("\\", "/"), 1, total))
                 if totals is not None:
                     totals[Agent._coverage_path(path)] = total
         elif name == "read_files":
-            ranges.extend(
-                (match.group(1).replace("\\", "/"), int(match.group(2)), int(match.group(3)))
-                for match in re.finditer(r"\[([^\]]+): linhas (\d+)-(\d+) de (\d+)\]", result)
-            )
+            ranges, visible_totals = Agent._visible_numbered_ranges(result)
             if totals is not None:
-                totals.update(
-                    {
-                        Agent._coverage_path(match.group(1).replace("\\", "/")): int(match.group(4))
-                        for match in re.finditer(r"\[([^\]]+): linhas (\d+)-(\d+) de (\d+)\]", result)
-                    }
-                )
+                totals.update(visible_totals)
         elif name in {"read_symbol", "inspect_code"}:
             ranges.extend(
                 (match.group(1).replace("\\", "/"), int(match.group(2)), int(match.group(3)))
@@ -848,6 +960,7 @@ class Agent:
 
         metrics: dict[str, int] = {
             "llm_calls": 0,
+            "progress_events": 0,
             "tool_calls": 0,
             "tool_executions": 0,
             "tool_cache_hits": 0,
@@ -931,14 +1044,12 @@ class Agent:
         # Trava de loop: mesma ferramenta com os mesmos argumentos não roda
         # duas vezes dentro da mesma mensagem.
         seen_calls: set[tuple[str, str]] = set()
+        read_call_versions: dict[
+            tuple[str, str], dict[str, tuple[str, tuple[int, ...]]]
+        ] = {}
         # Resultados já devolvidos nesta mensagem (digest -> nome da ferramenta):
         # o mesmo texto de novo = nenhuma informação nova.
         seen_results: dict[str, str] = {}
-        # Quantas vezes cada chave já foi "revivida" (reexecutada porque o
-        # resultado tinha saído do contexto) nesta mensagem. Teto em
-        # MAX_TOOL_REVIVALS: sem ele, com a janela curta, toda releitura era
-        # permitida e o agente relia o mesmo arquivo para sempre.
-        revivals: dict[tuple[str, str], int] = {}
         # Voltas seguidas sem informação nova (freio de estagnação).
         stagnant = 0
 
@@ -959,6 +1070,27 @@ class Agent:
 
         read_policy_state: dict[str, Any] | None = None
 
+        def invalidate_changed_read(path: str, key: str, signature) -> None:
+            if signature is None or read_versions.get(key) != signature:
+                read_coverage.pop(key, None)
+                read_totals.pop(key, None)
+                read_versions.pop(key, None)
+                context_coverage.pop(key, None)
+                context_totals.pop(key, None)
+            for call_key, sources in list(read_call_versions.items()):
+                old = sources.get(key)
+                if old is not None and old[1] != signature:
+                    seen_calls.discard(call_key)
+                    self._stubbed_keys.discard(call_key)
+                    self._drop_cached_result(call_key)
+                    read_call_versions.pop(call_key, None)
+            for call_key, sources in list(self._result_cache_versions.items()):
+                old = sources.get(key)
+                if old is not None and old[1] != signature:
+                    seen_calls.discard(call_key)
+                    self._stubbed_keys.discard(call_key)
+                    self._drop_cached_result(call_key)
+
         def intercept_read_file(
             name: str, arguments: dict[str, Any], execute: Callable[[], str]
         ) -> str:
@@ -974,12 +1106,8 @@ class Agent:
                 path, start, end = requested
                 key = self._coverage_path(path)
                 signature = self.toolbox.workspace.file_version(path)
+                invalidate_changed_read(path, key, signature)
                 if signature is None or read_versions.get(key) != signature:
-                    read_coverage.pop(key, None)
-                    read_totals.pop(key, None)
-                    read_versions.pop(key, None)
-                    context_coverage.pop(key, None)
-                    context_totals.pop(key, None)
                     policy_coverage.pop(key, None)
                     policy_totals.pop(key, None)
                 if self._fully_covered(policy_coverage, path, start, end):
@@ -999,9 +1127,9 @@ class Agent:
                             pass
                     return (
                         f"LEITURA BLOQUEADA: {path} linhas {start}-{end} já foram "
-                        "lidas nesta tarefa e continuam cobertas no contexto/histórico. "
-                        "Reutilize o trecho existente; peça outra faixa se precisar "
-                        "de linhas novas."
+                        "entregues e ainda estão visíveis no contexto atual. "
+                        "Reutilize esse trecho agora. Se o arquivo for alterado, "
+                        "a mudança invalida a cobertura e libera uma nova leitura."
                     )
 
             raw = execute()
@@ -1069,12 +1197,8 @@ class Agent:
                 requested.append(item)
                 key = self._coverage_path(item[0])
                 signature = self.toolbox.workspace.file_version(item[0])
+                invalidate_changed_read(item[0], key, signature)
                 if signature is None or read_versions.get(key) != signature:
-                    read_coverage.pop(key, None)
-                    read_totals.pop(key, None)
-                    read_versions.pop(key, None)
-                    context_coverage.pop(key, None)
-                    context_totals.pop(key, None)
                     policy_coverage.pop(key, None)
                     policy_totals.pop(key, None)
             if requested and len(requested) == len(paths) and all(
@@ -1091,8 +1215,8 @@ class Agent:
                     metrics["read_lines_overlap"] += line_count
                 return (
                     "LEITURA BLOQUEADA: todos os arquivos/faixas de read_files já "
-                    "foram entregues nesta tarefa. Reutilize o contexto/histórico "
-                    "ou solicite arquivos/linhas ainda não cobertos."
+                    "estão visíveis no contexto atual. Reutilize esses trechos; "
+                    "uma edição invalida a cobertura e permite lê-los novamente."
                 )
 
             raw = execute()
@@ -1163,7 +1287,7 @@ class Agent:
                     usage=usage,
                     metrics=metrics,
                 )
-            if turn >= self.max_model_calls:
+            if self.max_model_calls is not None and turn >= self.max_model_calls:
                 return RunResult(
                     turns=turn,
                     final_message=_with_note(
@@ -1310,11 +1434,34 @@ class Agent:
                     result_is_novel = True
                 else:
                     chave = (name, json.dumps(arguments, sort_keys=True, default=str))
-                    # O resultado dessa chamada já saiu do contexto (virou
-                    # stub)? Então repetir É útil: é a única forma de rever —
-                    # mas só até MAX_TOOL_REVIVALS vezes.
+                    # A mesma leitura pode ser pedida novamente enquanto o
+                    # resultado antigo ainda est\u00e1 vis\u00edvel. Verifique a
+                    # vers\u00e3o antes da trava por argumentos: uma edi\u00e7\u00e3o
+                    # precisa liberar essa chave mesmo sem compacta\u00e7\u00e3o.
+                    previous_sources = read_call_versions.get(chave)
+                    if previous_sources and any(
+                        self.toolbox.workspace.file_version(path) != signature
+                        for path, signature in previous_sources.values()
+                    ):
+                        seen_calls.discard(chave)
+                        self._stubbed_keys.discard(chave)
+                        self._drop_cached_result(chave)
+                        read_call_versions.pop(chave, None)
+                    # Se o resultado saiu do contexto, uma repetição pode
+                    # restaurar um snapshot ainda válido ou executar a leitura
+                    # de novo caso o arquivo tenha mudado.
                     revivendo = chave in self._stubbed_keys
-                    ja_revivido = revivals.get(chave, 0) >= MAX_TOOL_REVIVALS
+                    if (
+                        revivendo
+                        and chave in self._result_cache
+                        and not self._cached_result_is_current(chave)
+                    ):
+                        # O arquivo mudou desde que este resultado foi
+                        # compactado. Libera a chamada para ler a versão atual.
+                        self._drop_cached_result(chave)
+                        self._stubbed_keys.discard(chave)
+                        seen_calls.discard(chave)
+                        revivendo = False
 
                     if chave in seen_calls and not revivendo:
                         # Loop de releitura: o resultado ainda está acima no
@@ -1323,26 +1470,18 @@ class Agent:
                             "repetido", name, arguments, REPEAT_TOOL_MESSAGE
                         )
                         metrics["tool_repeats_blocked"] += 1
-                    elif revivendo and ja_revivido:
-                        # Releitura em círculo: o resultado já saiu do
-                        # contexto uma vez e voltar a lê-lo não acrescenta
-                        # nada. Manda o modelo usar offset/search_text ou agir.
-                        result = self._loop_notice(
-                            "releitura", name, arguments, STALE_TOOL_MESSAGE
-                        )
-                        metrics["tool_repeats_blocked"] += 1
                     elif revivendo and chave in self._result_cache:
-                        # Rever NÃO é reexecutar: o texto volta do cache (o
-                        # mesmo que saiu do contexto) e a ferramenta não roda
-                        # de novo — não relê o disco e não gasta a volta
-                        # repetindo o que já tinha sido lido. Conta como
-                        # revivência: sem isso o cache viraria um loop grátis
-                        # de "reler → stubar → reler" (mesmo custo de tokens).
-                        revivals[chave] = revivals.get(chave, 0) + 1
+                        # Restaura o snapshot que saiu do prompt. A versão do
+                        # arquivo foi validada acima; a leitura de disco não roda.
                         self._stubbed_keys.discard(chave)
                         seen_calls.add(chave)
                         self._call_keys[call_id] = chave
+                        self._call_arguments[call_id] = (name, dict(arguments))
+                        self._call_versions[call_id] = dict(
+                            self._result_cache_versions[chave]
+                        )
                         result = self._result_cache[chave]
+                        self._result_cache.move_to_end(chave)
                         metrics["tool_cache_hits"] += 1
 
                         # Nada foi executado: quem olha o chat precisa ver que
@@ -1353,12 +1492,10 @@ class Agent:
                             except Exception:  # progresso nunca derruba o loop
                                 pass
                     else:
-                        if revivendo:
-                            revivals[chave] = revivals.get(chave, 0) + 1
-
                         self._stubbed_keys.discard(chave)
                         seen_calls.add(chave)
                         self._call_keys[call_id] = chave
+                        self._call_arguments[call_id] = (name, dict(arguments))
                         if self.on_tool_call:
                             try:
                                 self.on_tool_call(name, arguments)
@@ -1407,11 +1544,23 @@ class Agent:
                             metrics["tool_executions"] += 1
 
                         texto = str(result)
+                        source_versions = self._result_source_versions(
+                            name, arguments, texto
+                        )
+                        if source_versions is not None:
+                            read_call_versions[chave] = source_versions
+                            self._call_versions[call_id] = source_versions
+                        else:
+                            read_call_versions.pop(chave, None)
+                            self._call_versions.pop(call_id, None)
                         digest = hashlib.sha1(
                             texto.encode("utf-8", errors="replace")
                         ).hexdigest()
 
-                        if not revivendo and (
+                        is_file_read = name in {
+                            "read_file", "read_files", "read_symbol", "inspect_code", "search_text"
+                        }
+                        if not revivendo and not is_file_read and (
                             not _is_trivial_result(texto)
                             and digest in seen_results
                         ):
@@ -1446,6 +1595,14 @@ class Agent:
                         no_matches = str(result).lower().startswith("nenhuma ocorr")
                         if (new_lines is None and not no_matches) or (new_lines or 0) > 0:
                             sem_novidade = False
+                    elif name == "send_message":
+                        # Mensagens coordenam trabalho, mas uma sequência de
+                        # mensagens sem leitura/alteração/ação não é progresso
+                        # suficiente para manter um loop do agente aberto.
+                        pass
+                    elif name == "read_messages":
+                        if not str(result).startswith("Nenhuma mensagem nova"):
+                            sem_novidade = False
                     else:
                         sem_novidade = False
 
@@ -1461,6 +1618,9 @@ class Agent:
                         "content": clip_tool_output(str(result), self.max_tool_chars),
                     }
                 )
+
+            if not sem_novidade:
+                metrics["progress_events"] += 1
 
             # Contexto sob controle: só os últimos `tool_keep_full` resultados
             # ficam inteiros dentro do turno — e UMA vez por volta, depois de

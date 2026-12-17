@@ -24,6 +24,7 @@ import pytest
 from mini_harness.agent import (
     STOP_CALL_BUDGET,
     STOP_MAX_TURNS,
+    STOP_STAGNATED,
     STOP_TOKEN_BUDGET,
     STOP_TURN_CEILING,
     TURN_CEILING,
@@ -39,6 +40,7 @@ from mini_harness.team import (
     ROUND_CEILING,
     STOP_COMPLETED,
     STOP_ROUND_CEILING,
+    STOP_TEAM_STAGNATED,
     AgentSpec,
     Team,
 )
@@ -183,9 +185,11 @@ def test_o_teto_padrao_e_generoso_e_a_politica_de_sem_limite_continua():
 
     parametros = inspect.signature(Agent.__init__).parameters
 
-    # o teto é rede de segurança: generoso e separado de `max_turns`
-    assert TURN_CEILING >= 40
+    # Sem teto automático: progresso válido não deve parar por contagem.
+    assert TURN_CEILING is None
     assert parametros["turn_ceiling"].default == TURN_CEILING
+    assert parametros["max_model_calls"].default is None
+    assert parametros["max_turn_tokens"].default is None
     # e a política do projeto ("sem limite" por padrão) não mudou
     assert parametros["max_turns"].default is None
 
@@ -277,7 +281,7 @@ class PingPongLLM:
         }
 
 
-def test_teto_de_rodadas_encerra_ping_pong_entre_agentes(tmp_path):
+def test_teto_explicito_de_rodadas_encerra_ping_pong_entre_agentes(tmp_path):
     equipe = Team(
         (AgentSpec("dev", "desenvolvedor"), AgentSpec("qa", "testador")),
         workspace=tmp_path,
@@ -293,6 +297,22 @@ def test_teto_de_rodadas_encerra_ping_pong_entre_agentes(tmp_path):
     assert resultado.completed is False
     # a conversa continua pendente: o teto é rede de segurança, não sucesso
     assert equipe.bus.has_pending() is True
+    assert all(item.stopped_reason == STOP_STAGNATED for item in resultado.results.values())
+
+
+def test_equipe_sem_teto_para_ping_pong_sem_progresso(tmp_path):
+    equipe = Team(
+        (AgentSpec("dev", "desenvolvedor"), AgentSpec("qa", "testador")),
+        workspace=tmp_path,
+        llm_factory=lambda spec: PingPongLLM("qa" if spec.name == "dev" else "dev"),
+        approver=lambda c, d: False,
+    )
+
+    resultado = equipe.run("conversem para sempre")
+
+    assert resultado.stopped_reason == STOP_TEAM_STAGNATED
+    assert resultado.rounds == 10
+    assert resultado.completed is False
 
 
 def test_max_rounds_explicito_manda_no_teto_de_rodadas(tmp_path):
@@ -312,6 +332,10 @@ def test_max_rounds_explicito_manda_no_teto_de_rodadas(tmp_path):
 
 
 def test_equipe_normal_termina_sozinha_antes_do_teto(tmp_path):
+    import inspect
+
+    assert inspect.signature(Team.__init__).parameters["round_ceiling"].default is None
+
     class DuasRespostas:
         def __init__(self, respostas):
             self.respostas = list(respostas)
@@ -339,7 +363,7 @@ def test_equipe_normal_termina_sozinha_antes_do_teto(tmp_path):
     assert resultado.stopped_reason == STOP_COMPLETED
     # dev fala primeiro, qa drena ainda na MESMA rodada e ninguém fica pendente
     assert resultado.rounds == 1
-    assert ROUND_CEILING >= 10
+    assert ROUND_CEILING is None
     assert equipe.bus.has_pending() is False
 
 

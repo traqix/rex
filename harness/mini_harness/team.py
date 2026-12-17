@@ -32,12 +32,14 @@ from .workspace import MAX_RESULT_CHARS, Workspace
 STOP_COMPLETED = "completed"
 STOP_MAX_ROUNDS = "max_rounds"
 STOP_ROUND_CEILING = "round_ceiling"
+STOP_TEAM_STAGNATED = "team_stagnated"
+TEAM_STAGNATION_LIMIT = 10
 
 # Teto de segurança de rodadas: vale quando `max_rounds` é None ("sem limite",
 # que é o padrão do projeto). Sem ele, dois agentes que trocam mensagens em
 # ping-pong (ou um agente que manda mensagem para si mesmo) rodam para sempre:
 # a cada rodada alguém tem mensagem não lida e o laço não fecha. 0 = sem teto.
-ROUND_CEILING = 20
+ROUND_CEILING: int | None = None
 
 # Quantas mensagens (user/assistant) da memória de cada agente são mantidas
 # entre uma mensagem do chat e outra.
@@ -150,8 +152,8 @@ class Team:
         max_rounds: Optional[int] = None,
         round_ceiling: Optional[int] = ROUND_CEILING,
         agent_max_turns: Optional[int] = None,
-        max_turn_tokens: Optional[int] = 100_000,
-        max_model_calls: int = 48,
+        max_turn_tokens: Optional[int] = None,
+        max_model_calls: Optional[int] = None,
         max_tokens: int = 8000,
         max_tool_chars: Optional[int] = None,
         tool_keep_full: int = TOOL_KEEP_FULL,
@@ -356,6 +358,7 @@ class Team:
         results: dict[str, RunResult] = {}
         stopped = STOP_MAX_ROUNDS
         round_no = 0
+        stagnant_rounds = 0
 
         while True:
             if self.max_rounds is not None and round_no >= self.max_rounds:
@@ -374,6 +377,7 @@ class Team:
 
             round_no += 1
             acted = False
+            round_progress = False
 
             for spec in self.specs:
                 agent = self.agents[spec.name]
@@ -400,10 +404,20 @@ class Team:
                 result = agent.run(prompt, prepare_context=(round_no == 1))
                 results[spec.name] = result
                 executed.extend(result.tool_calls)
+                round_progress = round_progress or bool(
+                    result.metrics.get("progress_events", 0)
+                )
 
             if not acted or not self.bus.has_pending():
                 stopped = STOP_COMPLETED
                 break
+            if round_progress:
+                stagnant_rounds = 0
+            else:
+                stagnant_rounds += 1
+                if stagnant_rounds >= TEAM_STAGNATION_LIMIT:
+                    stopped = STOP_TEAM_STAGNATED
+                    break
 
         rounds = round_no
 

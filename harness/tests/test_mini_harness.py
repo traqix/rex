@@ -528,7 +528,7 @@ def test_agente_sem_limite_de_iteracoes_por_padrao(tmp_path):
                 tool_call(f"c{indice}", "create_directory", {"path": f"d{indice}"})
             ],
         }
-        for indice in range(45)
+        for indice in range(75)
     ]
     respostas.append({"role": "assistant", "content": "terminei"})
 
@@ -538,10 +538,10 @@ def test_agente_sem_limite_de_iteracoes_por_padrao(tmp_path):
 
     assert agent.max_turns is None
     assert result.completed is True
-    assert result.turns == 46           # passou de 30: não há limite
-    assert len(llm.calls) == 46
-    assert result.tool_calls == ["create_directory"] * 45
-    assert (tmp_path / "d44").is_dir()
+    assert result.turns == 76           # passou de 60: não há teto automático
+    assert len(llm.calls) == 76
+    assert result.tool_calls == ["create_directory"] * 75
+    assert (tmp_path / "d74").is_dir()
 
 
 def test_agente_com_limite_explicito_ainda_para(tmp_path):
@@ -644,8 +644,8 @@ def test_config_le_arquivo_env(tmp_path):
     assert config.api_key == "do-arquivo"
     assert config.model == "modelo-do-arquivo"
     assert config.max_turns == 7
-    assert config.max_turn_tokens == 100_000
-    assert config.max_model_calls == 48
+    assert config.max_turn_tokens is None
+    assert config.max_model_calls is None
     assert config.workspace == tmp_path.resolve()
 
 
@@ -682,6 +682,22 @@ def test_config_max_turns_sem_limite_por_padrao(tmp_path):
         "OPENROUTER_API_KEY=x\nHARNESS_MAX_TURNS=7\n", encoding="utf-8"
     )
     assert Config.load(workspace=tmp_path, env_file=env, environ={}).max_turns == 7
+
+
+def test_orcamentos_de_tokens_e_chamadas_so_limitam_se_configurados(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("OPENROUTER_API_KEY=x\n", encoding="utf-8")
+    default = Config.load(workspace=tmp_path, env_file=env, environ={})
+    assert default.max_turn_tokens is None
+    assert default.max_model_calls is None
+
+    configured = Config.load(
+        workspace=tmp_path,
+        env_file=env,
+        environ={"HARNESS_MAX_TURN_TOKENS": "250000", "HARNESS_MAX_MODEL_CALLS": "1000"},
+    )
+    assert configured.max_turn_tokens == 250_000
+    assert configured.max_model_calls == 1_000
 
 
 def test_config_exige_api_key(tmp_path):
@@ -1346,7 +1362,7 @@ def test_releitura_em_circulo_nao_vira_turno_infinito(tmp_path):
     """
     from collections import Counter
 
-    from mini_harness.agent import MAX_TOOL_REVIVALS, STOP_STAGNATED
+    from mini_harness.agent import STOP_STAGNATED
 
     nomes = [f"f{indice}.txt" for indice in range(6)]
 
@@ -1386,12 +1402,12 @@ def test_releitura_em_circulo_nao_vira_turno_infinito(tmp_path):
 
     # 1) o turno fecha com uma explicação (parada macia), não em círculo
     assert resultado.stopped_reason == STOP_STAGNATED
-    assert "não trouxeram informação nova" in resultado.final_message
+    assert "não trouxeram dados novos" in resultado.final_message
 
     # 2) nada de reler o mesmo arquivo do disco várias vezes
     por_arquivo = Counter(execucoes)
     assert por_arquivo, "nenhuma leitura foi executada"
-    assert max(por_arquivo.values()) <= 1 + MAX_TOOL_REVIVALS
+    assert max(por_arquivo.values()) == 1
     assert set(por_arquivo) == set(nomes)
 
     # 3) e o número de voltas é finito e pequeno (antes: rodava até ser morto)
