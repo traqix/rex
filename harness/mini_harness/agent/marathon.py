@@ -43,6 +43,14 @@ def is_action(name: str, arguments: dict | None) -> bool:
     )
 
 
+def effective_limit(limit: int | None) -> int:
+    """Freio efetivo: o do agente quando informado, senão o do módulo. 0 = off."""
+    if limit is None:
+        return max(0, int(READ_MARATHON_LIMIT))
+
+    return max(0, int(limit))
+
+
 def marathon_result(
     *,
     streak: int,
@@ -51,15 +59,22 @@ def marathon_result(
     executed: list[str],
     usage: dict[str, int],
     metrics: dict[str, int],
+    limit: int | None = None,
 ) -> RunResult | None:
-    """`RunResult` de parada quando a maratona de leitura estourou."""
-    if not READ_MARATHON_LIMIT or streak < READ_MARATHON_LIMIT:
+    """`RunResult` de parada quando a maratona de leitura estourou.
+
+    `limit` é o freio do agente (`Agent.read_marathon_limit`, vindo de
+    `HARNESS_READ_MARATHON_LIMIT`); None usa a constante do módulo. 0 desliga.
+    """
+    limite = effective_limit(limit)
+
+    if not limite or streak < limite:
         return None
 
     return RunResult(
         turns=turns,
         final_message=_with_note(
-            last_text, READ_MARATHON_MESSAGE.format(limit=READ_MARATHON_LIMIT)
+            last_text, READ_MARATHON_MESSAGE.format(limit=limite)
         ),
         stopped_reason=STOP_READ_MARATHON,
         tool_calls=executed,

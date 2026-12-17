@@ -30,6 +30,7 @@ class Agent(AgentContextMixin, AgentReadMixin, AgentTurnMixin):
         deadline: float | None = None,
         stagnation_limit: int | None = STAGNATION_LIMIT,
         turn_ceiling: int | None = TURN_CEILING,
+        read_marathon_limit: int | None = READ_MARATHON_LIMIT,
         max_turn_tokens: int | None = None,
         max_model_calls: int | None = None,
         context_builder: Optional[Callable[[str], Any]] = None,
@@ -61,6 +62,13 @@ class Agent(AgentContextMixin, AgentReadMixin, AgentTurnMixin):
         self.stagnation_limit = max(0, int(stagnation_limit or 0))
         # Teto de voltas quando `max_turns` é None (0 = sem teto).
         self.turn_ceiling = max(0, int(turn_ceiling or 0))
+        # Freio da maratona de leitura (ver `marathon`): voltas SEGUIDAS só
+        # lendo/buscando. None = usa `READ_MARATHON_LIMIT`; 0 = desligado.
+        self.read_marathon_limit = (
+            READ_MARATHON_LIMIT
+            if read_marathon_limit is None
+            else max(0, int(read_marathon_limit))
+        )
         self.max_turn_tokens = (
             int(max_turn_tokens) if max_turn_tokens and int(max_turn_tokens) > 0 else None
         )

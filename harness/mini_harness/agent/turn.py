@@ -570,6 +570,7 @@ class AgentTurnMixin:
                 executed=executed,
                 usage=usage,
                 metrics=metrics,
+                limit=self.read_marathon_limit,
             )
 
             if parada is not None:

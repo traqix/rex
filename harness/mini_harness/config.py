@@ -9,6 +9,8 @@ from typing import Mapping
 
 from dotenv import dotenv_values
 
+from .agent.constants import READ_MARATHON_LIMIT
+
 DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash-1214"
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 
@@ -120,6 +122,9 @@ class Config:
     max_tool_chars: int = 16000  # quanto de um resultado de ferramenta entra no contexto
     tool_keep_full: int = 4      # quantos resultados de ferramenta ficam inteiros
     context_budget: int = 600_000  # teto de chars do contexto do turno (0 = sem teto)
+    # Voltas SEGUIDAS só lendo/buscando antes de fechar o turno
+    # (`READ_MARATHON_LIMIT`); 0 = desligado.
+    read_marathon_limit: int = READ_MARATHON_LIMIT
     auto_approve: bool = False
 
     @classmethod
@@ -186,6 +191,12 @@ class Config:
             max_tool_chars=_as_int(values, "HARNESS_MAX_TOOL_CHARS", 16000),
             tool_keep_full=_as_int(values, "HARNESS_TOOL_KEEP_FULL", 4),
             context_budget=_as_int(values, "HARNESS_CONTEXT_BUDGET", 600_000),
+            read_marathon_limit=max(
+                0,
+                _as_int(
+                    values, "HARNESS_READ_MARATHON_LIMIT", READ_MARATHON_LIMIT
+                ),
+            ),
             auto_approve=_as_bool(values, "HARNESS_AUTO_APPROVE", False),
         )
 
