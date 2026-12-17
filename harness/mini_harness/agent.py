@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -171,7 +172,12 @@ Sistema: {_platform_label()}. Terminal: PowerShell.
 
 FERRAMENTAS: list_files, create_directory, read_file(offset/limit), read_files,
 search_text(pattern, path, context), project_map, search_symbols, read_symbol,
-write_file, edit_file, batch, run_command.
+inspect_code(query), write_file, edit_file, batch, run_command.
+
+CONTEXTO LOCAL: o Harness pode anexar resultados determinÃ­sticos do Ã­ndice
+AST, caminhos/linhas explÃ­citos e busca lexical antes da primeira chamada.
+Trate isso como evidÃªncia com origem indicada; busque mais sÃ³ quando faltar
+informaÃ§Ã£o para a tarefa.
 
 ECONOMIA (cada ida ao modelo reenvia TODO o contexto — picotar uma operação
 por linha é o que estoura crédito e tempo):
@@ -257,6 +263,7 @@ class RunResult:
     stopped_reason: str
     tool_calls: list[str] = field(default_factory=list)
     usage: dict[str, int] = field(default_factory=dict)
+    metrics: dict[str, int] = field(default_factory=dict)
 
     @property
     def completed(self) -> bool:
@@ -280,6 +287,7 @@ class Agent:
         deadline: float | None = None,
         stagnation_limit: int | None = STAGNATION_LIMIT,
         turn_ceiling: int | None = TURN_CEILING,
+        context_builder: Optional[Callable[[str], Any]] = None,
         on_assistant: Optional[OnAssistant] = None,
         on_tool_result: Optional[OnToolResult] = None,
         on_error: Optional[OnError] = None,
@@ -308,6 +316,7 @@ class Agent:
         self.stagnation_limit = max(0, int(stagnation_limit or 0))
         # Teto de voltas quando `max_turns` é None (0 = sem teto).
         self.turn_ceiling = max(0, int(turn_ceiling or 0))
+        self.context_builder = context_builder
         self.on_assistant = on_assistant
         self.on_tool_result = on_tool_result
         self.on_error = on_error
@@ -535,11 +544,147 @@ class Agent:
 
         return template.format(name=name)
 
-    def run(self, user_message: str) -> RunResult:
+    @staticmethod
+    def _record_metrics(
+        name: str,
+        arguments: dict[str, Any],
+        result: str,
+        metrics: dict[str, int],
+        coverage: dict[str, list[tuple[int, int]]],
+        *,
+        include_output_chars: bool = True,
+    ) -> int | None:
+        if include_output_chars:
+            metrics["tool_output_chars"] += len(result)
+        if result.startswith(("Você já chamou", "Você já releu", "Resultado idêntico", "[resultado antigo")):
+            return 0
+        if name == "batch":
+            calls = arguments.get("calls")
+            if isinstance(calls, list):
+                blocks = list(re.finditer(r"(?m)^\[(\d+)\] ([^\r\n]+) \u2192\n", result))
+                for block_index, match in enumerate(blocks):
+                    call_index = int(match.group(1)) - 1
+                    if not 0 <= call_index < len(calls) or not isinstance(calls[call_index], dict):
+                        continue
+                    item = calls[call_index]
+                    inner_name = str(item.get("tool") or "")
+                    inner_args = item.get("args")
+                    if not isinstance(inner_args, dict):
+                        inner_args = {}
+                    end = blocks[block_index + 1].start() if block_index + 1 < len(blocks) else len(result)
+                    inner_result = result[match.end():end].rstrip()
+                    Agent._record_metrics(
+                        inner_name,
+                        inner_args,
+                        inner_result,
+                        metrics,
+                        coverage,
+                        include_output_chars=False,
+                    )
+            return None
+        if name in {"search_text", "search_symbols", "project_map", "inspect_code"}:
+            metrics["search_requests"] += 1
+
+        ranges: list[tuple[str, int, int]] = []
+        if name == "read_file":
+            path = str(arguments.get("path") or "")
+            header = re.search(r"\[([^\]]+): linhas (\d+)-(\d+) de (\d+)\]", result)
+            if header:
+                ranges.append((header.group(1).replace("\\", "/"), int(header.group(2)), int(header.group(3))))
+            elif path and not result.lower().startswith(("arquivo n\u00e3o encontrado", "arquivo excede", "arquivo vazio")):
+                ranges.append((path.replace("\\", "/"), 1, max(1, len(result.splitlines()))))
+        elif name == "read_files":
+            ranges.extend(
+                (match.group(1).replace("\\", "/"), int(match.group(2)), int(match.group(3)))
+                for match in re.finditer(r"\[([^\]]+): linhas (\d+)-(\d+) de (\d+)\]", result)
+            )
+        elif name in {"read_symbol", "inspect_code"}:
+            ranges.extend(
+                (match.group(1).replace("\\", "/"), int(match.group(2)), int(match.group(3)))
+                for match in re.finditer(r"--- ([^\r\n:]+):(\d+)-(\d+) ---", result)
+            )
+        elif name == "search_text":
+            hits: dict[str, set[int]] = {}
+            for match in re.finditer(r"(?:^|\n)([^\r\n:]+):(\d+):", result):
+                hits.setdefault(match.group(1).replace("\\", "/"), set()).add(int(match.group(2)))
+            ranges.extend((path, line, line) for path, lines in hits.items() for line in lines)
+
+        if not ranges:
+            return 0 if name == "search_text" and result.lower().startswith("nenhuma ocorr") else None
+        metrics["read_requests"] += 1
+        new_lines = 0
+        for path, start, end in ranges:
+            if end < start:
+                continue
+            metrics["read_lines_requested"] += end - start + 1
+            existing = coverage.setdefault(path, [])
+            overlap = 0
+            for old_start, old_end in existing:
+                overlap += max(0, min(end, old_end) - max(start, old_start) + 1)
+            overlap = min(end - start + 1, overlap)
+            metrics["read_lines_overlap"] += overlap
+            new_for_range = end - start + 1 - overlap
+            metrics["read_lines_unique"] += new_for_range
+            new_lines += new_for_range
+            merged: list[tuple[int, int]] = []
+            for old_start, old_end in sorted([*existing, (start, end)]):
+                if merged and old_start <= merged[-1][1] + 1:
+                    merged[-1] = (merged[-1][0], max(merged[-1][1], old_end))
+                else:
+                    merged.append((old_start, old_end))
+            coverage[path] = merged
+        return new_lines
+
+    def run(self, user_message: str, *, prepare_context: bool = True) -> RunResult:
         text = (user_message or "").strip()
 
         if not text:
             raise ValueError("Mensagem do usuário vazia.")
+
+        # Restore the base prompt before each turn so retrieval from an older
+        # task cannot leak into the next task's context.
+        if self.messages and self.messages[0].get("role") == "system":
+            self.messages[0]["content"] = self.system_prompt
+
+        metrics: dict[str, int] = {
+            "llm_calls": 0,
+            "tool_calls": 0,
+            "tool_executions": 0,
+            "tool_cache_hits": 0,
+            "tool_repeats_blocked": 0,
+            "read_requests": 0,
+            "read_lines_requested": 0,
+            "read_lines_unique": 0,
+            "read_lines_overlap": 0,
+            "search_requests": 0,
+            "tool_output_chars": 0,
+            "context_chars": 0,
+            "context_files": 0,
+            "context_symbols": 0,
+            "context_search_hits": 0,
+            "index_files_parsed": 0,
+        }
+        read_coverage: dict[str, list[tuple[int, int]]] = {}
+        if prepare_context and self.context_builder is not None:
+            try:
+                pack = self.context_builder(text)
+                context = str(getattr(pack, "text", pack) or "").strip()
+                if context:
+                    self.messages[0]["content"] += "\n\n" + context
+                    metrics["context_chars"] = len(context)
+                    metrics["context_files"] = len(getattr(pack, "files", ()) or ())
+                    metrics["context_symbols"] = len(getattr(pack, "symbols", ()) or ())
+                    metrics["context_search_hits"] = int(
+                        getattr(pack, "search_hits", 0) or 0
+                    )
+                    metrics["index_files_parsed"] = int(
+                        getattr(pack, "index_files_parsed", 0) or 0
+                    )
+            except Exception as exc:
+                # A local index failure must not prevent the LLM from helping.
+                self.messages[0]["content"] += (
+                    f"\n\nContexto local indispon\u00edvel nesta tarefa: {exc}"
+                )
 
         self.messages.append({"role": "user", "content": text})
         # O turno começa aqui: o que veio antes é histórico (não é compactado
@@ -582,6 +727,7 @@ class Agent:
                     stopped_reason=STOP_MAX_TURNS,
                     tool_calls=executed,
                     usage=usage,
+                    metrics=metrics,
                 )
 
             # Sem `max_turns` explícito, o teto de segurança encerra o turno
@@ -601,6 +747,7 @@ class Agent:
                     stopped_reason=STOP_TURN_CEILING,
                     tool_calls=executed,
                     usage=usage,
+                    metrics=metrics,
                 )
 
             # Prazo do turno: melhor fechar com resposta do que ser morto pelo
@@ -612,9 +759,11 @@ class Agent:
                     stopped_reason=STOP_DEADLINE,
                     tool_calls=executed,
                     usage=usage,
+                    metrics=metrics,
                 )
 
             turn += 1
+            metrics["llm_calls"] += 1
 
             if self.on_iteration:
                 try:
@@ -635,6 +784,7 @@ class Agent:
                     stopped_reason=STOP_LLM_ERROR,
                     tool_calls=executed,
                     usage=usage,
+                    metrics=metrics,
                 )
 
             add_usage(message)
@@ -648,6 +798,7 @@ class Agent:
                     self.on_assistant(content)
 
             calls = message.get("tool_calls") or []
+            metrics["tool_calls"] += len(calls)
             if not calls:
                 return RunResult(
                     turns=turn,
@@ -655,6 +806,7 @@ class Agent:
                     stopped_reason=STOP_COMPLETED,
                     tool_calls=executed,
                     usage=usage,
+                    metrics=metrics,
                 )
 
             # Uma volta sem NENHUMA informação nova é uma volta perdida
@@ -672,12 +824,13 @@ class Agent:
             for call in calls:
                 call_id, name, raw_arguments = self._read_call(call)
                 arguments, parse_error = self._parse_arguments(raw_arguments)
+                result_is_novel = False
 
                 if parse_error:
                     # O erro de JSON é informação nova: o modelo precisa dele
                     # para corrigir a chamada seguinte.
                     result = f"Argumentos inválidos (JSON): {parse_error}"
-                    sem_novidade = False
+                    result_is_novel = True
                 else:
                     chave = (name, json.dumps(arguments, sort_keys=True, default=str))
                     # O resultado dessa chamada já saiu do contexto (virou
@@ -692,6 +845,7 @@ class Agent:
                         result = self._loop_notice(
                             "repetido", name, arguments, REPEAT_TOOL_MESSAGE
                         )
+                        metrics["tool_repeats_blocked"] += 1
                     elif revivendo and ja_revivido:
                         # Releitura em círculo: o resultado já saiu do
                         # contexto uma vez e voltar a lê-lo não acrescenta
@@ -699,6 +853,7 @@ class Agent:
                         result = self._loop_notice(
                             "releitura", name, arguments, STALE_TOOL_MESSAGE
                         )
+                        metrics["tool_repeats_blocked"] += 1
                     elif revivendo and chave in self._result_cache:
                         # Rever NÃO é reexecutar: o texto volta do cache (o
                         # mesmo que saiu do contexto) e a ferramenta não roda
@@ -711,7 +866,7 @@ class Agent:
                         seen_calls.add(chave)
                         self._call_keys[call_id] = chave
                         result = self._result_cache[chave]
-                        sem_novidade = False
+                        metrics["tool_cache_hits"] += 1
 
                         # Nada foi executado: quem olha o chat precisa ver que
                         # o texto voltou da memória, e não de uma nova leitura.
@@ -735,6 +890,12 @@ class Agent:
                                 pass
 
                         result = self.toolbox.execute(name, arguments)
+                        batch_calls = arguments.get("calls") if name == "batch" else None
+                        metrics["tool_executions"] += (
+                            sum(isinstance(item, dict) and item.get("tool") != "batch" for item in batch_calls)
+                            if isinstance(batch_calls, list)
+                            else 1
+                        )
 
                         texto = str(result)
                         digest = hashlib.sha1(
@@ -751,11 +912,22 @@ class Agent:
                             result = self._loop_notice(
                                 "duplicado", name, arguments, DUPLICATE_RESULT_MESSAGE
                             )
+                            metrics["tool_repeats_blocked"] += 1
                         else:
                             seen_results[digest] = name
-                            sem_novidade = False
+                            result_is_novel = True
 
                 executed.append(name)
+                new_lines = self._record_metrics(
+                    name, arguments, str(result), metrics, read_coverage
+                )
+                if result_is_novel:
+                    if name in {"read_file", "read_files", "read_symbol", "search_text"}:
+                        no_matches = str(result).lower().startswith("nenhuma ocorr")
+                        if (new_lines is None and not no_matches) or (new_lines or 0) > 0:
+                            sem_novidade = False
+                    else:
+                        sem_novidade = False
 
                 if self.on_tool_result:
                     self.on_tool_result(name, result)
@@ -788,6 +960,7 @@ class Agent:
                     stopped_reason=STOP_STAGNATED,
                     tool_calls=executed,
                     usage=usage,
+                    metrics=metrics,
                 )
 
     # ------------------------------------------------------------------

@@ -27,6 +27,7 @@ from typing import IO, Any
 
 from ..agent import SOFT_STOPS, Agent, brief, build_system_prompt, notice_kind
 from ..bus import Channel
+from ..codeindex import ProjectIndex
 from ..config import Config
 from ..llm import OpenRouterLLM
 from ..shell import DENIED_AUTO_OFF, DENIED_DANGEROUS, Shell
@@ -410,6 +411,7 @@ class Runner:
     ) -> None:
         self.workspace_root = Path(workspace).resolve()
         self.config = config
+        self.symbol_index = ProjectIndex(self.workspace_root)
         self.plugin_path = Path(plugin_path).resolve()
         self.plugin = load_plugin(self.plugin_path)
         self.fake_llm = fake_llm
@@ -578,6 +580,7 @@ class Runner:
             histories=job.get("histories") or {},
             history_limit=self.config.history_limit,
             on_progress=progress,
+            symbol_index=self.symbol_index,
         )
 
         previous_last_id = channel.last_id
@@ -626,6 +629,7 @@ class Runner:
             "channel_state": channel.to_state(),
             "histories": result.histories,
             "usage": usage,
+            "metrics": result.metrics,
             "error": error_text,
             "worker_pid": os.getpid(),
         }
@@ -662,7 +666,12 @@ class Runner:
             deny_message=deny_message,
         )
 
-        toolbox = ToolBox(workspace, shell, allowed=self.allowed_tools())
+        toolbox = ToolBox(
+            workspace,
+            shell,
+            allowed=self.allowed_tools(),
+            symbol_index=self.symbol_index,
+        )
 
         def on_tool_result(name: str, result: str) -> None:
             progress.tool_done(name, result)
@@ -684,6 +693,7 @@ class Runner:
             tool_keep_full=self.config.tool_keep_full,
             context_budget=self.config.context_budget,
             deadline=turn_deadline(self.config.turn_timeout),
+            context_builder=toolbox.build_context,
             on_tool_result=on_tool_result,
             on_iteration=progress.iteration,
             on_tool_call=progress.tool_start,
@@ -710,6 +720,7 @@ class Runner:
             "reply": result.final_message,
             "events": events,
             "usage": result.usage,
+            "metrics": result.metrics,
             "stopped_reason": result.stopped_reason,
             "error": None if ok else self._error_text(result),
             "worker_pid": os.getpid(),

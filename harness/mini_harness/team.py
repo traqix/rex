@@ -23,6 +23,7 @@ from .agent import (
     build_system_prompt,
 )
 from .bus import Channel, Message
+from .codeindex import ProjectIndex
 from .history import slide_in_blocks
 from .shell import Shell
 from .tools import ToolBox
@@ -121,6 +122,7 @@ class TeamResult:
     messages: list[Message] = field(default_factory=list)
     results: dict[str, RunResult] = field(default_factory=dict)
     histories: dict[str, list[dict[str, str]]] = field(default_factory=dict)
+    metrics: dict[str, int] = field(default_factory=dict)
 
     @property
     def completed(self) -> bool:
@@ -158,6 +160,7 @@ class Team:
         histories: Optional[dict[str, list[dict[str, str]]]] = None,
         history_limit: int = MAX_AGENT_HISTORY,
         on_progress: Any = None,
+        symbol_index: ProjectIndex | None = None,
     ) -> None:
         self.specs = tuple(specs)
 
@@ -178,6 +181,7 @@ class Team:
                 int(max_tool_chars) if max_tool_chars else MAX_RESULT_CHARS
             ),
         )
+        self.symbol_index = symbol_index or ProjectIndex(self.workspace.root)
         self.shell = Shell(
             self.workspace, authorize=approver, deny_message=deny_message
         )
@@ -212,6 +216,7 @@ class Team:
                 self.shell,
                 bus=self.bus,
                 agent_name=spec.name,
+                symbol_index=self.symbol_index,
             )
 
             agent = Agent(
@@ -224,6 +229,7 @@ class Team:
                 tool_keep_full=tool_keep_full,
                 context_budget=context_budget,
                 deadline=deadline,
+                context_builder=toolbox.build_context,
                 on_assistant=self._printer(spec.name),
                 on_tool_result=self._tool_reporter(spec.name),
                 on_iteration=self._progress_reporter(spec.name, "iteration"),
@@ -387,7 +393,7 @@ class Team:
                     except Exception:  # progresso nunca derruba o turno
                         pass
 
-                result = agent.run(prompt)
+                result = agent.run(prompt, prepare_context=(round_no == 1))
                 results[spec.name] = result
                 executed.extend(result.tool_calls)
 
@@ -403,6 +409,10 @@ class Team:
             )
             for spec in self.specs
         }
+        metrics: dict[str, int] = {}
+        for result in results.values():
+            for key, value in result.metrics.items():
+                metrics[key] = metrics.get(key, 0) + value
 
         return TeamResult(
             task=task,
@@ -411,4 +421,5 @@ class Team:
             messages=self.bus.history(),
             results=results,
             histories=histories,
+            metrics=metrics,
         )

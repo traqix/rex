@@ -224,6 +224,7 @@ def build_agent(
         max_tool_chars=config.max_tool_chars,
         tool_keep_full=config.tool_keep_full,
         context_budget=config.context_budget,
+        context_builder=toolbox.build_context,
         on_assistant=on_assistant,
         on_tool_result=on_tool_result,
         on_tool_skip=on_tool_skip,
@@ -311,6 +312,15 @@ def repl(
             continue
 
         result = agent.run(text)
+
+        if result.metrics:
+            out(
+                f"  [harness] LLM {result.metrics.get('llm_calls', 0)} chamadas; "
+                f"leituras {result.metrics.get('read_requests', 0)}; "
+                f"linhas novas {result.metrics.get('read_lines_unique', 0)}, "
+                f"sobrepostas {result.metrics.get('read_lines_overlap', 0)}; "
+                f"contexto inicial {result.metrics.get('context_chars', 0)} chars"
+            )
 
         if result.stopped_reason == STOP_MAX_TURNS:
             out(

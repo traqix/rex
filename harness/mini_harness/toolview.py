@@ -22,6 +22,7 @@ TOOL_VERB_NOW: dict[str, str] = {
     "search_text": "buscando",
     "search_symbols": "procurando símbolo",
     "read_symbol": "lendo símbolo",
+    "inspect_code": "inspecionando código",
     "project_map": "mapeando",
     "write_file": "escrevendo",
     "edit_file": "editando",
@@ -39,6 +40,7 @@ TOOL_VERB_DONE: dict[str, str] = {
     "search_text": "buscou",
     "search_symbols": "procurou símbolo",
     "read_symbol": "leu o símbolo",
+    "inspect_code": "inspecionou código",
     "project_map": "mapeou",
     "write_file": "escreveu",
     "edit_file": "editou",
@@ -201,6 +203,9 @@ def tool_target(
 
     if name == "read_symbol":
         return _curto(_texto(args, "name"))
+
+    if name == "inspect_code":
+        return _curto(_texto(args, "query"))
 
     if name == "project_map":
         return _curto(_texto(args, "path") or ".")

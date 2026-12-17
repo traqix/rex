@@ -507,10 +507,11 @@ def create_app(
                         _log_preview(event.get("result")),
                     )
             logger.info(
-                "SESSAO %s turno ok em %.1fs | usage=%s",
+                "SESSAO %s turno ok em %.1fs | usage=%s metrics=%s",
                 session_id,
                 time.time() - inicio,
                 result.get("usage") or {},
+                result.get("metrics") or {},
             )
 
         return {
@@ -518,6 +519,7 @@ def create_app(
             "reply": reply,
             "events": events,
             "usage": result.get("usage") or {},
+            "metrics": result.get("metrics") or {},
             "stopped_reason": result.get("stopped_reason"),
             "worker_pid": worker.get("pid"),
         }

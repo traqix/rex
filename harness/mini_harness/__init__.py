@@ -18,6 +18,7 @@ from .agent import Agent, RunResult, build_system_prompt
 from .bus import ALL, Channel, ChannelError, Message
 from .config import Config, ConfigError
 from .llm import LLMError, OpenRouterLLM
+from .retrieval import ContextPack, ContextPlanner
 from .shell import CommandResult, Shell, is_dangerous
 from .team import AgentSpec, Team, TeamResult, team_system_prompt
 from .tools import BUS_TOOL_NAMES, TOOL_NAMES, ToolBox
@@ -33,6 +34,8 @@ __all__ = [
     "CommandResult",
     "Config",
     "ConfigError",
+    "ContextPack",
+    "ContextPlanner",
     "LLMError",
     "Message",
     "OpenRouterLLM",

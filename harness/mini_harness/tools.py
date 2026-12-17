@@ -11,6 +11,7 @@ from typing import Any, Callable, Iterable
 from .bus import Channel, ChannelError
 from .codeindex import ProjectIndex
 from .projectmap import DEFAULT_MAP_CHARS, project_map_text
+from .retrieval import ContextPack, ContextPlanner
 from .shell import Shell
 from .symbolcontext import read_symbol_context, search_symbols_text
 from .workspace import Workspace, WorkspaceError
@@ -119,6 +120,17 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
             "max_chars": {"type": "integer"},
         },
         ["name"],
+    ),
+    _spec(
+        "inspect_code",
+        "Localiza um pedido no c\u00f3digo e devolve, numa s\u00f3 opera\u00e7\u00e3o, s\u00edmbolos, "
+        "fun\u00e7\u00f5es aninhadas, depend\u00eancias, linhas relevantes e testes prov\u00e1veis. "
+        "Use quando a busca exigir mais de uma etapa.",
+        {
+            "query": {"type": "string", "description": "S\u00edmbolo, identificador, arquivo, erro ou stack trace."},
+            "max_chars": {"type": "integer", "description": "Or\u00e7amento da resposta local."},
+        },
+        ["query"],
     ),
     _spec(
         "read_files",
@@ -249,6 +261,7 @@ class ToolBox:
         allowed: Iterable[str] | None = None,
         bus: Channel | None = None,
         agent_name: str | None = None,
+        symbol_index: ProjectIndex | None = None,
     ) -> None:
         self.workspace = workspace
         self.shell = shell
@@ -260,7 +273,8 @@ class ToolBox:
         self._last_command: dict[str, str] = {}
 
         # Índice de símbolos (AST): criado na primeira ferramenta de código.
-        self._symbol_index: ProjectIndex | None = None
+        self._symbol_index: ProjectIndex | None = symbol_index
+        self._context_planner: ContextPlanner | None = None
 
         self._handlers: dict[str, Callable[..., str]] = {
             "list_files": lambda path=".", recursive=False, pattern=None: (
@@ -291,6 +305,7 @@ class ToolBox:
             "project_map": self._project_map,
             "search_symbols": self._search_symbols,
             "read_symbol": self._read_symbol,
+            "inspect_code": self._inspect_code,
         }
 
         if bus is not None and agent_name:
@@ -321,6 +336,33 @@ class ToolBox:
         self._symbol_index.refresh()
 
         return self._symbol_index
+
+    def build_context(self, query: str) -> ContextPack:
+        """Prepare relevant local code before spending an LLM iteration."""
+        if self._context_planner is None:
+            self._context_planner = ContextPlanner(
+                self.workspace,
+                self._index(),
+                max_chars=min(6_000, self.workspace.max_result_chars),
+            )
+        return self._context_planner.prepare(query)
+
+    def _inspect_code(self, query: str, max_chars: int | None = None) -> str:
+        if self._context_planner is None:
+            self._context_planner = ContextPlanner(
+                self.workspace,
+                self._index(),
+                max_chars=min(6_000, self.workspace.max_result_chars),
+            )
+        planner = self._context_planner
+        if max_chars is not None:
+            planner = ContextPlanner(
+                self.workspace,
+                self._index(),
+                max_chars=max(1_000, min(int(max_chars), self.workspace.max_result_chars)),
+            )
+        pack = planner.prepare(query)
+        return pack.text or "Nenhum contexto local espec\u00edfico encontrado. Use search_text ou read_file com um caminho/termo mais preciso."
 
     def _project_map(self, path: str | None = None, max_chars: int | None = None) -> str:
         return project_map_text(

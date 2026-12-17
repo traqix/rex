@@ -693,6 +693,21 @@ def chat_repl(
                     f" / completion {usage.get('completion_tokens', 0)})"
                 )
 
+            metrics = result.get("metrics") or {}
+            if metrics:
+                out(
+                    f"  [harness] LLM {metrics.get('llm_calls', 0)} chamadas; "
+                    f"ferramentas {metrics.get('tool_calls', 0)} pedidas/"
+                    f"{metrics.get('tool_executions', 0)} executadas; "
+                    f"leituras {metrics.get('read_requests', 0)}; "
+                    f"linhas pedidas {metrics.get('read_lines_requested', 0)}, "
+                    f"linhas novas {metrics.get('read_lines_unique', 0)}, "
+                    f"sobrepostas {metrics.get('read_lines_overlap', 0)}; "
+                    f"contexto inicial {metrics.get('context_chars', 0)} chars "
+                    f"({metrics.get('context_symbols', 0)} s\u00edmbolos, "
+                    f"{metrics.get('context_files', 0)} arquivos)"
+                )
+
             out("\n" + (result.get("reply") or "(resposta vazia)"))
 
         except ServiceError as exc:
