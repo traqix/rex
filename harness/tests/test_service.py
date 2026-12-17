@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -27,6 +28,7 @@ from mini_harness.service.manager import (
     WorkerCancelled,
     WorkerError,
     WorkerManager,
+    WorkerPool,
     WorkerTimeout,
     reload_when_idle,
     scan_paths,
@@ -1616,6 +1618,64 @@ def test_chat_repl_comandos_de_modo_sessao_e_uso():
     assert any("turno em andamento há 3.0s" in linha for linha in printed)
 
 
+@pytest.mark.skipif(shutil.which("git") is None, reason="git não instalado")
+def test_git_summary_mostra_branch_e_estado(tmp_path):
+    from mini_harness.client import git_summary
+
+    assert git_summary(None) == ""
+    assert git_summary(tmp_path) == ""  # não é repositório git
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    for comando in (
+        ["git", "init", "-q"],
+        ["git", "config", "user.email", "agente@exemplo.com"],
+        ["git", "config", "user.name", "Agente"],
+    ):
+        subprocess.run(comando, cwd=str(repo), check=True)
+
+    (repo / "a.txt").write_text("x", encoding="utf-8")
+    assert "alteração" in git_summary(repo)
+
+    subprocess.run(["git", "add", "a.txt"], cwd=str(repo), check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=str(repo), check=True)
+    assert git_summary(repo).endswith("limpo")
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git não instalado")
+def test_chat_repl_mostra_workspace_e_git_no_banner(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=str(repo), check=True)
+
+    class Stub:
+        url = "http://stub"
+
+        def create_session(self) -> str:
+            return "s1"
+
+        def status(self):
+            return {
+                "alive": True,
+                "pid": 1,
+                "reloads": 0,
+                "service_uptime": 1.0,
+                "workspace": str(repo),
+            }
+
+    printed: list[str] = []
+    entradas = iter(["/exit"])
+
+    code = chat_repl(Stub(), read=lambda prompt: next(entradas), out=printed.append)
+
+    assert code == 0
+    linhas = [linha for linha in printed if linha.startswith("Workspace:")]
+    assert linhas, printed
+    assert str(repo) in linhas[0]
+    assert "(git:" in linhas[0]
+
+
 def test_chat_repl_ctrl_c_no_turno_cancela_e_continua():
     class Stub:
         def __init__(self) -> None:
@@ -1652,6 +1712,24 @@ def test_chat_repl_ctrl_c_no_turno_cancela_e_continua():
     assert any("agora sim" in linha for linha in printed)
 
 
+@pytest.mark.parametrize("script", ["agent.py", "client.py", "team.py", "service.py"])
+def test_entrypoints_respondem_version(script):
+    import mini_harness
+
+    process = subprocess.run(
+        [sys.executable, script, "--version"],
+        cwd=str(HARNESS_DIR),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+    )
+
+    assert process.returncode == 0, process.stderr
+    assert mini_harness.__version__ in (process.stdout + process.stderr)
+
+
 def test_service_entry_argv_e_parser():
     import service
 
@@ -1665,6 +1743,155 @@ def test_service_entry_argv_e_parser():
     assert args.max_turns is None
     assert args.turn_timeout is None
     assert args.sessions_dir is None
+    assert args.workers == 1
+
+
+# ----------------------------------------------------------------------
+# Concorrência por sessão (WorkerPool, --workers N)
+# ----------------------------------------------------------------------
+
+def _pool(tmp_path, sleep: float, workers: int = 2) -> WorkerPool:
+    pool = WorkerPool(
+        worker_argv(tmp_path, _slow_plugin(tmp_path, sleep), llm="plugin"),
+        cwd=HARNESS_DIR,
+        workers=workers,
+        start_timeout=30,
+        call_timeout=30,
+    )
+    pool.start()
+    return pool
+
+
+def test_pool_dois_workers_rodam_turnos_em_paralelo(tmp_path):
+    pool = _pool(tmp_path, 1.2)
+
+    try:
+        status = pool.status()
+
+        assert status["max_workers"] == 2
+        assert status["alive"] is True
+        assert len({worker["pid"] for worker in status["workers"]}) == 2
+
+        resultados: dict = {}
+
+        def rodar(chave: str, sessao: str) -> None:
+            try:
+                resultados[chave] = pool.call(job("demore", "lento", session=sessao))
+            except Exception as exc:  # pragma: no cover - diagnóstico
+                resultados[chave] = exc
+
+        threads = [
+            threading.Thread(target=rodar, args=("a", "s1"), daemon=True),
+            threading.Thread(target=rodar, args=("b", "s2"), daemon=True),
+        ]
+        inicio = time.time()
+
+        for thread in threads:
+            thread.start()
+
+        for thread in threads:
+            thread.join(timeout=40)
+
+        duracao = time.time() - inicio
+
+        assert resultados["a"]["reply"] == "devagar"
+        assert resultados["b"]["reply"] == "devagar"
+        # em paralelo fica ~1.2s + folga; serializado passaria de 2.4s
+        assert duracao < 2.2, duracao
+        assert pool.status()["job"] is None
+    finally:
+        pool.stop()
+
+
+def test_pool_cancel_cancela_so_a_sessao_certa(tmp_path):
+    pool = _pool(tmp_path, 2.5)
+
+    try:
+        resultados: dict = {}
+
+        def rodar(chave: str, sessao: str) -> None:
+            try:
+                resultados[chave] = pool.call(job("demore", "lento", session=sessao))
+            except Exception as exc:
+                resultados[chave] = exc
+
+        threads = [
+            threading.Thread(target=rodar, args=("a", "s1"), daemon=True),
+            threading.Thread(target=rodar, args=("b", "s2"), daemon=True),
+        ]
+
+        for thread in threads:
+            thread.start()
+
+        time.sleep(0.8)
+        assert pool.status()["job"] is not None
+
+        assert pool.cancel(session_id="s1") is True
+
+        for thread in threads:
+            thread.join(timeout=40)
+
+        assert isinstance(resultados["a"], WorkerCancelled)
+        assert resultados["b"]["reply"] == "devagar"  # s2 não foi afetada
+    finally:
+        pool.stop()
+
+
+def test_pool_reload_troca_todos_os_workers(tmp_path):
+    pool = _pool(tmp_path, 0.1)
+
+    try:
+        antes = [worker["pid"] for worker in pool.status()["workers"]]
+
+        result = pool.reload()
+
+        depois = [worker["pid"] for worker in pool.status()["workers"]]
+
+        assert result.reloaded is True
+        assert result.busy is False
+        assert all(a != d for a, d in zip(antes, depois))
+        assert pool.status()["reloads"] == 2  # uma recarga por slot
+    finally:
+        pool.stop()
+
+
+def test_pool_status_agregado_e_api_expoe_workers(tmp_path):
+    pool = _pool(tmp_path, 0.1)
+
+    try:
+        client = TestClient(create_app(pool))
+
+        status = client.get("/status").json()
+        assert status["max_workers"] == 2
+        assert [worker["slot"] for worker in status["workers"]] == [0, 1]
+        assert status["job"] is None
+        assert status["workspace"] == str(pool.workspace)
+
+        assert client.get("/health").json()["status"] == "ok"
+    finally:
+        pool.stop()
+
+
+def test_kill_worker_derruba_o_worker_atual(tmp_path):
+    plugin = _slow_plugin(tmp_path, 0.1)
+    manager = WorkerManager(
+        worker_argv(tmp_path, plugin, llm="plugin"),
+        cwd=HARNESS_DIR,
+        start_timeout=30,
+        call_timeout=30,
+    )
+    manager.start()
+
+    try:
+        pid_antes = manager.status()["pid"]
+        manager.kill_worker()
+        assert manager.status()["alive"] is False
+
+        resultado = manager.call(job("depois", "lento"))
+        assert resultado["reply"] == "devagar"
+        assert manager.status()["pid"] != pid_antes
+    finally:
+        manager.stop()
 
 
 # Item #2 da revisão: /health, /status e /reload não travam durante um turno.

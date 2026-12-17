@@ -10,6 +10,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Callable, Optional
 
+from . import __version__
 from .agent import Agent, STOP_LLM_ERROR, STOP_MAX_TURNS, build_system_prompt
 from .config import Config, ConfigError, HARNESS_DIR
 from .llm import LLM, OpenRouterLLM
@@ -31,6 +32,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agent",
         description="Mini Harness: agente de programação no terminal.",
+    )
+
+    parser.add_argument(
+        "--version", action="version", version=f"mini-harness {__version__}"
     )
 
     mode = parser.add_mutually_exclusive_group()

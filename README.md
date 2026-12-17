@@ -100,7 +100,9 @@ MINI-HARNESS/
 ├─ .env                      (não versionado)
 ├─ .env.example              modelo de configuração
 ├─ .gitignore
+├─ pyproject.toml            metadados do pacote (nome/versão); versão casa com __version__
 ├─ requirements.txt          dependências com versões presas
+├─ .github/workflows/ci.yml  CI: Windows, Python 3.13, pytest + --version
 ├─ mini_code.py              original de arquivo único (referência)
 ├─ README.md
 └─ harness/
@@ -122,17 +124,17 @@ MINI-HARNESS/
    │  ├─ cli.py              argparse, logging, aprovação, REPL, console UTF-8
    │  ├─ bus.py              Canal/Message entre agentes
    │  ├─ team.py             AgentSpec, Team (rodadas), TeamResult
-   │  ├─ client.py           cliente HTTP do serviço + chat de terminal
+   │  ├─ client.py           cliente HTTP do serviço + chat de terminal (+ git_summary)
    │  └─ service/
    │     ├─ protocol.py      mensagens JSON-lines supervisor <-> worker
    │     ├─ worker.py        worker (subprocesso), Runner, FakeLLM, serve()
-   │     ├─ manager.py       WorkerManager, WorkerProcess, Watcher, scan_paths
-   │     └─ server.py        FastAPI: sessões, mensagens, status, reload
+   │     ├─ manager.py       WorkerManager, WorkerPool, WorkerProcess, Watcher, scan_paths
+   │     └─ server.py        FastAPI: sessões, mensagens, status, reload, cancel
    ├─ tests/
    │  ├─ test_mini_harness.py   72 testes
-   │  ├─ test_service.py        74 testes
+   │  ├─ test_service.py        85 testes
    │  ├─ test_team.py           40 testes
-   │  ├─ test_packaging.py       6 testes (requirements/.env.example/README)
+   │  ├─ test_packaging.py       9 testes (requirements/.env.example/README/pyproject/CI)
    │  └─ test_live.py            1 teste opcional (HARNESS_LIVE=1)
    └─ .mini-harness/         logs em tempo de execução (ignorado)
 ```
@@ -208,7 +210,9 @@ python service.py                            # 127.0.0.1:8765, vigia ligado
 python service.py --port 9000 --host 0.0.0.0
 python service.py --llm fake                 # worker simulado, sem rede/API key
 python service.py --no-watch                 # sem hot reload automático
+python service.py --workers 2                # 2 workers: sessões diferentes em paralelo
 python service.py --plugin .caminho\plugin.py --workspace .. --debounce 1.5 --interval 0.25 --log-level info
+python service.py --version                  # mini-harness 0.4.0
 ```
 
 | Opção | Padrão | Função |
@@ -220,6 +224,7 @@ python service.py --plugin .caminho\plugin.py --workspace .. --debounce 1.5 --in
 | `--debounce` | `0.75` | segundos de estabilidade antes de recarregar |
 | `--interval` | `0.25` | intervalo entre varreduras do vigia |
 | `--no-watch` | — | desliga o hot reload automático |
+| `--workers` | `1` | workers em paralelo; `1` = turnos serializados (padrão), `N` = até N turnos simultâneos |
 | `--max-turns` | do `.env` | teto de iterações por turno (`0` = sem limite) |
 | `--turn-timeout` | `HARNESS_TURN_TIMEOUT` / `600` | segundos máximos por turno |
 | `--sessions-dir` | `<workspace>/.mini-harness/sessions` | onde persistir as sessões em JSON |
@@ -242,6 +247,9 @@ python client.py --url http://127.0.0.1:9000 --auto --wait 300
 | `--model` | do serviço | modelo para os turnos desta sessão |
 | `--wait` | `120` | segundos que o cliente espera o serviço voltar (retry) |
 | `--timeout` | `900` | segundos máximos de espera por um turno |
+| `--version` | — | imprime a versão (`mini-harness 0.4.0`) e sai |
+
+O banner do cliente mostra `Serviço`, `Sessão` e `Workspace: <caminho> (git: <branch>, limpo | N alteração(ões) não commitada(s))` — o resumo do git é lido no workspace informado pelo serviço (`/status`) com `git rev-parse`/`git status`; se não for repositório (ou git ausente) a linha aparece sem o `(git: …)`. Funciona também em repositório sem commits (`symbolic-ref`).
 
 Enquanto um turno roda, o chat mostra `… trabalhando há Ns (Ctrl+C cancela)` a cada 5 s; **Ctrl+C cancela o turno no serviço** (`POST /sessions/{id}/cancel`) em vez de fechar o chat. Ao fim, se o provedor informar, aparece `· uso: X tokens (prompt A / completion B)`.
 
@@ -269,7 +277,8 @@ A sessão é criada pelo cliente ao abrir (`POST /sessions`) e vive **no serviç
 - **Sem estado**: o worker não guarda nada. O serviço envia junto de cada job o histórico do chat, o **estado do canal** (`channel_state`) e a **memória de cada agente** (`histories`), e salva de volta o que o worker devolve. É isso que faz a conversa continuar entre mensagens do chat e sobreviver ao hot reload.
 - **Descartável**: um worker novo é iniciado, precisa responder `ready` + `ping`, e só então substitui o antigo.
 - **Política de repetição**: só **morte inesperada** do worker (processo caiu no meio do turno) sobe outro e repete o job **uma** vez — e o contador `retries` em `/status` registra isso; se o worker morrer de novo, o erro sobe (não há laço). **Timeout não repete** (as ferramentas já podem ter agido): o worker travado é **morto direto** (`terminate`, sem esperar desligamento educado) e o turno vira `504` em ~`turn_timeout` s. Cancelamento nunca repete (`409`). O cliente repete apenas em `503/425/429` e em conexão recusada, avisando `[cliente] serviço ocupado/reiniciando... aguardando...`.
-- **Um turno por vez**: turnos são serializados (`_job_lock`); `status()`/`reload()` usam outro lock (`_state_lock`), curto — por isso `/health`, `/status` e `/cancel` respondem mesmo com turno longo em andamento, e o vigia espera o turno terminar antes de trocar de worker (não perde o reload).
+- **Um turno por vez (padrão)**: com `--workers 1` (padrão) os turnos são serializados por um lock de job; `status()`/`reload()` usam outro lock (`_state_lock`), curto — por isso `/health`, `/status` e `/cancel` respondem mesmo com turno longo em andamento, e o vigia espera o turno terminar antes de trocar de worker (não perde o reload).
+- **Concorrência com `--workers N` > 1 (`WorkerPool`)**: o serviço sobe N workers independentes (processo próprio cada). Cada turno pega o primeiro slot livre; se todos estiverem ocupados, espera — a concorrência é limitada por `N`. Como o worker é sem estado, qualquer slot atende qualquer sessão (duas sessões diferentes rodam turnos ao mesmo tempo). `/reload` recarrega todos os slots; `/cancel` cancela só o slot cuja sessão bate com o `session_id`; `/status` mostra `max_workers` e `workers: [{slot, pid, alive, plugin, model, job}]`. Custo: N processos (memória) e o spawn inicial de cada um.
 
 ---
 
@@ -382,7 +391,7 @@ O que **não** é recarregado: o processo do serviço (código de `server.py`/`m
 | Método | Rota | Resposta |
 |---|---|---|
 | `GET` | `/health` | `{"status": "ok" \| "degraded", "worker": {...}}` |
-| `GET` | `/status` | `alive`, `pid`, `worker_started_at`, `service_uptime`, `reloads`, `retries`, `last_reload_at`, `last_error`, `plugin`, `model`, `job` (`{"id", "elapsed"}` ou `null`) |
+| `GET` | `/status` | `alive`, `pid`, `worker_started_at`, `service_uptime`, `workspace`, `reloads`, `retries`, `last_reload_at`, `last_error`, `plugin`, `model`, `job` (`{"id", "session", "elapsed"}` ou `null`), `max_workers`, `workers` (`[{slot, pid, alive, plugin, model, job}]`) |
 | `POST` | `/reload?wait=N` | `200 {"reloaded": true, "pid": ..., "duration": ...}`; `409` com `detail` (`busy: true` se havia turno em andamento e `wait` esgotou, ou o erro do código novo) |
 | `POST` | `/sessions` | `201 {"session_id": "..."}` |
 | `GET` | `/sessions` | `{"sessions": [...]}` |
@@ -394,7 +403,7 @@ O que **não** é recarregado: o processo do serviço (código de `server.py`/`m
 
 Códigos de erro de `/messages`: `404` sessão inexistente, `422` mensagem vazia, `502` turno não concluído (o `detail` traz a causa real, ex.: `llm_error: Falha ao consultar o modelo: 401 ...`), `503` worker indisponível, `504` tempo esgotado (`HARNESS_TURN_TIMEOUT`), `409` turno cancelado.
 
-`/health` e `/status` respondem na hora mesmo com turno longo rodando — trazem também `"job": {"id", "elapsed"}` quando há turno em andamento (o `elapsed` é o que o cliente usa no heartbeat).
+`/health` e `/status` respondem na hora mesmo com turno longo rodando — trazem também `"job": {"id", "session", "elapsed"}` quando há turno em andamento (o `elapsed` é o que o cliente usa no heartbeat) e, com `--workers N`, a lista `workers` com o estado de cada slot (pid, plugin, model, job).
 
 Exemplos em PowerShell:
 
@@ -441,18 +450,23 @@ Invoke-Expression/iex, Start-Process, curl|wget | iex/powershell
 
 ```powershell
 cd C:\Users\Vaio\Downloads\MINI-HARNESS\harness
-python -m pytest -q          # 192 testes (+1 live, pulado por padrão)
+python -m pytest -q          # 206 testes (+1 live, pulado por padrão)
 python -m pytest -q tests\test_team.py
 $env:HARNESS_LIVE = "1"; python -m pytest -q -m live   # chama o OpenRouter real (gasta tokens)
 ```
 
+O CI (`.github/workflows/ci.yml`) roda a suíte em `windows-latest` com Python 3.13:
+`pip install -r requirements.txt` → `--version` nos entrypoints → `python -m pytest -q` →
+`tests/test_packaging.py`. É Windows porque `run_command` usa `powershell.exe` e há testes
+que executam PowerShell/git de verdade; o teste `live` fica fora do CI (gasta tokens).
+
 | Arquivo | Testes | Cobre |
 |---|---|---|
 | `tests/test_mini_harness.py` | 72 | workspace, toolbox, shell/política, agente (inclusive **sem limite** de iterações), config, adaptador LLM, CLI/REPL |
-| `tests/test_service.py` | 74 | protocolo, worker em memória, plugin, `WorkerManager` real (subprocesso), watcher/debounce, API via `TestClient`, hot reload fim a fim, canal persistente, uso de tokens, histórico limitado (agente, equipe e payload do job, com alinhamento), `allow_dangerous`, modelo por turno, `/health`+`/reload` sem travar em turno longo, `reload_when_idle`, **morte no meio do turno → repete 1× (`retries`)**, **morte sempre → não entra em laço**, timeout sem retry e worker morto direto, **cancelamento por sessão** (não mata turno de outra sessão; 409 e histórico intacto; sessão segue usável) e Ctrl+C no cliente, persistência das sessões em disco, heartbeat/retry do cliente, **log do serviço em arquivo (subprocesso real: início, worker, sessão, ferramenta, usage, uma linha por registro)** |
+| `tests/test_service.py` | 85 | protocolo, worker em memória, plugin, `WorkerManager` real (subprocesso), watcher/debounce, API via `TestClient`, hot reload fim a fim, canal persistente, uso de tokens, histórico limitado (agente, equipe e payload do job, com alinhamento), `allow_dangerous`, modelo por turno, `/health`+`/reload` sem travar em turno longo, `reload_when_idle`, morte no meio do turno → repete 1× (`retries`), morte sempre → não entra em laço, timeout sem retry e worker morto direto, cancelamento por sessão (não mata turno de outra; 409 e histórico intacto; sessão segue usável) e Ctrl+C no cliente, persistência das sessões em disco, heartbeat/retry do cliente, log do serviço em arquivo (subprocesso real), **pool `--workers N`: 2 workers em paralelo (tempo), cancel só na sessão certa, reload de todos os slots, status agregado via HTTP, `kill_worker`**, **`--version` nos 4 entrypoints**, **resumo de git (`git_summary`) e banner com workspace/git** |
 | `tests/test_team.py` | 40 | canal (todos/subconjunto/cursor/erros), serialização do canal, memória por agente, ferramentas de canal, orquestração de equipe, integração com worker/serviço |
 | `tests/test_live.py` | 1 | opcional (`HARNESS_LIVE=1`): 1 chamada real ao provedor + `usage` |
-| `tests/test_packaging.py` | 6 | `requirements.txt` pinado e compatível com o ambiente instalado; `.env.example` cita exatamente as variáveis do `Config` e seus padrões comentados batem com o código; README manda instalar via `requirements.txt` |
+| `tests/test_packaging.py` | 9 | `requirements.txt` pinado e compatível com o ambiente instalado; `.env.example` cita exatamente as variáveis do `Config` e seus padrões comentados batem com o código; README manda instalar via `requirements.txt`; `pyproject.toml` casa com `mini_harness.__version__` e usa as mesmas versões pinadas; `.github/workflows/ci.yml` roda a suíte no Windows com `--version` |
 
 O que é simulado e o que é real:
 
@@ -520,6 +534,8 @@ Detalhes de formato: resultados multi-linha de ferramenta são **achatados em um
 - **Worker sem estado**: sessões, canal e histórico ficam na memória do serviço.
 - **Sem autenticação** na API HTTP (pensada para `127.0.0.1`).
 - **Reload não afeta o supervisor**: mudanças em `service/server.py` e `service/manager.py` exigem reiniciar o `service.py`.
+- **Concorrência limitada pelos workers**: com `--workers N` rodam no máximo N turnos ao mesmo tempo (o resto entra em fila); cada worker é um processo a mais na memória, e os N são iniciados já no boot do serviço.
+- **Licença**: o repositório ainda não tem `LICENSE` — defina uma antes de distribuir.
 - **`TestClient`/uvicorn**: `uvicorn` e `httpx` são necessários para subir o serviço e para os testes de API.
 
 ---
@@ -534,16 +550,21 @@ python agent.py                                  # agente único (cwd = workspac
 python agent.py --auto --max-turns 0             # 0 = sem limite (padrão)
 python service.py                                # serviço + hot reload em 127.0.0.1:8765
 python service.py --llm fake                     # idem, worker simulado (sem chave)
+python service.py --workers 2                    # 2 workers: turnos em paralelo
 python client.py --auto                          # chat ligado ao serviço
 python team.py "tarefa" --agents dev,revisor     # equipe direto no terminal
 python team.py "tarefa" --max-rounds 4           # equipe com teto de rodadas
+
+# --- versão ---
+python agent.py --version   # (idem service.py, client.py, team.py) -> mini-harness 0.4.0
 
 # --- limites (opcionais; padrão = sem limite) ---
 # agente:  --max-turns N        (0 = sem limite)   |  .env: HARNESS_MAX_TURNS=N (0/vazio = sem limite)
 # equipe:  --max-rounds N       (0 = sem limite)   |  plugin: MAX_ROUNDS = N   (None/0 = sem limite)
 
 # --- testes ---
-python -m pytest -q                              # 192 testes (+1 live pulado)
+python -m pytest -q                              # 206 testes (+1 live pulado)
+python -m pytest -q tests/test_packaging.py      # requirements/.env.example/pyproject/CI
 $env:HARNESS_LIVE = "1"; python -m pytest -q -m live   # chamada real ao provedor
 
 # --- endpoints ---

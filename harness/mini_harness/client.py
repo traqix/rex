@@ -13,12 +13,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import threading
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Any, Callable, Optional
 
+from . import __version__
 from .cli import EXIT_COMMANDS, configure_console
 
 DEFAULT_URL = "http://127.0.0.1:8765"
@@ -234,6 +237,52 @@ def _describe_worker(status: dict[str, Any]) -> str:
     return text
 
 
+def git_summary(workspace: str | Path | None) -> str:
+    """Resumo curto do git do workspace: 'main, limpo' / 'main, 2 alterados'.
+
+    Devolve "" quando não é um repositório git ou o git não está disponível.
+    Funciona também em repositório sem commits (usa symbolic-ref).
+    """
+    if not workspace:
+        return ""
+
+    def _git(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["git", *args],
+            cwd=str(workspace),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+        )
+
+    try:
+        dentro = _git("rev-parse", "--is-inside-work-tree")
+
+        if dentro.returncode != 0 or dentro.stdout.strip() != "true":
+            return ""
+
+        branch = _git("rev-parse", "--abbrev-ref", "HEAD")
+        nome = branch.stdout.strip() if branch.returncode == 0 else ""
+
+        if not nome:
+            simbolica = _git("symbolic-ref", "--short", "HEAD")
+            nome = simbolica.stdout.strip() if simbolica.returncode == 0 else ""
+
+        status = _git("status", "--porcelain")
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+    nome = nome or "?"
+    alteracoes = len([l for l in (status.stdout or "").splitlines() if l.strip()])
+
+    if alteracoes:
+        return f"{nome}, {alteracoes} alteração(ões) não commitada(s)"
+
+    return f"{nome}, limpo"
+
+
 def _toggle(current: bool, argument: str) -> bool:
     argument = argument.strip().lower()
 
@@ -289,6 +338,18 @@ def chat_repl(
     out("=" * 60)
     out(f"Serviço: {client.url}")
     out(f"Sessão: {session_id}")
+
+    try:
+        status = client.status()
+    except Exception:  # status é só cortesia no banner
+        status = {}
+
+    workspace = status.get("workspace") if isinstance(status, dict) else None
+
+    if workspace:
+        resumo = git_summary(workspace)
+        out(f"Workspace: {workspace}" + (f" (git: {resumo})" if resumo else ""))
+
     out(f"Modo: {'AUTO' if auto_enabled else 'CONFIRMAÇÃO (comandos bloqueados)'}")
     out(f"Perigosos: {'liberados (/danger)' if danger_enabled else 'bloqueados'}")
     if model_override:
@@ -479,6 +540,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="client",
         description="Chat do Mini Harness (cliente do serviço em background).",
+    )
+    parser.add_argument(
+        "--version", action="version", version=f"mini-harness {__version__}"
     )
     parser.add_argument("--url", default=DEFAULT_URL)
     parser.add_argument(

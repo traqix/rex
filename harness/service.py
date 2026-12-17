@@ -28,11 +28,13 @@ from pathlib import Path
 HARNESS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(HARNESS_DIR))
 
+from mini_harness import __version__  # noqa: E402
 from mini_harness.cli import configure_console, setup_logging  # noqa: E402
 from mini_harness.config import Config, ConfigError  # noqa: E402
 from mini_harness.service.manager import (  # noqa: E402
     Watcher,
     WorkerManager,
+    WorkerPool,
     reload_when_idle,
 )
 from mini_harness.service.server import SessionStore, run_server  # noqa: E402
@@ -46,6 +48,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="service",
         description="Serviço em background do Mini Harness (chat + hot reload).",
+    )
+    parser.add_argument(
+        "--version", action="version", version=f"mini-harness {__version__}"
     )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
@@ -87,6 +92,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--sessions-dir",
         default=None,
         help="Onde persistir as sessões (padrão: <workspace>/.mini-harness/sessions).",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help=(
+            "Quantos workers em paralelo (padrão: 1 = turnos serializados). "
+            "Com N>1, sessões diferentes podem rodar turnos ao mesmo tempo."
+        ),
     )
     parser.add_argument(
         "--log-level",
@@ -171,13 +185,27 @@ def main(argv: list[str] | None = None) -> int:
         turn_timeout,
     )
 
-    manager = WorkerManager(
-        build_worker_argv(workspace, plugin, args.llm, max_turns),
-        cwd=HARNESS_DIR,
-        start_timeout=30,
-        call_timeout=turn_timeout,
-        logger=logger,
-    )
+    argv = build_worker_argv(workspace, plugin, args.llm, max_turns)
+
+    if args.workers > 1:
+        manager = WorkerPool(
+            argv,
+            cwd=HARNESS_DIR,
+            workers=args.workers,
+            start_timeout=30,
+            call_timeout=turn_timeout,
+            logger=logger,
+            workspace=workspace,
+        )
+    else:
+        manager = WorkerManager(
+            argv,
+            cwd=HARNESS_DIR,
+            start_timeout=30,
+            call_timeout=turn_timeout,
+            logger=logger,
+            workspace=workspace,
+        )
 
     try:
         ready = manager.start()
@@ -190,6 +218,9 @@ def main(argv: list[str] | None = None) -> int:
         f"[service] worker pid={ready.get('pid')} modelo={ready.get('model')} "
         f"plugin={ready.get('plugin')}"
     )
+    if args.workers > 1:
+        print(f"[service] workers em paralelo: {args.workers}")
+        logger.info("WORKERS paralelos=%s", args.workers)
     print(f"[service] log: {log_path}")
 
     store = SessionStore(

@@ -19,6 +19,7 @@ from pathlib import Path
 HARNESS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(HARNESS_DIR))
 
+from mini_harness import __version__  # noqa: E402
 from mini_harness.cli import configure_console, make_approver  # noqa: E402
 from mini_harness.config import Config, ConfigError  # noqa: E402
 from mini_harness.llm import OpenRouterLLM  # noqa: E402
@@ -29,6 +30,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="team",
         description="Equipe de agentes do Mini Harness (canal de mensagens).",
+    )
+    parser.add_argument(
+        "--version", action="version", version=f"mini-harness {__version__}"
     )
     parser.add_argument("task", nargs="*", help="Tarefa para a equipe.")
     parser.add_argument(

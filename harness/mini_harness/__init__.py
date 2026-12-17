@@ -12,6 +12,8 @@ pasta), agora dividido em módulos testáveis:
 - cli: interface de terminal.
 """
 
+__version__ = "0.4.0"
+
 from .agent import Agent, RunResult, build_system_prompt
 from .bus import ALL, Channel, ChannelError, Message
 from .config import Config, ConfigError
@@ -46,5 +48,3 @@ __all__ = [
     "is_dangerous",
     "team_system_prompt",
 ]
-
-__version__ = "0.1.0"

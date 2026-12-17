@@ -1,0 +1,16 @@
+[project]
+name = "mini-harness"
+version = "0.4.0"
+description = "Harness de agente de programação no terminal: agente único, serviço em background com hot reload e equipe multi-agente com canal."
+readme = "README.md"
+requires-python = ">=3.11"
+keywords = ["agent", "harness", "llm", "openrouter", "fastapi", "hot-reload"]
+# As dependências ficam pinadas em requirements.txt (fonte única; ver
+# harness/tests/test_packaging.py, que quebra se os dois divergirem).
+dependencies = [
+    "fastapi==0.136.3",
+    "pydantic==2.13.4",
+    "uvicorn==0.48.0",
+    "openai==3.72.0",
+    "python-dotenv==1.2.2",
+]

@@ -1,0 +1,45 @@
+name: ci
+
+# Roda a suíte (192 testes + 1 live pulado) e confere o empacotamento.
+# Por que só Windows: a ferramenta `run_command` usa powershell.exe e há
+# testes que executam comandos reais (PowerShell e git) — em Linux eles
+# seriam pulados e o CI deixaria de provar o caminho principal.
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  tests:
+    runs-on: windows-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Instalar dependências
+        run: pip install -r requirements.txt
+
+      - name: Versão do pacote
+        run: |
+          cd harness
+          python agent.py --version
+          python service.py --version
+          python client.py --version
+
+      - name: Testes (unitários + integração, sem rede)
+        run: |
+          cd harness
+          python -m pytest -q
+
+      - name: Empacotamento (requirements/.env.example/README coerentes)
+        run: |
+          cd harness
+          python -m pytest -q tests/test_packaging.py
+
+  # O teste ao vivo (HARNESS_LIVE=1) fica fora do CI de propósito: gasta
+  # tokens e depende de OPENROUTER_API_KEY.

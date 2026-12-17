@@ -173,6 +173,50 @@ def test_padroes_comentados_do_env_example_batem_com_o_codigo(tmp_path):
 
 
 # ----------------------------------------------------------------------
+# pyproject.toml e CI
+# ----------------------------------------------------------------------
+
+PYPROJECT = ROOT / "pyproject.toml"
+CI = ROOT / ".github" / "workflows" / "ci.yml"
+
+
+def _pyproject() -> dict:
+    import tomllib
+
+    return tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
+
+
+def test_pyproject_bate_com_a_versao_do_pacote():
+    import mini_harness
+
+    dados = _pyproject()
+
+    assert dados["project"]["name"] == "mini-harness"
+    assert dados["project"]["version"] == mini_harness.__version__
+    assert dados["project"]["requires-python"].startswith(">=3.1")
+
+
+def test_pyproject_usa_as_mesmas_versoes_pinadas_do_requirements():
+    runtime = set(_pyproject()["project"]["dependencies"])
+    pinadas = set(_requirement_lines())
+
+    assert runtime <= pinadas, f"fora do requirements.txt: {runtime - pinadas}"
+    assert any(linha.startswith("pytest==") for linha in pinadas)
+    assert any(linha.startswith("httpx==") for linha in pinadas)
+
+
+def test_ci_existe_e_roda_a_suite_no_windows():
+    assert CI.is_file()
+
+    texto = CI.read_text(encoding="utf-8")
+
+    assert "windows-latest" in texto  # run_command usa powershell.exe
+    assert "pip install -r requirements.txt" in texto
+    assert "python -m pytest" in texto
+    assert "--version" in texto
+
+
+# ----------------------------------------------------------------------
 # README
 # ----------------------------------------------------------------------
 

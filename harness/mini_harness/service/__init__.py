@@ -12,6 +12,7 @@ from .manager import (
     WorkerCancelled,
     WorkerError,
     WorkerManager,
+    WorkerPool,
     WorkerTimeout,
     reload_when_idle,
 )
@@ -26,6 +27,7 @@ __all__ = [
     "WorkerCancelled",
     "WorkerError",
     "WorkerManager",
+    "WorkerPool",
     "WorkerTimeout",
     "create_app",
     "decode",
