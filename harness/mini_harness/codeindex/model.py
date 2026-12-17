@@ -7,7 +7,8 @@ from typing import Any
 
 from ..symbols import Symbol
 
-INDEX_VERSION = 2
+# 3: passou a indexar atribuições de módulo (`kind="constant"`).
+INDEX_VERSION = 3
 
 # Tetos de segurança do indexador.
 MAX_INDEXED_FILES = 2_000

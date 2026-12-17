@@ -61,6 +61,63 @@ def test_detecta_pedido_de_inspecao_e_ignora_conversa_solta():
     assert not looks_like_code_inspection(None)
 
 
+def test_gatilho_cobre_pergunta_sobre_codigo_sem_o_verbo_explicar():
+    """O pedido real chega em forma de pergunta, sem "explique/analise".
+
+    Era o buraco do gatilho: "como o harness expõe TOOL_SPECS?" e "quem chama
+    build_context?" não disparavam, então o plano AST nunca era anexado nesses
+    turnos (o modelo lia arquivos inteiros em vez de usar o índice).
+    """
+    disparam = [
+        "como o harness expoe TOOL_SPECS e monta o CONTEXTO local?",
+        "verifique se o plano de inspecao esta sendo usado",
+        "o plano AST esta sendo usado pelo harness?",
+        "por que o agente le o mesmo arquivo 40 vezes?",
+        "onde fica self._handlers e como o execute despacha?",
+        "quem chama build_context?",
+        "qual funcao usa TOOL_SPECS?",
+        "o que faz o _shrink_repeat?",
+    ]
+
+    for frase in disparam:
+        assert looks_like_code_inspection(frase), frase
+
+    nao_disparam = [
+        "oi, pode me ajudar?",
+        "organize meus arquivos de foto por data",
+        "nesse README.md explica como instalar?",
+        "qual a melhor pizza da cidade?",
+        "revise meu texto",
+    ]
+
+    for frase in nao_disparam:
+        assert not looks_like_code_inspection(frase), frase
+
+
+def test_agente_anexa_o_plano_para_pergunta_em_vez_de_verbo(tmp_path):
+    _project(tmp_path)
+    prompts: list[str] = []
+
+    class PerguntaLLM:
+        def complete(self, messages, tools, max_tokens=8000):
+            prompts.append(messages[0]["content"])
+            return {"role": "assistant", "content": "entendido"}
+
+    workspace = Workspace(tmp_path)
+    toolbox = ToolBox(workspace, Shell(workspace), symbol_index=ProjectIndex(tmp_path))
+    result = Agent(
+        PerguntaLLM(),
+        toolbox,
+        build_system_prompt(tmp_path),
+        context_builder=toolbox.build_context,
+    ).run("por que o agente le o mesmo arquivo 40 vezes?")
+
+    assert result.metrics["inspection_plan"] == 1
+    assert "PLANO ESTRUTURAL" in prompts[0]
+    assert "process_request" in prompts[0]
+
+
+
 # ----------------------------------------------------------------------
 # Plano
 # ----------------------------------------------------------------------

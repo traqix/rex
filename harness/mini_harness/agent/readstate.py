@@ -176,12 +176,17 @@ class AgentReadMixin:
             if not grouped or item[0] != grouped[-1][-1][0] + 1:
                 grouped.append([])
             grouped[-1].append(item)
-        skipped = int(header.group(3)) - int(header.group(2)) + 1 - len(lines)
+        inicio, fim = int(header.group(2)), int(header.group(3))
+        vistas = {numero for numero, _ in lines}
+        omitidas = [numero for numero in range(inicio, fim + 1) if numero not in vistas]
+        skipped = max(0, fim - inicio + 1 - len(lines))
         parts = []
         if skipped:
+            faixas = AgentReadMixin._spans(omitidas)
+            onde = f" — faixas {faixas}" if faixas else ""
             parts.append(
-                f"Linhas já entregues anteriormente ({skipped}) foram omitidas; "
-                "abaixo estão somente linhas novas."
+                f"Linhas já entregues anteriormente foram omitidas "
+                f"({skipped} linhas{onde}); abaixo estão somente linhas novas."
             )
         for group in grouped:
             parts.append(
@@ -189,6 +194,28 @@ class AgentReadMixin:
                 + "\n".join(line for _, line in group)
             )
         return "\n\n".join(parts)
+
+    @staticmethod
+    def _spans(numeros: list[int]) -> str:
+        """`[1,2,3,7,9,10]` → `"1-3, 7, 9-10"` (faixas compactas de linhas)."""
+        if not numeros:
+            return ""
+
+        ordenados = sorted(set(numeros))
+        partes: list[str] = []
+        inicio = anterior = ordenados[0]
+
+        for numero in ordenados[1:]:
+            if numero != anterior + 1:
+                partes.append(
+                    f"{inicio}-{anterior}" if anterior > inicio else str(inicio)
+                )
+                inicio = numero
+            anterior = numero
+
+        partes.append(f"{inicio}-{anterior}" if anterior > inicio else str(inicio))
+
+        return ", ".join(partes)
 
     @staticmethod
     def _visible_numbered_ranges(

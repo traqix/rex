@@ -327,7 +327,7 @@ def test_cache_em_disco_e_reaproveitado_por_outro_processo(tmp_path):
     assert primeiro.cache_path.is_file()
 
     dados = json.loads(primeiro.cache_path.read_text(encoding="utf-8"))
-    assert dados["version"] == 2
+    assert dados["version"] == 3
     assert "app/servico.py" in dados["files"]
 
     # "outro processo": índice novo, carrega o cache e não reparseia nada

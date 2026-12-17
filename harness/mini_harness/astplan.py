@@ -30,7 +30,7 @@ from pathlib import Path
 
 from .codeindex import ProjectIndex
 from .symbolcontext import read_symbol_context
-from .symbols import Symbol
+from .symbols import Symbol, show_in_map
 
 # Teto padrão do plano (alinhado ao contexto local pré-carregado).
 DEFAULT_PLAN_CHARS = 6_000
@@ -52,8 +52,25 @@ MIN_SYMBOL_CHARS = 1_500
 _CODE_RANGE = re.compile(r"--- ([^\r\n:]+):(\d+)-(\d+) ---")
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{2,}")
 _PY_PATH = re.compile(r"[\w./\\-]+\.py\b", re.IGNORECASE)
-_SNAKE = re.compile(r"\b[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+")
+_SNAKE = re.compile(r"\b_?[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+")
 _CAMEL = re.compile(r"\b[a-z][A-Za-z0-9]*[A-Z][A-Za-z0-9]*\b")
+_PRIVATE = re.compile(r"\b_[A-Za-z][A-Za-z0-9_]*\b")
+_DOTTED = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+\b")
+
+# Extensões que NÃO são código: "README.md" sozinho não faz do pedido uma
+# inspeção de código (senão o plano entraria em pergunta sobre documentação).
+_NON_CODE_EXT = frozenset(
+    """md txt json yml yaml toml ini cfg csv log lock xml html css pdf png
+    jpg jpeg gif svg zip tar gz""".split()
+)
+
+# Pedido em forma de pergunta: quase toda inspeção de código chega assim
+# ("como o X monta Y?", "quem chama Z?"), sem o verbo "explicar/analisar".
+_QUESTION = re.compile(
+    r"(?:\bcomo\b|\bonde\b|\bpor que\b|\bporqu[eê]\b|\bquem\b|\bqual\b|\bquais\b"
+    r"|\bo que\b|\bcad[eê]\b|\?)",
+    re.IGNORECASE,
+)
 
 # Verbos/pedidos de inspeção ou explicação de código. As raízes aceitam as
 # trocas ortográficas da conjugação (`explicar`/`explique`, `identificar`/
@@ -63,7 +80,8 @@ _INSPECTION_VERBS = re.compile(
     r"|\bonde (?:est[aá]|fica|ficam|est[aã]o)\b"
     r"|\bo que (?:faz|fazem|[eé])\b"
     r"|\b(?:expli[qc]|analis|investig|entend|descrev|document|revis|mape|"
-    r"rastre|localiz|desco|descu|identifi[qc]|procur|busc|encontr|mostr)\w+"
+    r"rastre|localiz|desco|descu|identifi[qc]|procur|busc|encontr|mostr|"
+    r"verific|chec|confer|audit|examin|inspecion|usad[oa]s?|usando)\w*"
     r")",
     re.IGNORECASE,
 )
@@ -76,7 +94,8 @@ _CODE_KEYWORDS = re.compile(
     r"|\bscript\b|\btestes?\b|\bpytest\b|\bast\b|\bgrafo\b"
     r"|\bassinatura\b|\bpar[aâ]metro\w*|\bretorno\b|\bdocstring\b"
     r"|\bimplementa[cç][aã]o\b|\bmecanismo\b|\blinhas?\b|\brefator\w*"
-    r"|\bchamadas?\b)",
+    r"|\bchamadas?\b|\binspe[cç][aã]o\b|\b[ií]ndice\b|\bcobertura\b"
+    r"|\bcontexto\b|\bplano\b|\bharness\b|\bservi[cç]o\b)",
     re.IGNORECASE,
 )
 
@@ -132,26 +151,57 @@ class InspectionPlan:
 # Detecção da tarefa
 # ----------------------------------------------------------------------
 
+def _strong_code_reference(texto: str) -> bool:
+    """O pedido cita algo que só existe em código (arquivo `.py`, `snake_case`,
+    `camelCase`, atributo `obj._x`, nome `_privado`)?
+
+    É o sinal forte: com ele, uma PERGUNTA já basta para caracterizar inspeção
+    ("como o harness monta TOOL_SPECS?"). Sem ele, só palavras-chave genéricas
+    ("arquivo", "função") entram, e aí é preciso também um verbo de inspeção.
+    """
+    if _PY_PATH.search(texto) or _SNAKE.search(texto) or _CAMEL.search(texto):
+        return True
+
+    if _PRIVATE.search(texto):
+        return True
+
+    for achado in _DOTTED.finditer(texto):
+        sufixo = achado.group(0).rsplit(".", 1)[-1].lower()
+        if sufixo not in _NON_CODE_EXT:
+            return True
+
+    return False
+
+
 def looks_like_code_inspection(query: str) -> bool:
     """O pedido é "olhe/explique este código"? (heurística local, sem índice)
 
-    Exige verbo de inspeção/explicação **e** sinal de código (caminho `.py`,
-    identificador `snake_case`/`camelCase` ou palavra-chave de código). Conversa
-    solta ("oi, pode me ajudar?") nunca dispara.
+    Exige as duas pontas:
+
+    - **evidência de código**: referência forte (arquivo `.py`, `snake_case`,
+      `camelCase`, atributo `obj._x`, nome `_privado`) ou palavra-chave de
+      código (`função`, `arquivo`, `índice`, `contexto`, `plano`, ...);
+    - **intenção**: verbo de inspeção/explicação (`explique`, `verifique`,
+      `quem chama`, `usado`) **ou** forma de pergunta (`como`, `onde`, `por
+      que`, `quem`, `qual`, `?`).
+
+    Assim "como o harness expõe TOOL_SPECS?" e "explique process_request em
+    pkg/service.py" disparam, enquanto conversa solta ("oi, pode me ajudar?",
+    "escreva um poema sobre o mar") e pergunta sobre documentação sem código
+    ("nesse README.md explica como instalar?") não.
     """
     texto = (query or "").strip()
 
     if len(texto) < 6:
         return False
 
-    if not _INSPECTION_VERBS.search(texto):
+    evidencia = _strong_code_reference(texto) or bool(_CODE_KEYWORDS.search(texto))
+
+    if not evidencia:
         return False
 
     return bool(
-        _PY_PATH.search(texto)
-        or _SNAKE.search(texto)
-        or _CAMEL.search(texto)
-        or _CODE_KEYWORDS.search(texto)
+        _INSPECTION_VERBS.search(texto) or _QUESTION.search(texto)
     )
 
 
@@ -285,6 +335,8 @@ def _map_chunk(
     por_arquivo: dict[str, list[Symbol]] = {}
 
     for symbol in index.symbols():
+        if not show_in_map(symbol):
+            continue
         por_arquivo.setdefault(symbol.path, []).append(symbol)
 
     ordem = sorted(por_arquivo, key=lambda path: (-len(por_arquivo[path]), path))

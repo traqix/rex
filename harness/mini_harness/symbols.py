@@ -17,7 +17,16 @@ EXACT = "EXACT"
 LIKELY = "LIKELY"
 UNRESOLVED = "UNRESOLVED"
 
-SYMBOL_KINDS = ("function", "method", "class")
+# `constant` = atribuição de nível de módulo (`TOOL_SPECS = [...]`). Sem isso,
+# módulos que são basicamente DADOS (tabelas de schemas, listas de nomes) não
+# apareciam no índice e o modelo tinha de relê-los com `read_file`, faixa por
+# faixa, gastando uma volta por leitura.
+SYMBOL_KINDS = ("function", "method", "class", "constant")
+
+# Constante que vale a pena mostrar num mapa/listagem de orientação: um bloco
+# de verdade (tabela, lista de configuração). `EXACT = "EXACT"` não ajuda
+# ninguém a se orientar — quem precisa dela acha com `search_symbols`.
+CONSTANT_MIN_LINES_FOR_MAP = 4
 
 # Chamadas de builtin não interessam ao grafo (poluiriam "não resolvidas").
 BUILTIN_CALLS = frozenset(
@@ -139,6 +148,49 @@ def _doc(node: ast.AST) -> str:
     return primeira[:110]
 
 
+def show_in_map(symbol: Symbol) -> bool:
+    """Este símbolo entra no mapa/listagem de orientação?
+
+    Funções e classes sempre; constantes só quando são bloco de verdade
+    (ver `CONSTANT_MIN_LINES_FOR_MAP`).
+    """
+    return (
+        symbol.kind != "constant"
+        or symbol.lines >= CONSTANT_MIN_LINES_FOR_MAP
+    )
+
+
+def _resumo_valor(valor: ast.AST | None) -> str:
+    """Descrição curta do valor de uma atribuição (o conteúdo vem no read_symbol)."""
+    if valor is None:
+        return ""
+
+    if isinstance(valor, ast.Dict):
+        return f"{{ \u2026 {len(valor.keys)} chaves }}"
+
+    if isinstance(valor, (ast.List, ast.Tuple, ast.Set)):
+        abre, fecha = (
+            ("[", "]") if isinstance(valor, ast.List)
+            else ("(", ")") if isinstance(valor, ast.Tuple)
+            else ("{", "}")
+        )
+        return f"{abre} \u2026 {len(valor.elts)} itens {fecha}"
+
+    try:
+        return ast.unparse(valor).splitlines()[0].strip()
+    except Exception:
+        return ""
+
+
+def _constant_signature(name: str, valor: ast.AST | None) -> str:
+    resumo = _resumo_valor(valor)
+
+    if not resumo:
+        return name
+
+    return f"{name} = {resumo[:110]}"
+
+
 def _calls_of(node: ast.AST) -> tuple[str, ...]:
     """Chamadas do símbolo, com o receptor quando houver.
 
@@ -207,6 +259,56 @@ class _Collector(ast.NodeVisitor):
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:  # noqa: N802
         self._add(node, "function")
+
+    def visit_Assign(self, node: ast.Assign) -> None:  # noqa: N802
+        self._add_constant(node, node.targets, node.value)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:  # noqa: N802
+        self._add_constant(node, [node.target], node.value)
+
+    def _add_constant(
+        self,
+        node: ast.AST,
+        targets: list[ast.expr],
+        valor: ast.AST | None,
+    ) -> None:
+        """`NOME = valor` no nível de módulo vira símbolo `constant`.
+
+        Só nível de módulo (atributo de classe e variável local ficam de fora):
+        o que interessa é a tabela/constante que o modelo precisa ver inteira —
+        `TOOL_SPECS`, `TOOL_NAMES`, listas de configuração. A faixa de linhas é
+        exatamente a da atribuição, então `read_symbol("TOOL_SPECS")` devolve o
+        bloco sem o modelo precisar adivinhar offset/limit.
+        """
+        if self._stack:  # dentro de função ou classe: não é constante de módulo
+            return
+
+        if len(targets) != 1 or not isinstance(targets[0], ast.Name):
+            return
+
+        nome = targets[0].id
+
+        if not nome:
+            return
+
+        inicio = _start_line(node)
+
+        self.symbols.append(
+            Symbol(
+                name=nome,
+                qualname=nome,
+                kind="constant",
+                path=self.path,
+                start=inicio,
+                end=getattr(node, "end_lineno", None) or inicio,
+                signature=_constant_signature(nome, valor),
+                parent="",
+                doc="",
+                nested=(),
+                calls=_calls_of(node) if valor is not None else (),
+                decorators=(),
+            )
+        )
 
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:  # noqa: N802
         self._add(node, "function")

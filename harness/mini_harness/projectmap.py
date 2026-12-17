@@ -14,6 +14,7 @@ from __future__ import annotations
 from collections import defaultdict
 
 from .codeindex import FileEntry, ProjectIndex
+from .symbols import show_in_map
 
 # Teto padrão do mapa (é uma visão geral, não um despejo de código).
 DEFAULT_MAP_CHARS = 6_000
@@ -75,8 +76,22 @@ def _dirname(path: str) -> str:
 
 
 def _top_level(entry: FileEntry) -> list[str]:
-    """Nomes das funções/classes de topo (métodos e aninhadas ficam p/ read_symbol)."""
-    return [simbolo.name for simbolo in entry.symbols if not simbolo.parent]
+    """Nomes de topo: funções/classes primeiro, depois as constantes do módulo.
+
+    Métodos e aninhadas ficam para `read_symbol`. As constantes vêm no fim para
+    não empurrar as funções para fora do teto por arquivo — mas aparecem, porque
+    um módulo de dados (`TOOL_SPECS`, `TOOL_NAMES`) só é localizável por elas.
+    """
+    de_topo = [
+        simbolo
+        for simbolo in entry.symbols
+        if not simbolo.parent and show_in_map(simbolo)
+    ]
+    ordenados = sorted(
+        de_topo, key=lambda item: (item.kind == "constant", item.start)
+    )
+
+    return [simbolo.name for simbolo in ordenados]
 
 
 def _escopo(entries: list[FileEntry], prefixo: str | None) -> list[FileEntry]:

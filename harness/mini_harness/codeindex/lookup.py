@@ -63,6 +63,7 @@ class IndexLookupMixin:
                 if simbolo.kind in ("function", "method")
             ),
             "classes": sum(1 for s in self.symbols() if s.kind == "class"),
+            "constantes": sum(1 for s in self.symbols() if s.kind == "constant"),
             "directories_scanned": self.directories_scanned,
             "traversal_truncated": int(self.traversal_truncated),
         }

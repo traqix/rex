@@ -32,6 +32,30 @@ CONTEXT_BUDGET = 40_000
 # (resultado da ferramenta), não precisa voltar inteiro em cada chamada.
 ARG_STUB_THRESHOLD = 600
 
+# Retenção por arquivo: além dos últimos `tool_keep_full` resultados, ficam
+# inteiros os resultados mais recentes de cada arquivo lido — até
+# `TOOL_PIN_FILES` arquivos, `TOOL_PIN_FILE_RESULTS` resultados e
+# `TOOL_PIN_FILE_CHARS` caracteres por arquivo, e só quando o resultado é uma
+# leitura substancial (`TOOL_PIN_MIN_CHARS`).
+#
+# Um arquivo é lido em VÁRIAS faixas (não cabe num resultado só: ver
+# HARNESS_MAX_TOOL_CHARS) e, sem retenção, cada leitura nova expulsava a
+# anterior: o modelo então pedia o mesmo trecho de novo — 133 leituras de
+# `tools.py` num turno real, 97% de linhas repetidas. Com a retenção, o que
+# ele já leu do arquivo continua no prompt e pedir de novo é barrado como
+# LEITURA BLOQUEADA. Resultado pequeno continua virando stub (é barato pedir
+# de novo).
+#
+# O total retido é uma FATIA do orçamento de contexto (`TOOL_PIN_TOTAL_SHARE`):
+# um turno de 217 voltas reenviando o prompt inteiro custa muito mais caro que
+# manter o arquivo em estudo no contexto. Apertou o orçamento, os pins são
+# soltos (`AgentContextMixin._enforce_context`). `TOOL_PIN_FILES = 0` desliga.
+TOOL_PIN_FILES = 3
+TOOL_PIN_MIN_CHARS = 1_200
+TOOL_PIN_FILE_CHARS = 18_000
+TOOL_PIN_FILE_RESULTS = 8
+TOOL_PIN_TOTAL_SHARE = 0.6
+
 # Marca dos resultados já compactados (usada para não recomputar e para
 # permitir reler o que saiu do contexto).
 STUB_PREFIX = "[resultado antigo"

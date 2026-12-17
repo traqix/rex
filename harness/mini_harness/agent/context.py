@@ -206,7 +206,98 @@ class AgentContextMixin:
             for start, end in ranges
         ]
 
-    def _compact(self, manter: int, proteger_desde: int | None = None) -> None:
+    def _pinned_tool_results(self) -> set[int]:
+        """Resultados que ficam inteiros mesmo fora da janela de compactação.
+
+        Retenção por ARQUIVO: guarda os resultados substanciais mais recentes de
+        até `TOOL_PIN_FILES` arquivos, respeitando `TOOL_PIN_FILE_RESULTS` e
+        `TOOL_PIN_FILE_CHARS` por arquivo. É o que evita o ciclo "leu uma faixa
+        do arquivo → a janela expulsou → pediu a mesma faixa de novo": cada
+        releitura custa uma volta inteira ao modelo.
+        """
+        if TOOL_PIN_FILES <= 0:
+            return set()
+
+        total_pin = self._pin_budget()
+
+        if total_pin <= 0:
+            return set()
+
+        indices = [
+            index
+            for index, message in enumerate(self.messages)
+            if message.get("role") == "tool"
+        ]
+        por_arquivo: dict[str, list[int]] = {}
+        chars: dict[str, int] = {}
+        pinados: set[int] = set()
+        retido = 0
+
+        for index in reversed(indices):
+            if retido >= total_pin:
+                break
+
+            message = self.messages[index]
+            conteudo = str(message.get("content") or "")
+
+            if conteudo.startswith(STUB_PREFIX) or len(conteudo) < TOOL_PIN_MIN_CHARS:
+                continue
+
+            ident = str(message.get("tool_call_id") or "")
+            dono = self._result_owner(ident, conteudo)
+
+            if dono is None:
+                continue
+
+            if dono not in por_arquivo:
+                if len(por_arquivo) >= TOOL_PIN_FILES:
+                    continue
+                por_arquivo[dono] = []
+                chars[dono] = 0
+
+            if len(por_arquivo[dono]) >= TOOL_PIN_FILE_RESULTS:
+                continue
+
+            teto_arquivo = min(TOOL_PIN_FILE_CHARS, total_pin)
+
+            if chars[dono] + len(conteudo) > teto_arquivo:
+                continue
+
+            if retido + len(conteudo) > total_pin:
+                continue
+
+            por_arquivo[dono].append(index)
+            chars[dono] += len(conteudo)
+            retido += len(conteudo)
+            pinados.add(index)
+
+        return pinados
+
+    def _pin_budget(self) -> int:
+        """Quanto de contexto pode ser retido por arquivo (fatia do orçamento)."""
+        if self.context_budget <= 0:
+            return int(TOOL_PIN_FILE_CHARS * TOOL_PIN_FILES)
+
+        return int(self.context_budget * TOOL_PIN_TOTAL_SHARE)
+
+    def _result_owner(self, ident: str, content: str) -> str | None:
+        """Arquivo "dono" do resultado (o de maior cobertura de linhas)."""
+        cobertura: dict[str, int] = {}
+
+        for path, start, end in self._ranges_of_result(ident, content):
+            cobertura[path] = cobertura.get(path, 0) + max(1, end - start + 1)
+
+        if not cobertura:
+            return None
+
+        return max(cobertura.items(), key=lambda item: (item[1], item[0]))[0]
+
+    def _compact(
+        self,
+        manter: int,
+        proteger_desde: int | None = None,
+        pinar: bool = True,
+    ) -> None:
         """Compacta o contexto: só os últimos `manter` resultados ficam inteiros.
 
         A compactação acontece em BLOCOS (ver `_enforce_context`): cortar a
@@ -221,6 +312,7 @@ class AgentContextMixin:
             for index, message in enumerate(self.messages)
             if message.get("role") == "tool"
         ]
+        pinados = self._pinned_tool_results() if pinar else set()
 
         for index in indices[: max(0, len(indices) - manter)]:
             if proteger_desde is not None and index >= proteger_desde:
@@ -230,6 +322,9 @@ class AgentContextMixin:
             conteudo = message.get("content") or ""
 
             if conteudo.startswith(STUB_PREFIX):
+                continue
+
+            if index in pinados:
                 continue
 
             ident = message.get("tool_call_id") or ""
@@ -335,3 +430,9 @@ class AgentContextMixin:
         ):
             manter -= 1
             self._compact(manter, proteger_desde)
+
+        # Último recurso: nem a janela mínima coube no orçamento — solta também
+        # os pins de leitura. O orçamento manda mais que a conveniência de
+        # manter um arquivo inteiro no prompt.
+        if self.context_budget > 0 and self._context_chars() > self.context_budget:
+            self._compact(manter, proteger_desde, pinar=False)
