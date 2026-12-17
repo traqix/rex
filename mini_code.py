@@ -33,9 +33,16 @@ MODEL = os.getenv(
     "deepseek/deepseek-v4.1-flash-1214"
 )
 
+# Modelos ":free" do OpenRouter (flag no fim do nome do modelo) têm
+# limites baixos de requisições — é para eles que o retry do 429 existe.
+# Em modelo pago um 429 costuma indicar outro problema (cota da conta,
+# limite do provedor), então o retry automático fica desativado.
+IS_FREE_MODEL = MODEL.strip().lower().endswith(":free")
+
 # Rate limit (HTTP 429): tentativas extras e espera (segundos) quando o
 # provedor não manda o header Retry-After. Modelos ":free" do OpenRouter
 # têm limites baixos — 30s é a espera padrão entre tentativas.
+# Só é usado quando IS_FREE_MODEL é True.
 RATE_LIMIT_RETRIES = int(os.getenv("HARNESS_RATE_LIMIT_RETRIES", "3"))
 RATE_LIMIT_WAIT = float(os.getenv("HARNESS_RATE_LIMIT_WAIT", "30"))
 # Teto para o Retry-After do provedor: acima disso o agente desiste (em
@@ -140,6 +147,10 @@ def extract_retry_after(error):
 def request_model():
     """Chama o modelo tratando rate limit (HTTP 429).
 
+    O retry/espera abaixo só vale para modelos ":free" do OpenRouter
+    (`IS_FREE_MODEL`), que têm limites baixos de requisições. Em modelo
+    pago o 429 aborta o turno na hora, sem esperar nem tentar de novo.
+
     - Provedor mandou `Retry-After`: espera esse tempo, mas no máximo
       `RATE_LIMIT_MAX_WAIT` (300s) — acima disso aborta em vez de dormir
       por muitos minutos.
@@ -159,6 +170,18 @@ def request_model():
                 max_tokens=8000
             )
         except RateLimitError as error:
+            if not IS_FREE_MODEL:
+                logger.error(
+                    "RATE LIMIT 429 em modelo pago (%s): retry desativado",
+                    MODEL
+                )
+                print(
+                    f"\nRate limit (429) no modelo {MODEL}, que não tem a "
+                    "flag ':free'. Retry automático desativado; turno "
+                    "abortado."
+                )
+                return None
+
             wait = extract_retry_after(error)
 
             if wait is None:

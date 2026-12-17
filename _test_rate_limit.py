@@ -7,6 +7,12 @@ dois com o cliente do OpenRouter stubado. Valida:
 2. Sem `Retry-After`: usa a espera padrão configurável.
 3. 429 persistente: desiste depois do número configurado de tentativas.
 4. `Retry-After` acima do teto: aborta sem dormir.
+5. `Retry-After` em formato ilegível: `extract_retry_after` devolve None.
+6. Erro sem `response`: `extract_retry_after` devolve None.
+7. Modelo pago (sem ":free"): 429 aborta na hora, sem retry.
+8. Modelo pago com `Retry-After`: também não espera nem tenta.
+
+O retry do 429 só existe para modelos ":free" (flag `IS_FREE_MODEL`).
 """
 
 import logging
@@ -74,10 +80,11 @@ class FakeOpenAI:
     def __init__(self, client):
         self.chat = Chat(client)
 
-def run(script, retry_after):
+def run(script, retry_after, free=True):
     """Executa request_model com um script de respostas; devolve (resultado, chamadas)."""
     fake = FakeClient([make_error(retry_after) if item == 429 else item for item in script])
     ns_local = dict(ns)
+    ns_local["IS_FREE_MODEL"] = free
     ns_local["client"] = FakeOpenAI(fake)
     exec(block, ns_local)
     result = ns_local["request_model"]()
@@ -118,10 +125,20 @@ value = ns_local["extract_retry_after"](ns["RateLimitError"]("sem response"))
 if value is not None:
     failures.append(f"caso 6: extract_retry_after devolveu {value!r} (esperado None)")
 
+# 7. Modelo pago (sem ":free"): 429 aborta na hora, 1 chamada só, sem retry
+result, calls = run([429, "NAO DEVERIA"], retry_after="0", free=False)
+if result is not None or calls != 1:
+    failures.append(f"caso 7: result={result!r} calls={calls} (esperado None, 1)")
+
+# 8. Modelo pago sem Retry-After: também não espera nem tenta de novo
+result, calls = run([429, "NAO DEVERIA"], retry_after=None, free=False)
+if result is not None or calls != 1:
+    failures.append(f"caso 8: result={result!r} calls={calls} (esperado None, 1)")
+
 if failures:
     print("FALHOU:")
     for failure in failures:
         print(f"  - {failure}")
     raise SystemExit(1)
 
-print("RATE LIMIT TESTS OK (6 casos)")
+print("RATE LIMIT TESTS OK (8 casos)")
