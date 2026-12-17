@@ -545,6 +545,165 @@ class Agent:
         return template.format(name=name)
 
     @staticmethod
+    def _coverage_path(path: str) -> str:
+        normalized = str(path or "").replace("\\", "/")
+        while normalized.startswith("./"):
+            normalized = normalized[2:]
+        return normalized.casefold()
+
+    @staticmethod
+    def _merge_coverage(
+        coverage: dict[str, list[tuple[int, int]]], path: str, start: int, end: int
+    ) -> None:
+        if end < start:
+            return
+        key = Agent._coverage_path(path)
+        merged: list[tuple[int, int]] = []
+        for old_start, old_end in sorted([*coverage.get(key, []), (start, end)]):
+            if merged and old_start <= merged[-1][1] + 1:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], old_end))
+            else:
+                merged.append((old_start, old_end))
+        coverage[key] = merged
+
+    @staticmethod
+    def _fully_covered(
+        coverage: dict[str, list[tuple[int, int]]], path: str, start: int, end: int
+    ) -> bool:
+        return any(
+            old_start <= start and old_end >= end
+            for old_start, old_end in coverage.get(Agent._coverage_path(path), [])
+        )
+
+    def _visible_read_state(
+        self,
+        context_coverage: dict[str, list[tuple[int, int]]],
+        context_totals: dict[str, int],
+    ) -> tuple[dict[str, list[tuple[int, int]]], dict[str, int]]:
+        """Coverage still present in the prompt, excluding compacted results."""
+        coverage = {path: list(ranges) for path, ranges in context_coverage.items()}
+        totals = dict(context_totals)
+        calls: dict[str, tuple[str, dict[str, Any]]] = {}
+        messages = self.messages[self._turn_start :]
+        for message in messages:
+            if message.get("role") != "assistant":
+                continue
+            for call in message.get("tool_calls") or []:
+                call_id, name, raw = self._read_call(call)
+                arguments, error = self._parse_arguments(raw)
+                if not error:
+                    calls[call_id] = (name, arguments)
+
+        scratch = {
+            "tool_output_chars": 0,
+            "search_requests": 0,
+            "read_requests": 0,
+            "read_lines_requested": 0,
+            "read_lines_unique": 0,
+            "read_lines_overlap": 0,
+        }
+        for message in messages:
+            if message.get("role") != "tool":
+                continue
+            content = str(message.get("content") or "")
+            if content.startswith(STUB_PREFIX):
+                continue
+            call = calls.get(str(message.get("tool_call_id") or ""))
+            if call is None:
+                continue
+            name, arguments = call
+            self._record_metrics(
+                name,
+                arguments,
+                content,
+                scratch,
+                coverage,
+                include_output_chars=False,
+                totals=totals,
+            )
+        return coverage, totals
+
+    @staticmethod
+    def _read_file_range(
+        arguments: dict[str, Any], totals: dict[str, int]
+    ) -> tuple[str, int, int] | None:
+        path = str(arguments.get("path") or "")
+        if not path:
+            return None
+        try:
+            offset = int(arguments.get("offset") or 1)
+            limit = arguments.get("limit")
+            if offset < 1 or (limit is not None and int(limit) < 1):
+                return None
+            total = totals.get(Agent._coverage_path(path))
+            if limit is None and total is None:
+                return None
+            end = total if limit is None else offset + max(1, int(limit)) - 1
+            if total is not None:
+                end = min(end, total)
+            return path, offset, end
+        except (TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def _filter_read_file_overlap(
+        result: str,
+        coverage: dict[str, list[tuple[int, int]]],
+        requested_path: str,
+    ) -> str:
+        header = re.search(r"\[([^\]\r\n]+): linhas (\d+)-(\d+) de (\d+)\]", result)
+        if not header:
+            old = coverage.get(Agent._coverage_path(requested_path), [])
+            if not old:
+                return result
+            source_lines = result.splitlines()
+            total = len(source_lines)
+            if not total:
+                return result
+            normalized = requested_path.replace("\\", "/")
+            numbered = "\n".join(f"{number}: {line}" for number, line in enumerate(source_lines, 1))
+            result = f"[{normalized}: linhas 1-{total} de {total}]\n{numbered}"
+            header = re.search(r"\[([^\]\r\n]+): linhas (\d+)-(\d+) de (\d+)\]", result)
+            if not header:
+                return result
+        path = header.group(1).replace("\\", "/")
+        total = int(header.group(4))
+        old = coverage.get(Agent._coverage_path(path), [])
+        lines: list[tuple[int, str]] = []
+        for line in result[header.end():].splitlines():
+            match = re.match(r"(\d+): (.*)$", line)
+            if match:
+                number = int(match.group(1))
+                if not any(start <= number <= end for start, end in old):
+                    lines.append((number, line))
+        if not lines:
+            start, end = int(header.group(2)), int(header.group(3))
+            return (
+                f"LEITURA BLOQUEADA: {path} linhas {start}-{end} já foram "
+                "entregues ao modelo. Reutilize o contexto/histórico; se a "
+                "resposta antiga foi compactada, peça um trecho ainda não lido."
+            )
+
+        grouped: list[list[tuple[int, str]]] = []
+        for item in lines:
+            if not grouped or item[0] != grouped[-1][-1][0] + 1:
+                grouped.append([])
+            grouped[-1].append(item)
+        skipped = int(header.group(3)) - int(header.group(2)) + 1 - len(lines)
+        parts = []
+        if skipped:
+            parts.append(
+                f"Linhas já entregues anteriormente ({skipped}) foram omitidas; "
+                "abaixo estão somente linhas novas."
+            )
+        for group in grouped:
+            parts.append(
+                f"[{path}: linhas {group[0][0]}-{group[-1][0]} de {total}]\n"
+                + "\n".join(line for _, line in group)
+            )
+        return "\n\n".join(parts)
+
+    @staticmethod
     def _record_metrics(
         name: str,
         arguments: dict[str, Any],
@@ -553,10 +712,14 @@ class Agent:
         coverage: dict[str, list[tuple[int, int]]],
         *,
         include_output_chars: bool = True,
+        totals: dict[str, int] | None = None,
+        versions: dict[str, tuple[int, ...]] | None = None,
+        version_for: Callable[[str], tuple[int, ...] | None] | None = None,
+        skip_intercepted_reads: bool = False,
     ) -> int | None:
         if include_output_chars:
             metrics["tool_output_chars"] += len(result)
-        if result.startswith(("Você já chamou", "Você já releu", "Resultado idêntico", "[resultado antigo")):
+        if result.startswith(("Você já chamou", "Você já releu", "Resultado idêntico", "[resultado antigo", "LEITURA BLOQUEADA:")):
             return 0
         if name == "batch":
             calls = arguments.get("calls")
@@ -568,6 +731,8 @@ class Agent:
                         continue
                     item = calls[call_index]
                     inner_name = str(item.get("tool") or "")
+                    if skip_intercepted_reads and inner_name in {"read_file", "read_files"}:
+                        continue
                     inner_args = item.get("args")
                     if not isinstance(inner_args, dict):
                         inner_args = {}
@@ -580,7 +745,13 @@ class Agent:
                         metrics,
                         coverage,
                         include_output_chars=False,
+                        totals=totals,
+                        versions=versions,
+                        version_for=version_for,
+                        skip_intercepted_reads=skip_intercepted_reads,
                     )
+            return None
+        if skip_intercepted_reads and name in {"read_file", "read_files"}:
             return None
         if name in {"search_text", "search_symbols", "project_map", "inspect_code"}:
             metrics["search_requests"] += 1
@@ -590,14 +761,27 @@ class Agent:
             path = str(arguments.get("path") or "")
             header = re.search(r"\[([^\]]+): linhas (\d+)-(\d+) de (\d+)\]", result)
             if header:
-                ranges.append((header.group(1).replace("\\", "/"), int(header.group(2)), int(header.group(3))))
+                path = header.group(1).replace("\\", "/")
+                ranges.append((path, int(header.group(2)), int(header.group(3))))
+                if totals is not None:
+                    totals[Agent._coverage_path(path)] = int(header.group(4))
             elif path and not result.lower().startswith(("arquivo n\u00e3o encontrado", "arquivo excede", "arquivo vazio")):
-                ranges.append((path.replace("\\", "/"), 1, max(1, len(result.splitlines()))))
+                total = max(1, len(result.splitlines()))
+                ranges.append((path.replace("\\", "/"), 1, total))
+                if totals is not None:
+                    totals[Agent._coverage_path(path)] = total
         elif name == "read_files":
             ranges.extend(
                 (match.group(1).replace("\\", "/"), int(match.group(2)), int(match.group(3)))
                 for match in re.finditer(r"\[([^\]]+): linhas (\d+)-(\d+) de (\d+)\]", result)
             )
+            if totals is not None:
+                totals.update(
+                    {
+                        Agent._coverage_path(match.group(1).replace("\\", "/")): int(match.group(4))
+                        for match in re.finditer(r"\[([^\]]+): linhas (\d+)-(\d+) de (\d+)\]", result)
+                    }
+                )
         elif name in {"read_symbol", "inspect_code"}:
             ranges.extend(
                 (match.group(1).replace("\\", "/"), int(match.group(2)), int(match.group(3)))
@@ -617,7 +801,8 @@ class Agent:
             if end < start:
                 continue
             metrics["read_lines_requested"] += end - start + 1
-            existing = coverage.setdefault(path, [])
+            key = Agent._coverage_path(path)
+            existing = coverage.setdefault(key, [])
             overlap = 0
             for old_start, old_end in existing:
                 overlap += max(0, min(end, old_end) - max(start, old_start) + 1)
@@ -626,13 +811,12 @@ class Agent:
             new_for_range = end - start + 1 - overlap
             metrics["read_lines_unique"] += new_for_range
             new_lines += new_for_range
-            merged: list[tuple[int, int]] = []
-            for old_start, old_end in sorted([*existing, (start, end)]):
-                if merged and old_start <= merged[-1][1] + 1:
-                    merged[-1] = (merged[-1][0], max(merged[-1][1], old_end))
-                else:
-                    merged.append((old_start, old_end))
-            coverage[path] = merged
+            Agent._merge_coverage(coverage, path, start, end)
+            if versions is not None and version_for is not None:
+                signature = version_for(path)
+                key = Agent._coverage_path(path)
+                if signature is not None:
+                    versions[key] = signature
         return new_lines
 
     def run(self, user_message: str, *, prepare_context: bool = True) -> RunResult:
@@ -665,10 +849,21 @@ class Agent:
             "index_files_parsed": 0,
         }
         read_coverage: dict[str, list[tuple[int, int]]] = {}
+        read_totals: dict[str, int] = {}
+        read_versions: dict[str, tuple[int, ...]] = {}
+        context_coverage: dict[str, list[tuple[int, int]]] = {}
+        context_totals: dict[str, int] = {}
         if prepare_context and self.context_builder is not None:
             try:
                 pack = self.context_builder(text)
                 context = str(getattr(pack, "text", pack) or "").strip()
+                for path, start, end in getattr(pack, "read_ranges", ()) or ():
+                    self._merge_coverage(context_coverage, path, int(start), int(end))
+                    signature = self.toolbox.workspace.file_version(path)
+                    if signature is not None:
+                        read_versions[self._coverage_path(path)] = signature
+                for path, total in getattr(pack, "read_totals", ()) or ():
+                    context_totals[self._coverage_path(path)] = int(total)
                 if context:
                     self.messages[0]["content"] += "\n\n" + context
                     metrics["context_chars"] = len(context)
@@ -718,6 +913,200 @@ class Agent:
             for key, value in counters.items():
                 if isinstance(value, int):
                     usage[key] = usage.get(key, 0) + value
+
+        read_policy_state: dict[str, Any] | None = None
+
+        def intercept_read_file(
+            name: str, arguments: dict[str, Any], execute: Callable[[], str]
+        ) -> str:
+            state = read_policy_state
+            if state is not None:
+                state["calls"] += 1
+            if name == "read_files":
+                return intercept_read_files(arguments, execute)
+            policy_coverage = state["coverage"] if state is not None else read_coverage
+            policy_totals = state["totals"] if state is not None else read_totals
+            requested = self._read_file_range(arguments, policy_totals)
+            if requested:
+                path, start, end = requested
+                key = self._coverage_path(path)
+                signature = self.toolbox.workspace.file_version(path)
+                if signature is None or read_versions.get(key) != signature:
+                    read_coverage.pop(key, None)
+                    read_totals.pop(key, None)
+                    read_versions.pop(key, None)
+                    context_coverage.pop(key, None)
+                    context_totals.pop(key, None)
+                    policy_coverage.pop(key, None)
+                    policy_totals.pop(key, None)
+                if self._fully_covered(policy_coverage, path, start, end):
+                    if state is not None:
+                        state["blocked"] += 1
+                    metrics["tool_repeats_blocked"] += 1
+                    line_count = max(0, end - start + 1)
+                    metrics["read_requests"] += 1
+                    metrics["read_lines_requested"] += line_count
+                    metrics["read_lines_overlap"] += line_count
+                    if self.on_tool_skip is not None:
+                        try:
+                            self.on_tool_skip(
+                                "read_file", arguments, "read_coverage"
+                            )
+                        except Exception:
+                            pass
+                    return (
+                        f"LEITURA BLOQUEADA: {path} linhas {start}-{end} já foram "
+                        "lidas nesta tarefa e continuam cobertas no contexto/histórico. "
+                        "Reutilize o trecho existente; peça outra faixa se precisar "
+                        "de linhas novas."
+                    )
+
+            raw = execute()
+            metrics["tool_executions"] += 1
+            previous_coverage = {
+                path: list(ranges) for path, ranges in policy_coverage.items()
+            }
+            filtered = self._filter_read_file_overlap(
+                raw, previous_coverage, str(arguments.get("path") or "")
+            )
+            self._record_metrics(
+                "read_file",
+                arguments,
+                raw,
+                metrics,
+                read_coverage,
+                include_output_chars=False,
+                totals=read_totals,
+                versions=read_versions,
+                version_for=self.toolbox.workspace.file_version,
+            )
+            if state is not None:
+                scratch = {
+                    "tool_output_chars": 0,
+                    "search_requests": 0,
+                    "read_requests": 0,
+                    "read_lines_requested": 0,
+                    "read_lines_unique": 0,
+                    "read_lines_overlap": 0,
+                }
+                self._record_metrics(
+                    "read_file",
+                    arguments,
+                    raw,
+                    scratch,
+                    policy_coverage,
+                    include_output_chars=False,
+                    totals=policy_totals,
+                )
+            return filtered
+
+        def intercept_read_files(
+            arguments: dict[str, Any], execute: Callable[[], str]
+        ) -> str:
+            paths = arguments.get("paths")
+            if not isinstance(paths, list) or not paths:
+                raw = execute()
+                metrics["tool_executions"] += 1
+                return raw
+            state = read_policy_state
+            policy_coverage = state["coverage"] if state is not None else read_coverage
+            policy_totals = state["totals"] if state is not None else read_totals
+            requested: list[tuple[str, int, int]] = []
+            for path in paths:
+                item = self._read_file_range(
+                    {
+                        "path": path,
+                        "offset": 1,
+                        "limit": arguments.get("limit", 120),
+                    },
+                    policy_totals,
+                )
+                if item is None:
+                    continue
+                requested.append(item)
+                key = self._coverage_path(item[0])
+                signature = self.toolbox.workspace.file_version(item[0])
+                if signature is None or read_versions.get(key) != signature:
+                    read_coverage.pop(key, None)
+                    read_totals.pop(key, None)
+                    read_versions.pop(key, None)
+                    context_coverage.pop(key, None)
+                    context_totals.pop(key, None)
+                    policy_coverage.pop(key, None)
+                    policy_totals.pop(key, None)
+            if requested and len(requested) == len(paths) and all(
+                self._fully_covered(policy_coverage, path, start, end)
+                for path, start, end in requested
+            ):
+                if read_policy_state is not None:
+                    read_policy_state["blocked"] += 1
+                metrics["tool_repeats_blocked"] += 1
+                for path, start, end in requested:
+                    line_count = max(0, end - start + 1)
+                    metrics["read_requests"] += 1
+                    metrics["read_lines_requested"] += line_count
+                    metrics["read_lines_overlap"] += line_count
+                return (
+                    "LEITURA BLOQUEADA: todos os arquivos/faixas de read_files já "
+                    "foram entregues nesta tarefa. Reutilize o contexto/histórico "
+                    "ou solicite arquivos/linhas ainda não cobertos."
+                )
+
+            raw = execute()
+            metrics["tool_executions"] += 1
+            previous_coverage = {
+                path: list(ranges) for path, ranges in policy_coverage.items()
+            }
+            blocks = list(re.finditer(r"(?m)^=== (.+?) ===\r?\n", raw))
+            if not blocks:
+                return raw
+            parts: list[str] = []
+            for index, match in enumerate(blocks):
+                end = blocks[index + 1].start() if index + 1 < len(blocks) else len(raw)
+                path = match.group(1).replace("\\", "/")
+                body = raw[match.end():end].rstrip()
+                filtered = self._filter_read_file_overlap(
+                    body, previous_coverage, path
+                )
+                if body.lower().startswith("(não lido:"):
+                    parts.append(f"=== {path} ===\n{body}")
+                    continue
+                self._record_metrics(
+                    "read_file",
+                    {"path": path},
+                    body,
+                    metrics,
+                    read_coverage,
+                    include_output_chars=False,
+                    totals=read_totals,
+                    versions=read_versions,
+                    version_for=self.toolbox.workspace.file_version,
+                )
+                if state is not None:
+                    scratch = {
+                        "tool_output_chars": 0,
+                        "search_requests": 0,
+                        "read_requests": 0,
+                        "read_lines_requested": 0,
+                        "read_lines_unique": 0,
+                        "read_lines_overlap": 0,
+                    }
+                    self._record_metrics(
+                        "read_file",
+                        {"path": path},
+                        body,
+                        scratch,
+                        policy_coverage,
+                        include_output_chars=False,
+                        totals=policy_totals,
+                    )
+                if filtered.startswith("LEITURA BLOQUEADA:"):
+                    metrics["tool_repeats_blocked"] += 1
+                parts.append(f"=== {path} ===\n{filtered}")
+                previous_coverage = {
+                    source: list(ranges) for source, ranges in policy_coverage.items()
+                }
+            return "\n\n".join(parts)
 
         while True:
             if self.max_turns is not None and turn >= self.max_turns:
@@ -825,6 +1214,8 @@ class Agent:
                 call_id, name, raw_arguments = self._read_call(call)
                 arguments, parse_error = self._parse_arguments(raw_arguments)
                 result_is_novel = False
+                metrics_result: str | None = None
+                batch_all_reads_blocked = False
 
                 if parse_error:
                     # O erro de JSON é informação nova: o modelo precisa dele
@@ -882,20 +1273,52 @@ class Agent:
                         self._stubbed_keys.discard(chave)
                         seen_calls.add(chave)
                         self._call_keys[call_id] = chave
-
                         if self.on_tool_call:
                             try:
                                 self.on_tool_call(name, arguments)
                             except Exception:  # progresso nunca derruba o loop
                                 pass
 
-                        result = self.toolbox.execute(name, arguments)
+                        if name in {"read_file", "read_files", "batch"}:
+                            visible_coverage, visible_totals = self._visible_read_state(
+                                context_coverage, context_totals
+                            )
+                        else:
+                            visible_coverage, visible_totals = {}, {}
+                        read_policy_state = {
+                            "calls": 0,
+                            "blocked": 0,
+                            "coverage": visible_coverage,
+                            "totals": visible_totals,
+                        }
+                        try:
+                            with self.toolbox.intercept_reads(intercept_read_file):
+                                result = self.toolbox.execute(name, arguments)
+                        finally:
+                            policy_result = read_policy_state
+                            read_policy_state = None
+
+                        metrics_result = str(result)
                         batch_calls = arguments.get("calls") if name == "batch" else None
-                        metrics["tool_executions"] += (
-                            sum(isinstance(item, dict) and item.get("tool") != "batch" for item in batch_calls)
-                            if isinstance(batch_calls, list)
-                            else 1
-                        )
+                        if isinstance(batch_calls, list):
+                            metrics["tool_executions"] += sum(
+                                isinstance(item, dict)
+                                and item.get("tool") not in {"batch", "read_file", "read_files"}
+                                for item in batch_calls
+                            )
+                            if (
+                                batch_calls
+                                and all(
+                                    isinstance(item, dict)
+                                    and item.get("tool") in {"read_file", "read_files"}
+                                    for item in batch_calls
+                                )
+                                and policy_result
+                                and policy_result["calls"] == policy_result["blocked"]
+                            ):
+                                batch_all_reads_blocked = True
+                        elif name not in {"read_file", "read_files"}:
+                            metrics["tool_executions"] += 1
 
                         texto = str(result)
                         digest = hashlib.sha1(
@@ -915,11 +1338,22 @@ class Agent:
                             metrics["tool_repeats_blocked"] += 1
                         else:
                             seen_results[digest] = name
-                            result_is_novel = True
+                            result_is_novel = (
+                                not texto.startswith("LEITURA BLOQUEADA:")
+                                and not batch_all_reads_blocked
+                            )
 
                 executed.append(name)
                 new_lines = self._record_metrics(
-                    name, arguments, str(result), metrics, read_coverage
+                    name,
+                    arguments,
+                    metrics_result if metrics_result is not None else str(result),
+                    metrics,
+                    read_coverage,
+                    totals=read_totals,
+                    versions=read_versions,
+                    version_for=self.toolbox.workspace.file_version,
+                    skip_intercepted_reads=name in {"read_file", "read_files", "batch"},
                 )
                 if result_is_novel:
                     if name in {"read_file", "read_files", "read_symbol", "search_text"}:

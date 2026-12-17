@@ -13,7 +13,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from .symbols import (
     EXACT,
@@ -91,6 +91,7 @@ class ProjectIndex:
         *,
         cache_path: str | Path | None = None,
         max_files: int = MAX_INDEXED_FILES,
+        source_reader: Callable[[str | Path], str] | None = None,
     ) -> None:
         self.root = Path(root).resolve()
         self.cache_path = (
@@ -99,6 +100,7 @@ class ProjectIndex:
             else self.root / ".mini-harness" / "index.json"
         )
         self.max_files = int(max_files)
+        self._source_reader = source_reader
 
         self._files: dict[str, FileEntry] = {}
         self._by_name: dict[str, list[Symbol]] = {}
@@ -108,6 +110,10 @@ class ProjectIndex:
         # Quantos arquivos foram realmente reprocessados (AST) no último refresh.
         self.files_parsed = 0
         self.refreshes = 0
+
+    def set_source_reader(self, reader: Callable[[str | Path], str]) -> None:
+        """Share workspace snapshot caching for symbol-source excerpts."""
+        self._source_reader = reader
 
     # ------------------------------------------------------------------
     # Construção
@@ -585,7 +591,12 @@ class ProjectIndex:
         caminho = self.root / symbol.path
 
         try:
-            linhas = caminho.read_text(encoding="utf-8").splitlines()
+            texto = (
+                self._source_reader(caminho)
+                if self._source_reader is not None
+                else caminho.read_text(encoding="utf-8")
+            )
+            linhas = texto.splitlines()
         except (OSError, UnicodeDecodeError) as exc:
             return f"(não foi possível ler {symbol.path}: {exc})"
 

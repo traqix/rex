@@ -45,6 +45,8 @@ class ContextPack:
     search_hits: int = 0
     chars: int = 0
     index_files_parsed: int = 0
+    read_ranges: tuple[tuple[str, int, int], ...] = ()
+    read_totals: tuple[tuple[str, int], ...] = ()
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -53,6 +55,8 @@ class ContextPack:
             "search_hits": self.search_hits,
             "chars": self.chars,
             "index_files_parsed": self.index_files_parsed,
+            "read_ranges": [list(item) for item in self.read_ranges],
+            "read_totals": [list(item) for item in self.read_totals],
         }
 
 
@@ -196,7 +200,7 @@ class ContextPlanner:
             if overview:
                 chunks.append((f"MAPA LOCAL DO PROJETO:\n{overview}", (), (), 0))
 
-        text, files, symbol_names, hits = self._pack(chunks)
+        text, files, symbol_names, hits, ranges, totals = self._pack(chunks)
         return ContextPack(
             text=text,
             files=files,
@@ -204,6 +208,8 @@ class ContextPlanner:
             search_hits=hits,
             chars=len(text),
             index_files_parsed=parsed,
+            read_ranges=ranges,
+            read_totals=totals,
         )
 
     def _paths(self, query: str) -> list[str]:
@@ -360,11 +366,20 @@ class ContextPlanner:
     def _pack(
         self,
         chunks: Iterable[tuple[str, tuple[str, ...], tuple[str, ...], int]],
-    ) -> tuple[str, tuple[str, ...], tuple[str, ...], int]:
+    ) -> tuple[
+        str,
+        tuple[str, ...],
+        tuple[str, ...],
+        int,
+        tuple[tuple[str, int, int], ...],
+        tuple[tuple[str, int], ...],
+    ]:
         parts: list[str] = []
         files: list[str] = []
         symbols: list[str] = []
         hits = 0
+        ranges: set[tuple[str, int, int]] = set()
+        totals: dict[str, int] = {}
         header = "CONTEXTO LOCAL PR\u00e9-CARREGADO (extra\u00eddo sem LLM; valide no c\u00f3digo-fonte):"
         used = len(header) + 2
         seen: set[str] = set()
@@ -379,6 +394,8 @@ class ContextPlanner:
                 marker = "\n[contexto local cortado pelo or\u00e7amento]"
                 trecho = text[: max(0, remaining - len(marker))].rsplit("\n", 1)[0]
                 text = trecho + marker
+            else:
+                self._collect_visible_ranges(text, ranges, totals)
             parts.append(text)
             used += len(text) + 2
             for path in source_files:
@@ -389,8 +406,45 @@ class ContextPlanner:
                     symbols.append(symbol)
             hits += count
         if not parts:
-            return "", (), (), 0
+            return "", (), (), 0, (), ()
         result = header + "\n\n" + "\n\n".join(parts)
         if len(result) > self.max_chars:
             result = result[: self.max_chars]
-        return result, tuple(files), tuple(symbols), hits
+        return (
+            result,
+            tuple(files),
+            tuple(symbols),
+            hits,
+            tuple(sorted(ranges)),
+            tuple(sorted(totals.items())),
+        )
+
+    @staticmethod
+    def _collect_visible_ranges(
+        text: str,
+        ranges: set[tuple[str, int, int]],
+        totals: dict[str, int],
+    ) -> None:
+        # Only complete chunks are indexed: a truncated excerpt must never
+        # cause the agent to believe unseen lines were already delivered.
+        if "cortado" in text.lower() or "continua em " in text.lower():
+            return
+        for match in re.finditer(
+            r"--- ([^\r\n:]+):(\d+)-(\d+) ---", text
+        ):
+            ranges.add((match.group(1).replace("\\", "/"), int(match.group(2)), int(match.group(3))))
+        for match in re.finditer(
+            r"\[([^\]\r\n]+): linhas (\d+)-(\d+) de (\d+)\]", text
+        ):
+            path = match.group(1).replace("\\", "/")
+            start, end, total = map(int, match.group(2, 3, 4))
+            ranges.add((path, start, end))
+            totals[path] = total
+        # Search results carry exact source line numbers; context lines are
+        # also shown to the model, so all numbered lines are covered.
+        search_lines: dict[str, list[int]] = {}
+        for match in re.finditer(r"(?m)^([^\r\n:]+):(\d+):", text):
+            path = match.group(1).replace("\\", "/")
+            search_lines.setdefault(path, []).append(int(match.group(2)))
+        for path, numbers in search_lines.items():
+            ranges.update((path, number, number) for number in numbers)

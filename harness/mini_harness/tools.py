@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import re
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
@@ -275,6 +276,9 @@ class ToolBox:
         # Índice de símbolos (AST): criado na primeira ferramenta de código.
         self._symbol_index: ProjectIndex | None = symbol_index
         self._context_planner: ContextPlanner | None = None
+        self._read_interceptor: Callable[[str, dict[str, Any], Callable[[], str]], str] | None = None
+        if self._symbol_index is not None:
+            self._symbol_index.set_source_reader(workspace.read_text_snapshot)
 
         self._handlers: dict[str, Callable[..., str]] = {
             "list_files": lambda path=".", recursive=False, pattern=None: (
@@ -331,6 +335,7 @@ class ToolBox:
                 cache_path=(
                     Path(self.workspace.root) / ".mini-harness" / "index.json"
                 ),
+                source_reader=self.workspace.read_text_snapshot,
             )
 
         self._symbol_index.refresh()
@@ -562,8 +567,19 @@ class ToolBox:
                 for spec in specs
                 if spec["function"]["name"] in self.allowed
             ]
-
         return specs
+
+    @contextmanager
+    def intercept_reads(
+        self, callback: Callable[[str, dict[str, Any], Callable[[], str]], str]
+    ):
+        """Apply an agent's per-turn read policy, including reads in batch."""
+        previous = self._read_interceptor
+        self._read_interceptor = callback
+        try:
+            yield
+        finally:
+            self._read_interceptor = previous
 
     def execute(self, name: str, arguments: dict[str, Any] | None = None) -> str:
         """Executa a ferramenta e devolve sempre uma string.
@@ -582,6 +598,14 @@ class ToolBox:
             return f"Argumentos inválidos para {name}: esperado um objeto JSON."
 
         try:
+            if name in {"read_file", "read_files"} and self._read_interceptor is not None:
+                return str(
+                    self._read_interceptor(
+                        name,
+                        args,
+                        lambda: str(handler(**args)),
+                    )
+                )
             return str(handler(**args))
         except (WorkspaceError, ChannelError) as exc:
             return str(exc)

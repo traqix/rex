@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import fnmatch
 import re
+import threading
+from collections import OrderedDict
 from pathlib import Path
 from typing import Sequence
 
@@ -24,6 +26,8 @@ MAX_READ_FILES = 12
 # pedir de novo. Parar aqui, com aviso explícito, devolve uma resposta útil
 # (completa no que veio) na primeira tentativa.
 MAX_RESULT_CHARS = 8_000
+MAX_CACHED_TEXT_CHARS = 16 * 1024 * 1024
+MAX_CACHED_TEXT_FILES = 64
 
 
 class WorkspaceError(RuntimeError):
@@ -50,6 +54,47 @@ class Workspace:
         self.max_write_bytes = int(max_write_bytes)
         # Teto de chars de uma resposta de leitura/busca (ver MAX_RESULT_CHARS).
         self.max_result_chars = int(max_result_chars)
+        self._text_cache: OrderedDict[Path, tuple[tuple[int, int, int], str]] = OrderedDict()
+        self._text_cache_chars = 0
+        self._text_cache_lock = threading.RLock()
+        self._file_generations: dict[Path, int] = {}
+
+    def _read_text(self, file: Path) -> str:
+        """Read one UTF-8 snapshot, reusing it across range reads and searches."""
+        file = file.resolve()
+        stat = file.stat()
+        signature = (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
+        with self._text_cache_lock:
+            cached = self._text_cache.get(file)
+            if cached is not None and cached[0] == signature:
+                self._text_cache.move_to_end(file)
+                return cached[1]
+            if cached is not None:
+                self._text_cache_chars -= len(cached[1])
+                del self._text_cache[file]
+
+            content = file.read_text(encoding="utf-8")
+            after = file.stat()
+            if (after.st_mtime_ns, after.st_ctime_ns, after.st_size) != signature:
+                return content
+            if len(content) <= MAX_CACHED_TEXT_CHARS:
+                self._text_cache[file] = (signature, content)
+                self._text_cache_chars += len(content)
+                while self._text_cache and (
+                    self._text_cache_chars > MAX_CACHED_TEXT_CHARS
+                    or len(self._text_cache) > MAX_CACHED_TEXT_FILES
+                ):
+                    _, (_, evicted) = self._text_cache.popitem(last=False)
+                    self._text_cache_chars -= len(evicted)
+            return content
+
+    def _invalidate_text(self, file: Path) -> None:
+        with self._text_cache_lock:
+            key = file.resolve()
+            self._file_generations[key] = self._file_generations.get(key, 0) + 1
+            cached = self._text_cache.pop(key, None)
+            if cached is not None:
+                self._text_cache_chars -= len(cached[1])
 
     # ------------------------------------------------------------------
     # Caminhos
@@ -74,6 +119,20 @@ class Workspace:
     def relative(self, path: Path) -> str:
         """Caminho relativo à raiz, sempre com barras normais."""
         return path.relative_to(self.root).as_posix()
+
+    def file_version(self, path: str | Path) -> tuple[int, int, int, int] | None:
+        """Return the metadata signature used to invalidate read coverage."""
+        try:
+            stat = self.resolve(path).stat()
+        except (OSError, WorkspaceError):
+            return None
+        with self._text_cache_lock:
+            generation = self._file_generations.get(self.resolve(path), 0)
+        return stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, generation
+
+    def read_text_snapshot(self, path: str | Path) -> str:
+        """Read a workspace text file through the shared versioned cache."""
+        return self._read_text(self.resolve(path))
 
     # ------------------------------------------------------------------
     # Ferramentas
@@ -160,7 +219,7 @@ class Workspace:
             )
 
         try:
-            text = file.read_text(encoding="utf-8")
+            text = self._read_text(file)
         except UnicodeDecodeError:
             raise WorkspaceError(
                 "Arquivo não é texto UTF-8 ou contém dados binários."
@@ -274,7 +333,7 @@ class Workspace:
             try:
                 if arquivo.stat().st_size > self.max_read_bytes:
                     continue
-                conteudo = arquivo.read_text(encoding="utf-8")
+                conteudo = self._read_text(arquivo)
             except (OSError, UnicodeDecodeError):
                 continue  # binário/ilegível: segue
 
@@ -401,6 +460,7 @@ class Workspace:
 
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(content, encoding="utf-8")
+        self._invalidate_text(file)
 
         return f"Arquivo salvo: {self.relative(file)}"
 
@@ -416,7 +476,7 @@ class Workspace:
         if file.stat().st_size > self.max_read_bytes:
             raise WorkspaceError("Arquivo excede o limite de edição.")
 
-        content = file.read_text(encoding="utf-8")
+        content = self._read_text(file)
         occurrences = content.count(old_text)
 
         if occurrences == 0:
@@ -438,6 +498,7 @@ class Workspace:
             )
 
         file.write_text(updated, encoding="utf-8")
+        self._invalidate_text(file)
 
         return f"Arquivo editado: {self.relative(file)}"
 

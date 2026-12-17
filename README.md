@@ -135,6 +135,7 @@ MINI-HARNESS/
    │  ├─ codeindex.py        ProjectIndex: índice incremental em .mini-harness/index.json,
    │  │                      busca, resolução de chamadas (EXACT/LIKELY/UNRESOLVED), referências
    │  ├─ symbolcontext.py    read_symbol_context: código + aninhadas + dependências + orçamento
+   │  ├─ retrieval.py       ContextPlanner: pré-carrega contexto, símbolos, linhas e testes relacionados
    │  ├─ projectmap.py       project_map: pastas, símbolos de topo, imports locais, entradas, testes
    │  ├─ client.py           cliente HTTP do serviço + chat de terminal (+ git_summary)
    │  └─ service/
@@ -145,6 +146,7 @@ MINI-HARNESS/
    ├─ tests/
    │  ├─ test_mini_harness.py  101 testes
    │  ├─ test_symbols.py        37 testes (índice AST, project_map/read_symbol/search_symbols)
+   │  ├─ test_retrieval.py     11 testes (contexto inicial, tarefa do anexo, isolamento por tarefa, stack trace, testes relacionados, ferramenta composta, sobreposição)
    │  ├─ test_service.py        99 testes
    │  ├─ test_team.py           40 testes
    │  ├─ test_packaging.py       9 testes (requirements/.env.example/README/pyproject/CI)
@@ -390,6 +392,7 @@ Semântica do `Channel`:
 | `project_map` | `path`, `max_chars` | mapa do projeto montado do índice: pastas, arquivos com os **símbolos de topo**, **imports locais** (quem importa quem), **entradas** (`if __name__ == "__main__"`) e **testes** (resumidos, não um por linha). Use na 1ª volta em vez de listar pastas |
 | `search_symbols` | `pattern`, `kind`, `max_results` | procura funções/métodos/classes no **índice AST** do projeto (sem abrir arquivo) e devolve `arquivo:linhas  kind  assinatura  — doc` |
 | `read_symbol` | `name`, `depth`, `references`, `max_chars` | lê **uma** função/classe pelo nome: o código (com as aninhadas já dentro), as dependências locais resolvidas por import/`self` (sem repetir) e, com `references=True`, quem a chama. Ver "Índice de símbolos" |
+| `inspect_code` | `query`, `max_chars` | localiza símbolos, funções aninhadas, trechos por identificador/stack trace e testes relacionados em uma operação composta |
 | `write_file` | `path`, `content` | limite `max_write_bytes`; cria pastas |
 | `edit_file` | `path`, `old_text`, `new_text` | `old_text` precisa ser **único**; 0 ou 2+ ocorrências = erro |
 | `run_command` | `command` | PowerShell no workspace, com autorização prévia; saída acima de 2 KB vai para `.mini-harness/toolout/` e volta resumida (cabeçalho + últimas linhas + caminho do arquivo) |
@@ -411,7 +414,11 @@ O harness mantém um índice **local** do código Python (parser `ast`, sem depe
 
 Ele fica em `<workspace>/.mini-harness/index.json` e é **incremental**: cada arquivo só é reparseado quando muda (`mtime_ns` + tamanho; o conteúdo tem digest blake2b). Reiniciar o serviço não reindexa o projeto.
 
-O modelo consulta por três ferramentas:
+Antes da primeira chamada ao LLM, o `ContextPlanner` usa o índice e pistas explícitas da tarefa para pré-carregar um pacote local limitado: símbolos mencionados, funções aninhadas e dependências diretas, caminhos/linhas de stack trace, ocorrências lexicais e testes com nomes relacionados. A busca é determinística e conservadora; não tenta adivinhar intenção sem evidência. O pacote informa arquivos e símbolos de origem e pode ser complementado com `inspect_code`.
+
+O pacote inicial é medido junto com cada turno. No chat e no log do serviço, as métricas mostram chamadas ao LLM, ferramentas pedidas/executadas, linhas solicitadas, linhas novas e sobrepostas, e tamanho do contexto pré-carregado. `metrics` também aparece na resposta HTTP do turno.
+
+O fluxo do índice expõe três ferramentas principais:
 
 ```
 project_map()                      # 1ª volta: onde estou?
@@ -470,8 +477,9 @@ Cada ida ao modelo reenvia **o prompt de sistema + as especificações das ferra
 
 | Parte | Tamanho | Pago em |
 |---|---|---|
-| Prompt de sistema | ~3,6 KB (~900 tokens) | toda iteração |
-| Especificações das 12 ferramentas | ~5,3 KB (~1 320 tokens) | toda iteração |
+| Prompt de sistema | ~4,1 KB (~1 020 tokens) | toda iteração |
+| Especificações das 13 ferramentas | ~5,5 KB (~1 370 tokens) | toda iteração |
+| Contexto local pré-carregado | até 6 KB (~1 500 tokens) | toda iteração do turno |
 | Resultado de ferramenta que entra no contexto | até `HARNESS_MAX_TOOL_CHARS` (8 KB) cada | toda iteração a partir daquela |
 | Argumentos de `write_file`/`edit_file`/`batch` | até `HARNESS_MAX_WRITE_BYTES` | toda iteração a partir daquela |
 | Histórico do chat (`HARNESS_HISTORY_LIMIT`, 40 mensagens) | variável | toda iteração |
@@ -486,7 +494,7 @@ Ou seja: um turno com 20 iterações paga ~44 mil tokens só de cabeçalho, e o 
 
 Ferramentas de leitura também param antes do corte cego: `read_files` tem um **orçamento total** de caracteres (padrão `max_result_chars`, alinhado a `HARNESS_MAX_TOOL_CHARS`) e diz quantos arquivos ficaram de fora em vez de entregar um texto picotado no meio; `search_text` para em `max_results` **ou** no teto de caracteres, com aviso.
 
-E a maior economia não é cortar contexto, é **não precisar dele**: `project_map` + `search_symbols` + `read_symbol` respondem "onde está X, o que tem dentro, o que chama e quem usa" numa volta só, do índice local (seção anterior) — em vez de 3-4 voltas de `list_files`/`search_text`/`read_file`.
+O `ContextPlanner` reduz a investigação inicial sem uma rodada do LLM. Para buscas novas, `inspect_code` combina índice, funções aninhadas, dependências, trechos lexicais e testes prováveis numa operação. `project_map`, `search_symbols` e `read_symbol` continuam disponíveis para ampliar ou confirmar a seleção.
 
 Como saber se está funcionando: a linha de uso do chat mostra o cache.
 
@@ -615,6 +623,7 @@ que executam PowerShell/git de verdade; o teste `live` fica fora do CI (gasta to
 | `tests/test_team.py` | 40 | canal (todos/subconjunto/cursor/erros), serialização do canal, memória por agente, ferramentas de canal, orquestração de equipe, integração com worker/serviço |
 | `tests/test_chatinput.py` | 23 | **entrada do chat**: paste multi-linha vira uma mensagem só (nos dois REPLs), bloco com cerca `"""`/`'''`/```` ``` ```` (fechar só com a mesma, truncar se não fechar), continuação com `\`, comando colado não é comando, Ctrl+C cancela a linha sem fechar o chat, EOF encerra, detector com erro/fora de console cai para linha a linha |
 | `tests/test_live.py` | 1 | opcional (`HARNESS_LIVE=1`): 1 chamada real ao provedor + `usage` |
+| `tests/test_retrieval.py` | 11 | planejador local antes do LLM, tarefa do anexo, isolamento por tarefa, stack trace, testes relacionados, orçamento, ferramenta composta, leituras em batch e medição de sobreposição |
 | `tests/test_symbols.py` | 37 | índice AST (funções/métodos/classes/aninhadas), resolução de chamadas com confiança (aninhada, mesmo arquivo, `self.`, import relativo, nome único, receptor desconhecido), referências, contexto com orçamento e deduplicação, indexação incremental + cache em disco, arquivo com erro de sintaxe, **`project_map` (pastas, símbolos de topo, imports locais, entradas, testes resumidos, escopo por `path`, orçamento)**, `search_symbols`/`read_symbol` no `ToolBox` e regressão do "agente cego" (último resultado nunca é compactado; orçamento não conta o histórico) |
 | `tests/test_packaging.py` | 9 | `requirements.txt` pinado e compatível com o ambiente instalado; `.env.example` cita exatamente as variáveis do `Config` e seus padrões comentados batem com o código; README manda instalar via `requirements.txt`; `pyproject.toml` casa com `mini_harness.__version__` e usa as mesmas versões pinadas; `.github/workflows/ci.yml` roda a suíte no Windows com `--version` |
 
