@@ -11,7 +11,7 @@ import re
 from pathlib import Path
 from logging.handlers import RotatingFileHandler
 from dotenv import load_dotenv
-from openai import OpenAI
+from openai import OpenAI, RateLimitError
 
 
 # ============================================================
@@ -32,6 +32,15 @@ MODEL = os.getenv(
     "MODEL",
     "deepseek/deepseek-v4.1-flash-1214"
 )
+
+# Rate limit (HTTP 429): tentativas extras e espera (segundos) quando o
+# provedor não manda o header Retry-After. Modelos ":free" do OpenRouter
+# têm limites baixos — 30s é a espera padrão entre tentativas.
+RATE_LIMIT_RETRIES = int(os.getenv("HARNESS_RATE_LIMIT_RETRIES", "3"))
+RATE_LIMIT_WAIT = float(os.getenv("HARNESS_RATE_LIMIT_WAIT", "30"))
+# Teto para o Retry-After do provedor: acima disso o agente desiste (em
+# vez de dormir por muitos minutos) e o usuário decide quando voltar.
+RATE_LIMIT_MAX_WAIT = 300.0
 
 if not API_KEY:
     print("ERRO: OPENROUTER_API_KEY não encontrada no .env")
@@ -94,6 +103,102 @@ client = OpenAI(
     timeout=120,
     max_retries=2
 )
+
+
+# ============================================================
+# RATE LIMIT (HTTP 429)
+# ============================================================
+
+def extract_retry_after(error):
+    """Lê o header `Retry-After` (segundos) que o provedor mandou no 429.
+
+    O 429 do OpenRouter ("Provider returned error") nem sempre traz esse
+    header; quando vem, é a única fonte oficial de quanto esperar.
+    Devolve None se não vier ou se for um formato que não sabemos ler.
+    """
+    response = getattr(error, "response", None)
+    headers = getattr(response, "headers", None)
+
+    if headers is None:
+        return None
+
+    try:
+        raw = headers.get("retry-after")
+    except AttributeError:
+        return None
+
+    if raw is None:
+        return None
+
+    try:
+        return max(0.0, float(raw))
+    except (TypeError, ValueError):
+        # HTTP-date ou outro formato: cai para a espera padrão.
+        return None
+
+
+def request_model():
+    """Chama o modelo tratando rate limit (HTTP 429).
+
+    - Provedor mandou `Retry-After`: espera esse tempo, mas no máximo
+      `RATE_LIMIT_MAX_WAIT` (300s) — acima disso aborta em vez de dormir
+      por muitos minutos.
+    - Sem `Retry-After`: espera `RATE_LIMIT_WAIT` (30s por padrão).
+    - Tenta até `RATE_LIMIT_RETRIES` vezes além da primeira chamada.
+    - Devolve None quando desiste: o turno aborta com o histórico
+      intacto (nada foi adicionado à conversa) e o usuário pode tentar
+      de novo quando quiser.
+    """
+    for attempt in range(RATE_LIMIT_RETRIES + 1):
+        try:
+            return client.chat.completions.create(
+                model=MODEL,
+                messages=messages,
+                tools=TOOLS,
+                tool_choice="auto",
+                max_tokens=8000
+            )
+        except RateLimitError as error:
+            wait = extract_retry_after(error)
+
+            if wait is None:
+                wait = RATE_LIMIT_WAIT
+
+            if wait > RATE_LIMIT_MAX_WAIT:
+                logger.error(
+                    "RATE LIMIT: provedor pediu %.0fs (teto %.0fs); abortando",
+                    wait, RATE_LIMIT_MAX_WAIT
+                )
+                print(
+                    f"\nRate limit (429): o provedor pediu {wait:.0f}s de "
+                    f"espera (teto: {RATE_LIMIT_MAX_WAIT:.0f}s). Turno abortado."
+                )
+                return None
+
+            if attempt >= RATE_LIMIT_RETRIES:
+                logger.error(
+                    "RATE LIMIT: esgotadas %s esperas de %.0fs",
+                    RATE_LIMIT_RETRIES, wait
+                )
+                print(
+                    f"\nRate limit (429) persistiu após {RATE_LIMIT_RETRIES} "
+                    f"espera(s) de {wait:.0f}s. Turno abortado; tente de novo "
+                    "em instantes."
+                )
+                return None
+
+            logger.warning(
+                "RATE LIMIT 429: tentativa %s/%s em %.0fs",
+                attempt + 1, RATE_LIMIT_RETRIES, wait
+            )
+            print(
+                f"\nRate limit (429): esperando {wait:.0f}s e tentando de "
+                f"novo ({attempt + 1}/{RATE_LIMIT_RETRIES})..."
+            )
+
+            time.sleep(wait)
+
+    return None
 
 
 # ============================================================
@@ -468,13 +573,11 @@ def ask_agent():
 
         start = time.time()
 
-        response = client.chat.completions.create(
-            model=MODEL,
-            messages=messages,
-            tools=TOOLS,
-            tool_choice="auto",
-            max_tokens=8000
-        )
+        response = request_model()
+
+        if response is None:
+            logger.warning("TURN ABORTED: rate limit esgotado")
+            return
 
         elapsed = time.time() - start
 

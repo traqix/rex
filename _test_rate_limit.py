@@ -1,0 +1,127 @@
+"""Simula o tratamento de rate limit (429) do mini_code.py sem chamar a API.
+
+Extrai `extract_retry_after` e `request_model` do arquivo real e roda os
+dois com o cliente do OpenRouter stubado. Valida:
+
+1. `Retry-After` presente: espera o tempo do provedor e recupera.
+2. Sem `Retry-After`: usa a espera padrão configurável.
+3. 429 persistente: desiste depois do número configurado de tentativas.
+4. `Retry-After` acima do teto: aborta sem dormir.
+"""
+
+import logging
+import re
+from pathlib import Path
+
+SRC = Path(__file__).with_name("mini_code.py").read_text(encoding="utf-8")
+
+block = re.search(
+    r"def extract_retry_after.*?(?=# WORKSPACE SECURITY)",
+    SRC,
+    re.DOTALL,
+).group(0)
+
+ns = {
+    "RateLimitError": type("RateLimitError", (Exception,), {}),
+    "RATE_LIMIT_RETRIES": 3,
+    "RATE_LIMIT_WAIT": 0.0,   # não dormir de verdade nos testes
+    "RATE_LIMIT_MAX_WAIT": 300.0,
+    "time": __import__("time"),
+    "logger": logging.getLogger("sim"),
+    "MODEL": "stub",
+    "messages": [],
+    "TOOLS": [],
+}
+
+class FakeHeaders(dict):
+    pass
+
+def make_error(retry_after=None):
+    class Response:
+        headers = FakeHeaders()
+        if retry_after is not None:
+            headers["retry-after"] = retry_after
+
+    class Error(ns["RateLimitError"]):
+        response = Response()
+
+    return Error("429")
+
+class FakeClient:
+    def __init__(self, script):
+        self.script = list(script)
+        self.calls = 0
+
+    def create(self, **kwargs):
+        self.calls += 1
+        action = self.script.pop(0)
+        if isinstance(action, Exception):
+            raise action
+        return action
+
+class ChatCompletions:
+    def __init__(self, client):
+        self._client = client
+
+    def create(self, **kwargs):
+        return self._client.create(**kwargs)
+
+class Chat:
+    def __init__(self, client):
+        self.completions = ChatCompletions(client)
+
+class FakeOpenAI:
+    def __init__(self, client):
+        self.chat = Chat(client)
+
+def run(script, retry_after):
+    """Executa request_model com um script de respostas; devolve (resultado, chamadas)."""
+    fake = FakeClient([make_error(retry_after) if item == 429 else item for item in script])
+    ns_local = dict(ns)
+    ns_local["client"] = FakeOpenAI(fake)
+    exec(block, ns_local)
+    result = ns_local["request_model"]()
+    return result, fake.calls
+
+failures = []
+
+# 1. Retry-After=0 do provedor: recupera na 2ª chamada
+result, calls = run([429, "RESPOSTA"], retry_after="0")
+if result != "RESPOSTA" or calls != 2:
+    failures.append(f"caso 1: result={result!r} calls={calls} (esperado RESPOSTA, 2)")
+
+# 2. Sem Retry-After: 3 falhas e recupera na última tentativa
+result, calls = run([429, 429, 429, "RESPOSTA"], retry_after=None)
+if result != "RESPOSTA" or calls != 4:
+    failures.append(f"caso 2: result={result!r} calls={calls} (esperado RESPOSTA, 4)")
+
+# 3. 429 persistente: desiste após 1 + RATE_LIMIT_RETRIES chamadas
+result, calls = run([429, 429, 429, 429, 429], retry_after=None)
+if result is not None or calls != 4:
+    failures.append(f"caso 3: result={result!r} calls={calls} (esperado None, 4)")
+
+# 4. Retry-After acima do teto (300s): aborta na hora, 1 chamada só
+result, calls = run([429, "NAO DEVERIA"], retry_after="600")
+if result is not None or calls != 1:
+    failures.append(f"caso 4: result={result!r} calls={calls} (esperado None, 1)")
+
+# 5. extract_retry_after com header inválido (HTTP-date): None
+bad = make_error(retry_after="Wed, 21 Oct 2026 07:28:00 GMT")
+ns_local = dict(ns)
+exec(block, ns_local)
+value = ns_local["extract_retry_after"](bad)
+if value is not None:
+    failures.append(f"caso 5: extract_retry_after devolveu {value!r} (esperado None)")
+
+# 6. extract_retry_after sem resposta: None
+value = ns_local["extract_retry_after"](ns["RateLimitError"]("sem response"))
+if value is not None:
+    failures.append(f"caso 6: extract_retry_after devolveu {value!r} (esperado None)")
+
+if failures:
+    print("FALHOU:")
+    for failure in failures:
+        print(f"  - {failure}")
+    raise SystemExit(1)
+
+print("RATE LIMIT TESTS OK (6 casos)")
