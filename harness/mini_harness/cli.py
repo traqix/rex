@@ -12,6 +12,7 @@ from typing import Callable, Optional
 
 from . import __version__
 from .agent import Agent, STOP_LLM_ERROR, STOP_MAX_TURNS, build_system_prompt
+from .chatinput import describe_message, read_message
 from .config import Config, ConfigError, HARNESS_DIR
 from .llm import LLM, OpenRouterLLM
 from .shell import Shell
@@ -221,6 +222,7 @@ def repl(
     auto: bool,
     log_path: Path | None = None,
     read: Callable[[str], str] = input,
+    has_pending: Optional[Callable[[], bool]] = None,
     out: Callable[[str], None] = print,
 ) -> int:
     """Loop de conversa com o usuário. Devolve o código de saída."""
@@ -239,20 +241,36 @@ def repl(
     out("  /clear - limpar histórico")
     out("  /logs  - mostrar caminho do log")
     out("  /help  - mostrar esta ajuda")
+    out("")
+    out("Entrada: cole várias linhas (vira uma mensagem só); bloco com \"\"\"…\"\"\";")
+    out("continuação com \\ no fim da linha; Ctrl+C cancela a linha; /exit sai.")
 
     while True:
         try:
-            entry = read("\nVocê > ")
-        except (EOFError, KeyboardInterrupt):
+            entry = read_message(
+                "\nVocê > ",
+                read=read,
+                has_pending=has_pending,
+                out=out,
+            )
+        except EOFError:
             out("\nMini Harness encerrado.")
             return 0
+        except KeyboardInterrupt:
+            out("\n(Ctrl+C cancela a linha; use /exit ou Ctrl+Z para sair)")
+            continue
 
         text = (entry or "").strip()
 
         if not text:
             continue
 
-        command = text.lower()
+        multilinha = "\n" in text
+
+        if multilinha:
+            out(f"  · {describe_message(text)}")
+
+        command = "" if multilinha else text.lower()
 
         if command in EXIT_COMMANDS:
             out("Mini Harness encerrado.")

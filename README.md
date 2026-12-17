@@ -122,6 +122,7 @@ MINI-HARNESS/
    │  ├─ llm.py              OpenRouterLLM + normalização da mensagem
    │  ├─ agent.py            loop do agente (histórico, tool_calls, limites)
    │  ├─ cli.py              argparse, logging, aprovação, REPL, console UTF-8
+   │  ├─ chatinput.py        leitura de mensagem: paste multi-linha, cerca, continuação
    │  ├─ bus.py              Canal/Message entre agentes
    │  ├─ team.py             AgentSpec, Team (rodadas), TeamResult
    │  ├─ client.py           cliente HTTP do serviço + chat de terminal (+ git_summary)
@@ -135,6 +136,7 @@ MINI-HARNESS/
    │  ├─ test_service.py        85 testes
    │  ├─ test_team.py           40 testes
    │  ├─ test_packaging.py       9 testes (requirements/.env.example/README/pyproject/CI)
+   │  ├─ test_chatinput.py      23 testes (paste, cerca, continuação, Ctrl+C)
    │  └─ test_live.py            1 teste opcional (HARNESS_LIVE=1)
    └─ .mini-harness/         logs em tempo de execução (ignorado)
 ```
@@ -178,6 +180,7 @@ python agent.py --auto --max-turns 0             # sem limite de iterações
 
 - Workspace padrão: **diretório atual** (`Path.cwd()`).
 - **Sem limite de iterações por padrão**: o agente roda até o modelo responder sem chamar ferramenta. Para impor um teto, use `--max-turns N` (ou `HARNESS_MAX_TURNS=N` no `.env`); `--max-turns 0` remove o limite.
+- **Entrada igual à do chat cliente** (`chatinput.py`): paste multi-linha vira uma mensagem só, bloco com `"""`/`'''`/```` ``` ````, continuação com `\`, comandos só em linha única, Ctrl+C cancela a linha sem fechar o agente.
 - Log: `<workspace>/.mini-harness/logs/agent.log` (rotativo, 5 MB × 3 backups).
 - Comandos locais no prompt:
 
@@ -252,6 +255,23 @@ python client.py --url http://127.0.0.1:9000 --auto --wait 300
 O banner do cliente mostra `Serviço`, `Sessão` e `Workspace: <caminho> (git: <branch>, limpo | N alteração(ões) não commitada(s))` — o resumo do git é lido no workspace informado pelo serviço (`/status`) com `git rev-parse`/`git status`; se não for repositório (ou git ausente) a linha aparece sem o `(git: …)`. Funciona também em repositório sem commits (`symbolic-ref`).
 
 Enquanto um turno roda, o chat mostra `… trabalhando há Ns (Ctrl+C cancela)` a cada 5 s; **Ctrl+C cancela o turno no serviço** (`POST /sessions/{id}/cancel`) em vez de fechar o chat. Ao fim, se o provedor informar, aparece `· uso: X tokens (prompt A / completion B)`.
+
+### Entrada multi-linha e paste
+
+`input()` lê uma linha por vez: num console, um paste de várias linhas deixa o resto no buffer — e o chat tratava cada linha colada como mensagem separada. O leitor de entrada (`mini_harness/chatinput.py`, usado pelo `client.py` **e** pelo `agent.py`) resolve isso:
+
+| Situação | O que acontece |
+|---|---|
+| **Paste de várias linhas no console** | as linhas já bufferizadas são drenadas e unidas numa **única mensagem** (as seguintes entram sem prompt repetido; o texto já está ecoado na tela) |
+| **Bloco controlado** | linha que é só `"""`, `'''` ou ```` ``` ```` abre um bloco que fecha na **mesma** cerca; as cercas não entram no texto |
+| **Continuação** | linha terminada em `\` continua na próxima (a barra sai; o resto da linha é preservado) |
+| **Mensagem multi-linha** | antes de enviar aparece `· mensagem com N linhas (M caracteres)` |
+| **Comandos `/...`** | só valem quando a mensagem tem **uma linha só** — colar um texto que começa com `/exit` manda o texto para o modelo, não sai do chat |
+| **Ctrl+C** | com a linha vazia cancela a digitação e **continua o chat** (`Ctrl+C cancela a linha; use /exit ou Ctrl+Z para sair`); durante um turno, cancela o turno |
+| **EOF (Ctrl+Z / fim do pipe)** | encerra o chat como antes |
+| **stdin redirecionado/pipe** | volta ao comportamento linha a linha (automação: `printf 'a\nb\n/exit\n' \| python client.py` manda duas mensagens) |
+
+A detecção de paste é por console de verdade (`msvcrt.kbhit()` no Windows, `select` em TTY no POSIX); se o console não permitir detectar, as cercas e a continuação por `\` funcionam sempre.
 
 Comandos locais no prompt do cliente:
 
@@ -450,7 +470,7 @@ Invoke-Expression/iex, Start-Process, curl|wget | iex/powershell
 
 ```powershell
 cd C:\Users\Vaio\Downloads\MINI-HARNESS\harness
-python -m pytest -q          # 206 testes (+1 live, pulado por padrão)
+python -m pytest -q          # 229 testes (+1 live, pulado por padrão)
 python -m pytest -q tests\test_team.py
 $env:HARNESS_LIVE = "1"; python -m pytest -q -m live   # chama o OpenRouter real (gasta tokens)
 ```
@@ -465,6 +485,7 @@ que executam PowerShell/git de verdade; o teste `live` fica fora do CI (gasta to
 | `tests/test_mini_harness.py` | 72 | workspace, toolbox, shell/política, agente (inclusive **sem limite** de iterações), config, adaptador LLM, CLI/REPL |
 | `tests/test_service.py` | 85 | protocolo, worker em memória, plugin, `WorkerManager` real (subprocesso), watcher/debounce, API via `TestClient`, hot reload fim a fim, canal persistente, uso de tokens, histórico limitado (agente, equipe e payload do job, com alinhamento), `allow_dangerous`, modelo por turno, `/health`+`/reload` sem travar em turno longo, `reload_when_idle`, morte no meio do turno → repete 1× (`retries`), morte sempre → não entra em laço, timeout sem retry e worker morto direto, cancelamento por sessão (não mata turno de outra; 409 e histórico intacto; sessão segue usável) e Ctrl+C no cliente, persistência das sessões em disco, heartbeat/retry do cliente, log do serviço em arquivo (subprocesso real), **pool `--workers N`: 2 workers em paralelo (tempo), cancel só na sessão certa, reload de todos os slots, status agregado via HTTP, `kill_worker`**, **`--version` nos 4 entrypoints**, **resumo de git (`git_summary`) e banner com workspace/git** |
 | `tests/test_team.py` | 40 | canal (todos/subconjunto/cursor/erros), serialização do canal, memória por agente, ferramentas de canal, orquestração de equipe, integração com worker/serviço |
+| `tests/test_chatinput.py` | 23 | **entrada do chat**: paste multi-linha vira uma mensagem só (nos dois REPLs), bloco com cerca `"""`/`'''`/```` ``` ```` (fechar só com a mesma, truncar se não fechar), continuação com `\`, comando colado não é comando, Ctrl+C cancela a linha sem fechar o chat, EOF encerra, detector com erro/fora de console cai para linha a linha |
 | `tests/test_live.py` | 1 | opcional (`HARNESS_LIVE=1`): 1 chamada real ao provedor + `usage` |
 | `tests/test_packaging.py` | 9 | `requirements.txt` pinado e compatível com o ambiente instalado; `.env.example` cita exatamente as variáveis do `Config` e seus padrões comentados batem com o código; README manda instalar via `requirements.txt`; `pyproject.toml` casa com `mini_harness.__version__` e usa as mesmas versões pinadas; `.github/workflows/ci.yml` roda a suíte no Windows com `--version` |
 
@@ -563,7 +584,7 @@ python agent.py --version   # (idem service.py, client.py, team.py) -> mini-harn
 # equipe:  --max-rounds N       (0 = sem limite)   |  plugin: MAX_ROUNDS = N   (None/0 = sem limite)
 
 # --- testes ---
-python -m pytest -q                              # 206 testes (+1 live pulado)
+python -m pytest -q                              # 229 testes (+1 live pulado)
 python -m pytest -q tests/test_packaging.py      # requirements/.env.example/pyproject/CI
 $env:HARNESS_LIVE = "1"; python -m pytest -q -m live   # chamada real ao provedor
 

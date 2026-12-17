@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from . import __version__
+from .chatinput import describe_message, read_message
 from .cli import EXIT_COMMANDS, configure_console
 
 DEFAULT_URL = "http://127.0.0.1:8765"
@@ -307,7 +308,14 @@ HELP_TEXT = (
     "  /history         - mostrar histórico da sessão\n"
     "  /channel         - mostrar o canal da equipe (mensagens entre agentes)\n"
     "  /clear           - limpar histórico, canal e memória dos agentes\n"
-    "  /help            - esta ajuda"
+    "  /help            - esta ajuda\n"
+    "\n"
+    "Entrada:\n"
+    "  · Cole várias linhas de uma vez: viram UMA mensagem só.\n"
+    "  · Bloco controlado: comece com \"\"\" (ou ''' ou ```) e feche com a mesma cerca.\n"
+    "  · Continuação: termine a linha com \\ para digitar a próxima.\n"
+    "  · Comandos (/...) só valem quando a mensagem tem uma linha só.\n"
+    "  · Ctrl+C com a linha vazia cancela a digitação; /exit (ou Ctrl+Z) sai."
 )
 
 
@@ -319,6 +327,7 @@ def chat_repl(
     model: Optional[str] = None,
     progress_interval: float = 5.0,
     read: Callable[[str], str] = input,
+    has_pending: Optional[Callable[[], bool]] = None,
     out: Callable[[str], None] = print,
 ) -> int:
     """Chat no terminal. Devolve o código de saída."""
@@ -360,21 +369,34 @@ def chat_repl(
 
     while True:
         try:
-            entry = read("\nVocê > ")
-        except (EOFError, KeyboardInterrupt):
+            entry = read_message(
+                "\nVocê > ",
+                read=read,
+                has_pending=has_pending,
+                out=out,
+            )
+        except EOFError:
             out("\nMini Harness encerrado.")
             return 0
+        except KeyboardInterrupt:
+            out("\n(Ctrl+C cancela a linha; use /exit ou Ctrl+Z para sair)")
+            continue
 
         text = (entry or "").strip()
 
         if not text:
             continue
 
+        multilinha = "\n" in text
+
+        if multilinha:
+            out(f"  · {describe_message(text)}")
+
         command = text.lower()
         name, _, argument = text.partition(" ")
-        name = name.lower()
+        name = "" if multilinha else name.lower()
 
-        if command in EXIT_COMMANDS:
+        if command in EXIT_COMMANDS and not multilinha:
             out("Mini Harness encerrado.")
             return 0
 
