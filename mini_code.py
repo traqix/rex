@@ -457,7 +457,7 @@ messages = [
     {"role": "system", "content": SYSTEM}
 ]
 
-MAX_TURNS = 30
+MAX_TURNS = 60
 
 
 def ask_agent():

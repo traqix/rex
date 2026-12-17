@@ -373,9 +373,10 @@ Semântica do `Channel`:
 
 | Ferramenta | Argumentos | Observações |
 |---|---|---|
-| `list_files` | `path` | ignora `.git`, `__pycache__`, `node_modules`, `.venv`, `venv`, `.mini-harness` |
+| `list_files` | `path`, `recursive`, `pattern` | ignora `.git`, `__pycache__`, `node_modules`, `.venv`, `venv`, `.mini-harness`; `recursive=True` desce em subpastas (`FILE caminho/relativo`) e `pattern` filtra por nome (`*.py`) — evita `Get-ChildItem -Recurse` |
 | `create_directory` | `path` | cria aninhados; recusa se o destino existir e não for diretório |
-| `read_file` | `path` | UTF-8; limite `max_read_bytes` |
+| `read_file` | `path`, `offset`, `limit` | UTF-8; limite `max_read_bytes`; com `offset`/`limit` devolve a faixa com linhas numeradas (`[arq: linhas 10-14 de 30]`) e o `offset` seguinte — é o que substitui `Get-Content -TotalCount N` |
+| `search_text` | `pattern`, `path`, `max_results`, `ignore_case` | texto/regex em arquivo ou pasta, devolve `caminho:linha: texto` (até 60 ocorrências) — substitui `Select-String`/`findstr`, uma chamada em vez de uma por arquivo |
 | `write_file` | `path`, `content` | limite `max_write_bytes`; cria pastas |
 | `edit_file` | `path`, `old_text`, `new_text` | `old_text` precisa ser **único**; 0 ou 2+ ocorrências = erro |
 | `run_command` | `command` | PowerShell no workspace, com autorização prévia |

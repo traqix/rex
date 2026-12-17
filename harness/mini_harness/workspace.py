@@ -2,12 +2,21 @@
 
 from __future__ import annotations
 
+import fnmatch
+import re
 from pathlib import Path
+from typing import Sequence
 
 # Pastas ignoradas na listagem (ruído de ferramentas).
 IGNORED_NAMES = frozenset(
     {".git", "__pycache__", "node_modules", ".venv", "venv", ".mini-harness"}
 )
+
+# Tetos das ferramentas de leitura/busca (o resto vira aviso, não contexto).
+MAX_LIST_ENTRIES = 400
+MAX_SEARCH_RESULTS = 60
+MAX_LINE_CHARS = 220
+MAX_READ_FILES = 12
 
 
 class WorkspaceError(RuntimeError):
@@ -60,22 +69,70 @@ class Workspace:
     # Ferramentas
     # ------------------------------------------------------------------
 
-    def list_files(self, path: str = ".") -> str:
+    def list_files(
+        self,
+        path: str = ".",
+        recursive: bool = False,
+        pattern: str | None = None,
+    ) -> str:
+        """Lista um diretório; `recursive`/`pattern` evitam N chamadas de shell.
+
+        Sem `recursive`, o formato é o de sempre (`DIR x` / `FILE y`). Com
+        `recursive=True`, devolve `FILE <caminho relativo>` (filtrável por
+        `pattern`, no estilo do glob: `*.py`, `test_*`).
+        """
         folder = self.resolve(path)
 
         if not folder.is_dir():
             raise WorkspaceError(f"Diretório não encontrado: {path}")
 
-        entries: list[str] = []
-        for item in sorted(folder.iterdir(), key=lambda p: p.name.lower()):
-            if item.name in IGNORED_NAMES:
+        if not recursive:
+            entries: list[str] = []
+            for item in sorted(folder.iterdir(), key=lambda p: p.name.lower()):
+                if item.name in IGNORED_NAMES:
+                    continue
+                if pattern and not fnmatch.fnmatch(item.name.lower(), pattern.lower()):
+                    continue
+                kind = "DIR " if item.is_dir() else "FILE"
+                entries.append(f"{kind} {item.name}")
+
+            return "\n".join(entries) or "Diretório vazio."
+
+        achados: list[str] = []
+
+        for item in sorted(folder.rglob("*")):
+            if not item.is_file():
                 continue
-            kind = "DIR " if item.is_dir() else "FILE"
-            entries.append(f"{kind} {item.name}")
 
-        return "\n".join(entries) or "Diretório vazio."
+            if IGNORED_NAMES & set(item.parts):
+                continue
 
-    def read_file(self, path: str) -> str:
+            if pattern and not fnmatch.fnmatch(item.name.lower(), pattern.lower()):
+                continue
+
+            achados.append(f"FILE {self.relative(item)}")
+
+            if len(achados) >= MAX_LIST_ENTRIES:
+                achados.append(
+                    f"… (mostrando {MAX_LIST_ENTRIES} arquivos; use pattern "
+                    "ou uma subpasta para refinar)"
+                )
+                break
+
+        return "\n".join(achados) or "Nenhum arquivo encontrado."
+
+    def read_file(
+        self,
+        path: str,
+        offset: int | None = None,
+        limit: int | None = None,
+    ) -> str:
+        """Lê o arquivo inteiro ou uma faixa de linhas (1-based).
+
+        Com `offset`/`limit` devolve as linhas numeradas e diz o que falta —
+        é o que substitui `Get-Content ... -TotalCount N` em N idas ao shell.
+        Sem esses argumentos, devolve o conteúdo cru (como antes).
+        """
         file = self.resolve(path)
 
         if not file.is_file():
@@ -87,11 +144,151 @@ class Workspace:
             )
 
         try:
-            return file.read_text(encoding="utf-8")
+            text = file.read_text(encoding="utf-8")
         except UnicodeDecodeError:
             raise WorkspaceError(
                 "Arquivo não é texto UTF-8 ou contém dados binários."
             ) from None
+
+        if offset is None and limit is None:
+            return text
+
+        lines = text.splitlines()
+        total = len(lines)
+        inicio = max(1, int(offset or 1))
+        final = total if limit is None else min(total, inicio + max(0, int(limit)) - 1)
+
+        if inicio > max(1, total):
+            raise WorkspaceError(
+                f"offset {inicio} passa do fim do arquivo ({total} linhas)."
+            )
+
+        trecho = lines[inicio - 1 : final]
+        corpo = "\n".join(
+            f"{numero}: {linha[:MAX_LINE_CHARS]}"
+            for numero, linha in enumerate(trecho, inicio)
+        )
+        cabecalho = f"[{self.relative(file)}: linhas {inicio}-{final} de {total}]"
+        cauda = (
+            f"\n… continua; use offset={final + 1} para seguir."
+            if final < total
+            else "\n(fim do arquivo)"
+        )
+
+        return f"{cabecalho}\n{corpo}{cauda}"
+
+    def search_text(
+        self,
+        pattern: str,
+        path: str = ".",
+        max_results: int = MAX_SEARCH_RESULTS,
+        ignore_case: bool = True,
+        context: int = 0,
+    ) -> str:
+        """Busca um texto/regex dentro de um arquivo ou de uma pasta.
+
+        Substituto direto de `Select-String`/`findstr`: uma chamada em vez de
+        uma por arquivo. Devolve `caminho:linha: texto`; com `context=N`
+        inclui N linhas antes e depois de cada ocorrência (o que economiza as
+        leituras de acompanhamento).
+        """
+        if not pattern:
+            raise WorkspaceError("pattern não pode ser vazio.")
+
+        try:
+            regex = re.compile(pattern, re.IGNORECASE if ignore_case else 0)
+        except re.error as exc:
+            raise WorkspaceError(f"Regex inválida: {exc}") from None
+
+        alvo = self.resolve(path)
+        limite = max(1, int(max_results or MAX_SEARCH_RESULTS))
+        volta = max(0, int(context or 0))
+
+        if alvo.is_file():
+            arquivos = [alvo]
+        elif alvo.is_dir():
+            arquivos = [
+                item
+                for item in sorted(alvo.rglob("*"))
+                if item.is_file() and not (IGNORED_NAMES & set(item.parts))
+            ]
+        else:
+            raise WorkspaceError(f"Caminho não encontrado: {path}")
+
+        achados: list[str] = []
+
+        for arquivo in arquivos:
+            try:
+                if arquivo.stat().st_size > self.max_read_bytes:
+                    continue
+                conteudo = arquivo.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue  # binário/ilegível: segue
+
+            linhas = conteudo.splitlines()
+            relativo = self.relative(arquivo)
+
+            for indice, linha in enumerate(linhas):
+                if not regex.search(linha):
+                    continue
+
+                if volta:
+                    inicio = max(0, indice - volta)
+                    fim = min(len(linhas), indice + volta + 1)
+                    bloco = [
+                        f"{relativo}:{numero + 1}: "
+                        f"{'→ ' if numero == indice else '  '}"
+                        f"{linhas[numero].strip()[:MAX_LINE_CHARS]}"
+                        for numero in range(inicio, fim)
+                    ]
+                    achados.append("\n".join(bloco))
+                else:
+                    achados.append(
+                        f"{relativo}:{indice + 1}: {linha.strip()[:MAX_LINE_CHARS]}"
+                    )
+
+                if len(achados) >= limite:
+                    achados.append(
+                        f"… (mostrando {limite} ocorrências; refine o pattern "
+                        "ou passe uma subpasta)"
+                    )
+                    return "\n".join(achados)
+
+        return "\n".join(achados) or f"Nenhuma ocorrência de {pattern!r} em {path}."
+
+    def read_files(
+        self,
+        paths: Sequence[str],
+        limit: int | None = 120,
+    ) -> str:
+        """Lê vários arquivos numa chamada só (agrupa o que seriam N idas).
+
+        Cada arquivo vem com cabeçalho `=== caminho ===`; `limit` é o teto de
+        linhas por arquivo (None = inteiro). Arquivo que falha não derruba os
+        outros: o erro dele aparece no lugar do conteúdo.
+        """
+        alvos = [str(item) for item in (paths or []) if str(item).strip()]
+
+        if not alvos:
+            raise WorkspaceError("paths não pode ser vazio.")
+
+        blocos: list[str] = []
+
+        for caminho in alvos[:MAX_READ_FILES]:
+            try:
+                conteudo = self.read_file(caminho, limit=limit)
+            except WorkspaceError as exc:
+                conteudo = f"(não lido: {exc})"
+
+            blocos.append(f"=== {caminho} ===\n{conteudo}")
+
+        if len(alvos) > MAX_READ_FILES:
+            blocos.append(
+                f"… ({len(alvos) - MAX_READ_FILES} caminhos ignorados; "
+                f"máximo {MAX_READ_FILES} por chamada)"
+            )
+
+        return "\n\n".join(blocos)
 
     def write_file(self, path: str, content: str) -> str:
         file = self.resolve(path)

@@ -1093,7 +1093,8 @@ def test_resultados_antigos_de_ferramenta_viram_stub(tmp_path):
     for antigo in tools[:-1]:
         assert antigo.startswith("[resultado antigo de read_file omitido")
 
-    assert any("chame read_file de novo se precisar" in c for c in tools[:-1])
+    assert any("repita a chamada se precisar rever" in c for c in tools[:-1])
+    assert any("read_file com offset/search_text" in c for c in tools[:-1])
 
 
 def test_ferramenta_repetida_com_os_mesmos_argumentos_nao_reexecuta(tmp_path):
@@ -1117,32 +1118,32 @@ def test_ferramenta_repetida_com_os_mesmos_argumentos_nao_reexecuta(tmp_path):
     assert ultimas[-1]["content"] == REPEAT_TOOL_MESSAGE.format(name="read_file")
 
 
-def test_aviso_quando_so_leitura_insiste_demais(tmp_path):
-    from mini_harness.agent import READ_ONLY_NUDGE_MESSAGE
-
-    for indice in range(14):
+def test_so_leitura_nao_tem_teto_nem_aviso_no_meio_do_turno(tmp_path):
+    # Nada de limite: o agente lê o que precisar e só para quando o modelo
+    # responde sem ferramenta. Nenhum "AVISO" artificial é injetado.
+    for indice in range(30):
         (tmp_path / f"f{indice}.txt").write_text(f"c{indice}", encoding="utf-8")
 
     respostas = [
         _chamada("read_file", {"path": f"f{indice}.txt"}, ident=f"c{indice}")
-        for indice in range(14)
+        for indice in range(30)
     ]
     respostas.append({"role": "assistant", "content": "ok"})
 
     agent, llm = make_agent(tmp_path, *respostas, tool_keep_full=99)
 
-    agent.run("leia tudo")
+    resultado = agent.run("leia tudo")
+
+    assert resultado.completed is True
+    assert resultado.turns == 31
 
     avisos = [
         m
-        for m in llm.calls[-1]["messages"]
+        for chamada in llm.calls
+        for m in chamada["messages"]
         if m.get("role") == "user" and str(m["content"]).startswith("AVISO:")
     ]
-
-    # um aviso só (não entra em loop de aviso)
-    assert len(avisos) == 1
-    assert "Pare de reler" in avisos[0]["content"]
-    assert "write_file/edit_file" in avisos[0]["content"]
+    assert avisos == []
 
 
 def test_extract_usage_le_cached_tokens():
@@ -1207,14 +1208,14 @@ def test_resultado_identico_nao_conta_como_informacao_nova(tmp_path):
     assert ultimas[-1]["content"] == DUPLICATE_RESULT_MESSAGE.format(name="run_command")
 
 
-def test_para_quando_so_repete_ou_e_bloqueado(tmp_path):
-    from mini_harness.agent import STALL_LIMIT, STALLED_STOP_MESSAGE, STOP_STALLED
+def test_comando_bloqueado_repetido_avisa_sem_parar_o_turno(tmp_path):
+    from mini_harness.agent import DUPLICATE_RESULT_MESSAGE
 
     # comando perigoso sempre bloqueado, com variações (nunca é "repetido"
     # pelos argumentos, mas o resultado é sempre o mesmo aviso)
     respostas = [
         _chamada("run_command", {"command": f"Remove-Item .\\x{indice}"}, ident=f"c{indice}")
-        for indice in range(20)
+        for indice in range(8)
     ]
     respostas.append({"role": "assistant", "content": "desisti"})
 
@@ -1222,33 +1223,25 @@ def test_para_quando_so_repete_ou_e_bloqueado(tmp_path):
 
     resultado = agent.run("apague")
 
-    assert resultado.stopped_reason == STOP_STALLED
-    assert resultado.turns <= STALL_LIMIT + 2  # não vai até a resposta 21
-    assert STALLED_STOP_MESSAGE.split("{")[0].strip()[:20] in resultado.final_message
-    assert len(llm.calls) < 20
+    # não limita: continua até o modelo desistir por conta própria
+    assert resultado.completed is True
+    assert resultado.turns == 9
+
+    ultimas = [m["content"] for m in llm.calls[-1]["messages"] if m.get("role") == "tool"]
+    assert ultimas[0].startswith("Comando não autorizado")
+    assert ultimas[-1] == DUPLICATE_RESULT_MESSAGE.format(name="run_command")
 
 
-def test_para_quando_so_leitura_passa_do_teto(tmp_path):
-    from mini_harness.agent import (
-        READ_ONLY_HARD_STOP,
-        READ_ONLY_STOP_MESSAGE,
-        STOP_READ_ONLY,
-    )
+def test_listar_muitas_vezes_resultados_distintos_nao_para(tmp_path):
+    # sem teto de leitura: 30 iterações de listagem (resultados distintos)
+    respostas = []
 
-    respostas = [
-        {"role": "assistant", "content": f"lendo {indice}"}
-        for indice in range(1)
-    ]
-
-    # list_files com resultados distintos (cada pasta tem um arquivo próprio):
-    # é só leitura, mas cada iteração traz informação nova.
-    for indice in range(READ_ONLY_HARD_STOP + 5):
+    for indice in range(30):
         pasta = tmp_path / f"pasta{indice}"
         pasta.mkdir()
         (pasta / f"arq{indice}.txt").write_text("x", encoding="utf-8")
-        respostas.insert(
-            indice,
-            _chamada("list_files", {"path": f"pasta{indice}"}, ident=f"c{indice}"),
+        respostas.append(
+            _chamada("list_files", {"path": f"pasta{indice}"}, ident=f"c{indice}")
         )
 
     respostas.append({"role": "assistant", "content": "terminei"})
@@ -1257,10 +1250,8 @@ def test_para_quando_so_leitura_passa_do_teto(tmp_path):
 
     resultado = agent.run("liste")
 
-    assert resultado.stopped_reason == STOP_READ_ONLY
-    assert resultado.turns <= READ_ONLY_HARD_STOP + 1
-    assert "só lendo/listando" in resultado.final_message
-    assert "Parei" in READ_ONLY_STOP_MESSAGE
+    assert resultado.completed is True
+    assert resultado.turns == 31
 
 
 def test_prazo_do_turno_fecha_antes_do_timeout(tmp_path):
@@ -1283,3 +1274,121 @@ def test_prazo_do_turno_fecha_antes_do_timeout(tmp_path):
     assert resultado.turns == 0
     assert resultado.final_message == DEADLINE_STOP_MESSAGE
     assert llm.calls == []  # não chamou o modelo depois do prazo
+
+
+
+# ----------------------------------------------------------------------
+# Ferramentas para não picotar: search_text, read_file por faixa, list_files
+# ----------------------------------------------------------------------
+
+def test_read_file_com_offset_e_limit_devolve_faixa_numerada(tmp_path):
+    alvo = tmp_path / "longo.txt"
+    alvo.write_text("\n".join(f"linha {n}" for n in range(1, 31)), encoding="utf-8")
+
+    conteudo = Workspace(tmp_path).read_file("longo.txt", offset=10, limit=5)
+
+    assert "linhas 10-14 de 30" in conteudo
+    assert "10: linha 10" in conteudo
+    assert "14: linha 14" in conteudo
+    assert "linha 9" not in conteudo
+    assert "use offset=15 para seguir" in conteudo
+
+    with pytest.raises(WorkspaceError, match="passa do fim"):
+        Workspace(tmp_path).read_file("longo.txt", offset=999)
+
+    # sem offset/limit continua devolvendo o arquivo cru (compatível)
+    assert Workspace(tmp_path).read_file("longo.txt").startswith("linha 1\n")
+
+
+def test_search_text_acha_ocorrencias_em_pasta(tmp_path):
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "a.py").write_text("def alvo():\n    return 1\n", encoding="utf-8")
+    (tmp_path / "b.py").write_text("x = 1\n# nada aqui\n", encoding="utf-8")
+
+    saida = Workspace(tmp_path).search_text("def alvo", ".")
+
+    assert "sub/a.py:1: def alvo():" in saida
+    assert "b.py" not in saida
+
+
+def test_search_text_limita_resultados_e_valida_regex(tmp_path):
+    (tmp_path / "muitos.txt").write_text("erro\n" * 30, encoding="utf-8")
+
+    saida = Workspace(tmp_path).search_text("erro", ".", 5)
+
+    assert saida.count("muitos.txt:") == 5
+    assert "refine o pattern" in saida
+
+    with pytest.raises(WorkspaceError, match="Regex inválida"):
+        Workspace(tmp_path).search_text("[", ".")
+
+
+def test_list_files_recursivo_e_com_pattern(tmp_path):
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "a.py").write_text("x", encoding="utf-8")
+    (tmp_path / "b.txt").write_text("x", encoding="utf-8")
+
+    workspace = Workspace(tmp_path)
+
+    achados = workspace.list_files(".", recursive=True, pattern="*.py")
+    assert achados == "FILE sub/a.py"
+
+    tudo = workspace.list_files(".", recursive=True)
+    assert "FILE b.txt" in tudo and "FILE sub/a.py" in tudo
+
+    # sem recursive continua no formato antigo (só o diretório pedido)
+    assert workspace.list_files(".") == "FILE b.txt\nDIR  sub"
+
+
+def test_toolbox_expoe_search_text_e_dica_contra_shell_de_leitura(tmp_path):
+    toolbox = make_toolbox(tmp_path, authorize=lambda c, d: True)
+    specs = {spec["function"]["name"] for spec in toolbox.specs()}
+
+    assert "search_text" in specs
+
+    (tmp_path / "a.txt").write_text("ola mundo\n", encoding="utf-8")
+
+    leitura = toolbox.execute("search_text", {"pattern": "ola", "path": "a.txt"})
+    assert "a.txt:1: ola mundo" in leitura
+
+    via_shell = toolbox.execute("run_command", {"command": "Get-Content a.txt"})
+    assert "ola mundo" in via_shell
+    assert "[DICA]" in via_shell and "search_text" in via_shell
+
+    sem_leitura = toolbox.execute("run_command", {"command": "Write-Output 'oi'"})
+    assert "[DICA]" not in sem_leitura
+
+
+def test_prompt_manda_agrupar_chamadas_e_usar_as_ferramentas_de_leitura(tmp_path):
+    prompt = build_system_prompt(tmp_path)
+
+    assert "search_text" in prompt
+    assert "read_file (offset/limit)" in prompt or "offset/limit" in prompt
+    assert "NÃO use run_command com" in prompt
+    assert "MESMA resposta" in prompt
+
+
+def test_repetir_e_permitido_quando_o_resultado_anterior_foi_stubado(tmp_path):
+    alvo = tmp_path / "a.txt"
+    alvo.write_text("conteudo importante\n" * 10, encoding="utf-8")
+
+    # 5 leituras de arquivos distintos + a repetição do PRIMEIRO no fim:
+    # o primeiro resultado já virou stub, então reler é útil e não é avisado.
+    arquivos = []
+    for indice in range(1, 5):
+        (tmp_path / f"f{indice}.txt").write_text(f"c{indice}", encoding="utf-8")
+        arquivos.append(f"f{indice}.txt")
+
+    respostas = [
+        _chamada("read_file", {"path": nome}, ident=f"c{indice}")
+        for indice, nome in enumerate(["a.txt", *arquivos])
+    ]
+    respostas.append(_chamada("read_file", {"path": "a.txt"}, ident="c_volta"))
+    respostas.append({"role": "assistant", "content": "ok"})
+
+    agent, llm = make_agent(tmp_path, *respostas, tool_keep_full=2)
+
+    agent.run("leia")
+
+    ultimas = [m["content"] for m in llm.calls[-1]["messages"] if m.get("role") == "tool"]
+    assert ultimas[-1].startswith("conteudo importante")
