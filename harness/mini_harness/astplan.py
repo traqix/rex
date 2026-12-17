@@ -46,6 +46,16 @@ DEFAULT_PLAN_CHARS = 6_000
 MAX_PLAN_SYMBOLS = 8
 MAX_PLAN_REFERENCES = 2
 
+# OUTLINE primeiro: nomes (nome+assinatura+doc+linhas) de até MAX_OUTLINE_SYMBOLS
+# candidatos entram ANTES do código; o corpo só vem para os MAX_BODY_SYMBOLS
+# melhores. Nome custa ~1/15 de um corpo e deixa o modelo escolher o que abrir
+# com `read_symbol(name)` — em vez de receber o palpite do ranking inteiro.
+MAX_OUTLINE_SYMBOLS = 20
+MAX_BODY_SYMBOLS = 2
+
+# Fatia do orçamento reservada ao outline (o resto é código).
+OUTLINE_SHARE = 0.34
+
 # Sem casamento lexical nenhum, o plano vira uma listagem compacta do índice.
 MAX_MAP_SYMBOLS = 30
 
@@ -102,6 +112,55 @@ _CODE_KEYWORDS = re.compile(
     re.IGNORECASE,
 )
 
+
+
+def outline_block(
+    symbols: Iterable[Symbol], *, max_chars: int
+) -> tuple[str, tuple[str, ...]]:
+    """Lista compacta de símbolos (`arquivo:linhas  kind  assinatura  — doc`).
+
+    Nenhum código aqui: é o que o modelo lê para decidir QUAL corpo pedir com
+    `read_symbol(name)`. Custa ~100 chars por símbolo contra ~1.500 do corpo.
+    Devolve `(texto, arquivos)`; `("", ())` quando não cabe nenhum.
+    """
+    linhas: list[str] = []
+    arquivos: list[str] = []
+    usados = 0
+    fora = 0
+    teto = max(120, int(max_chars))
+
+    for symbol in symbols:
+        linha = f"- {symbol.header()}"
+
+        if symbol.nested:
+            linha += f"  [aninhadas: {', '.join(symbol.nested[:6])}]"
+
+        if usados + len(linha) > teto:
+            fora += 1
+            continue
+
+        linhas.append(linha)
+        usados += len(linha) + 1
+
+        if symbol.path not in arquivos:
+            arquivos.append(symbol.path)
+
+    if not linhas:
+        return "", ()
+
+    cabeca = (
+        "OUTLINE (nomes+assinatura+doc, SEM código — "
+        "use read_symbol(nome) para o corpo):"
+    )
+    texto = cabeca + "\n" + "\n".join(linhas)
+
+    if fora:
+        texto += (
+            f"\n… (+{fora} candidato(s) fora do orçamento; "
+            "refine com search_symbols(pattern))"
+        )
+
+    return texto, tuple(arquivos)
 
 
 @dataclass(frozen=True)
@@ -330,16 +389,20 @@ def plan_inspection(
     max_symbols: int = MAX_PLAN_SYMBOLS,
     max_chars: int = DEFAULT_PLAN_CHARS,
     skip: Iterable[str] = (),
+    outline: bool = True,
 ) -> InspectionPlan:
     """Plano de leitura para uma tarefa de inspeção de código.
 
-    Com casamento lexical: código dos símbolos mais prováveis (o 1º e o 2º com
-    "USADO POR"). Sem casamento: listagem do índice, com as aninhadas.
+    Com casamento lexical: OUTLINE (nomes de até MAX_OUTLINE_SYMBOLS
+    candidatos) e, só para os MAX_BODY_SYMBOLS primeiros, o código. Sem
+    casamento: listagem do índice, com as aninhadas.
 
     `skip` = qualnames já entregues ao prompt (contexto lexical e/ou arquivo
     citado): ficam de fora para o plano não repetir o mesmo código. Quando o
     único casamento possível já está no prompt, o plano volta vazio — nada de
     listagem genérica no lugar.
+
+    `outline=False` volta ao formato antigo (só corpos, até `max_symbols`).
     """
     consulta = (query or "").strip()
 
@@ -371,18 +434,38 @@ def plan_inspection(
             text=packed, symbols=symbols, files=files, ranges=ranges, matched=False
         )
 
-    per_symbol = max(
-        MIN_SYMBOL_CHARS, orcamento // max(1, min(len(selected), max_symbols))
-    )
     chunks: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = []
+    gasto_outline = 0
 
-    for position, symbol in enumerate(selected):
+    if outline:
+        amplo = _rank_symbols(
+            index, consulta, terms, limit=MAX_OUTLINE_SYMBOLS, skip=ignorar
+        )
+        texto_outline, arquivos_outline = outline_block(
+            amplo, max_chars=int(orcamento * OUTLINE_SHARE)
+        )
+
+        if texto_outline:
+            # Sem `source_symbols`: o outline nomeia, mas não entrega código —
+            # `InspectionPlan.symbols` continua sendo só o que veio com corpo.
+            chunks.append((texto_outline, arquivos_outline, ()))
+            gasto_outline = len(texto_outline) + 2
+
+    corpos = selected[:MAX_BODY_SYMBOLS] if outline else selected
+    resto = max(MIN_SYMBOL_CHARS, orcamento - gasto_outline)
+    per_symbol = max(MIN_SYMBOL_CHARS, resto // max(1, len(corpos)))
+
+    for position, symbol in enumerate(corpos):
         try:
             excerpt = read_symbol_context(
                 index,
                 symbol.qualname,
-                depth=1,
-                references=position < MAX_PLAN_REFERENCES,
+                # `depth=0`: sem puxar dependências para um palpite lexical —
+                # quem precisa delas chama read_symbol(name, depth=1).
+                depth=0 if outline else 1,
+                references=(
+                    position == 0 if outline else position < MAX_PLAN_REFERENCES
+                ),
                 max_chars=per_symbol,
             )
         except Exception:  # índice inconsistente nunca derruba o turno
@@ -395,7 +478,9 @@ def plan_inspection(
 
     header = (
         "PLANO ESTRUTURAL (AST, sem LLM; validar no código-fonte) — "
-        f"{len(chunks)} símbolo(s) para: {', '.join(terms) or consulta[:80]}"
+        f"{len(corpos)} símbolo(s) com código"
+        + (" + outline dos candidatos" if outline else "")
+        + f" para: {', '.join(terms) or consulta[:80]}"
     )
     packed, files, symbols, ranges = _pack(header, chunks, max_chars=orcamento)
 

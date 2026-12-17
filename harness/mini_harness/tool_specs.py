@@ -121,6 +121,24 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
         ["query"],
     ),
     _spec(
+        "web_fetch",
+        "Baixa uma pagina http(s) publica e devolve SO o texto util dela (sem "
+        "HTML/JS/CSS/menu): titulo, blocos numerados §1..§N e links. Use em vez "
+        "de Invoke-WebRequest no shell. O HTML cru fica em .mini-harness/webfetch.",
+        {
+            "url": {"type": "string", "description": "URL http(s) publica."},
+            "max_chars": {
+                "type": "integer",
+                "description": "Teto de caracteres devolvidos (padrao 8000).",
+            },
+            "focus": {
+                "type": "string",
+                "description": "Termo para priorizar os blocos que o citam.",
+            },
+        },
+        ["url"],
+    ),
+    _spec(
         "read_files",
         "Lê VÁRIOS arquivos numa chamada (evita N voltas ao modelo). Cada um "
         "vem como '=== caminho ==='; limit = linhas por arquivo (padrão 120).",

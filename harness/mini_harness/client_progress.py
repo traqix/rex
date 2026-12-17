@@ -140,8 +140,8 @@ class ProgressPrinter:
 
         self._flush()
         self.last_printed = seconds
-        atividade = str((job.get("progress") or {}).get("text") or "").strip()
-        self.out(f"  · {atividade or 'aguardando o modelo'} — {seconds:.0f}s")
+        # atividade = str((job.get("progress") or {}).get("text") or "").strip()
+        self.out(f"  · ... {seconds:.0f}s")
 
 def git_summary(workspace: str | Path | None) -> str:
     """Resumo curto do git do workspace: 'main, limpo' / 'main, 2 alterados'.

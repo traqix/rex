@@ -154,6 +154,7 @@ class Team:
         agent_max_turns: Optional[int] = None,
         read_marathon_limit: Optional[int] = None,
         stagnation_limit: Optional[int] = None,
+        context_outline: bool = True,
         max_turn_tokens: Optional[int] = None,
         max_model_calls: Optional[int] = None,
         max_tokens: int = 8000,
@@ -223,6 +224,7 @@ class Team:
                 bus=self.bus,
                 agent_name=spec.name,
                 symbol_index=self.symbol_index,
+                context_outline=context_outline,
             )
 
             agent = Agent(

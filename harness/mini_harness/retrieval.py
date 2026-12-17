@@ -8,6 +8,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable
 
+from .astplan import (
+    MAX_BODY_SYMBOLS,
+    MAX_OUTLINE_SYMBOLS,
+    OUTLINE_SHARE,
+    outline_block,
+)
 from .codeindex import ProjectIndex
 from .symbolcontext import read_symbol_context
 from .symbols import Symbol
@@ -91,12 +97,16 @@ class ContextPlanner:
         max_chars: int = DEFAULT_CONTEXT_CHARS,
         max_search_seconds: float = MAX_SEARCH_SECONDS,
         clock: Callable[[], float] = time.monotonic,
+        outline: bool = True,
     ) -> None:
         self.workspace = workspace
         self.index = index
         self.max_chars = max(1_000, int(max_chars))
         self.max_search_seconds = max(0.01, float(max_search_seconds))
         self.clock = clock
+        # Outline primeiro: nomes de até MAX_OUTLINE_SYMBOLS candidatos antes
+        # do código; corpo só dos MAX_BODY_SYMBOLS melhores (ver `astplan`).
+        self.outline = bool(outline)
 
     def prepare(self, query: str) -> ContextPack:
         query = (query or "").strip()
@@ -115,16 +125,36 @@ class ContextPlanner:
         search_truncated = False
         covered: dict[str, list[tuple[int, int]]] = {}
 
-        # Exact symbol retrieval includes nested definitions and direct local
-        # dependencies through the same parser used by read_symbol.
-        per_symbol = max(1_500, self.max_chars // max(1, min(len(symbols), MAX_SYMBOLS)))
-        for symbol in symbols[:MAX_SYMBOLS]:
+        # OUTLINE primeiro: os nomes dos candidatos custam ~1/15 de um corpo e
+        # deixam o modelo escolher o que abrir (read_symbol) em vez de receber
+        # só o palpite do ranking. O código vem só dos melhores.
+        gasto_outline = 0
+        if self.outline and symbols:
+            amplo = self._rank_symbols(
+                query, terms, paths, limit=MAX_OUTLINE_SYMBOLS
+            )
+            texto_outline, arquivos_outline = outline_block(
+                amplo, max_chars=int(self.max_chars * OUTLINE_SHARE)
+            )
+            if texto_outline:
+                # `source_symbols=()`: nome não é código entregue — o que conta
+                # como "já lido" continua sendo o que veio com corpo.
+                chunks.append((texto_outline, arquivos_outline, (), 0))
+                gasto_outline = len(texto_outline) + 2
+
+        corpos = symbols[:MAX_BODY_SYMBOLS] if self.outline else symbols[:MAX_SYMBOLS]
+        per_symbol = max(
+            1_200,
+            (self.max_chars - gasto_outline) // max(1, len(corpos) or 1),
+        )
+        for position, symbol in enumerate(corpos):
             try:
                 excerpt = read_symbol_context(
                     self.index,
                     symbol.qualname,
-                    depth=1,
-                    references=True,
+                    # `depth=0`: sem dependências para um palpite lexical.
+                    depth=0 if self.outline else 1,
+                    references=(position == 0 if self.outline else True),
                     max_chars=per_symbol,
                 )
             except Exception:
@@ -306,7 +336,12 @@ class ContextPlanner:
         return terms[:MAX_QUERY_TERMS]
 
     def _rank_symbols(
-        self, query: str, terms: list[str], paths: list[str]
+        self,
+        query: str,
+        terms: list[str],
+        paths: list[str],
+        *,
+        limit: int = MAX_SYMBOLS,
     ) -> list[Symbol]:
         lowered = query.lower()
         term_set = {term.lower() for term in terms}
@@ -345,7 +380,7 @@ class ContextPlanner:
             ):
                 continue
             selected.append(symbol)
-            if len(selected) >= MAX_SYMBOLS:
+            if len(selected) >= max(1, limit):
                 break
         return selected
 

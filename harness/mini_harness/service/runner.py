@@ -198,6 +198,7 @@ class Runner:
             agent_max_turns=self.config.max_turns,
             read_marathon_limit=self.config.read_marathon_limit,
             stagnation_limit=self.config.stagnation_limit,
+            context_outline=self.config.context_outline,
             max_turn_tokens=self.config.max_turn_tokens,
             max_model_calls=self.config.max_model_calls,
             max_tokens=self.config.max_tokens,
@@ -301,6 +302,7 @@ class Runner:
             shell,
             allowed=self.allowed_tools(),
             symbol_index=self.symbol_index,
+            context_outline=self.config.context_outline,
         )
 
         def on_tool_result(name: str, result: str) -> None:

@@ -183,7 +183,9 @@ def build_agent(
         authorize=approver,
     )
 
-    toolbox = ToolBox(workspace, shell)
+    toolbox = ToolBox(
+        workspace, shell, context_outline=config.context_outline
+    )
 
     if llm is None:
         llm = OpenRouterLLM(

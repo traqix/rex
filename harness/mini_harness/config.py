@@ -128,6 +128,9 @@ class Config:
     # Voltas SEGUIDAS sem informação nova antes de fechar o turno
     # (`STAGNATION_LIMIT`); 0 = desligado.
     stagnation_limit: int = STAGNATION_LIMIT
+    # Outline primeiro: nomes (nome+assinatura+doc+linhas) dos candidatos antes
+    # do código; corpo só dos melhores. False = formato antigo (só corpos).
+    context_outline: bool = True
     auto_approve: bool = False
 
     @classmethod
@@ -207,6 +210,7 @@ class Config:
                 0,
                 _as_int(values, "HARNESS_STAGNATION_LIMIT", STAGNATION_LIMIT),
             ),
+            context_outline=_as_bool(values, "HARNESS_CONTEXT_OUTLINE", True),
             auto_approve=_as_bool(values, "HARNESS_AUTO_APPROVE", False),
         )
 

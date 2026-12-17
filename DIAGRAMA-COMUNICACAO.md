@@ -312,6 +312,40 @@ finish_reason='stop' | completion_tokens=22`.
 
 ---
 
+## 7.1 Outline primeiro (mudança de arquitetura)
+
+Antes: o pré-carregamento ia direto ao **corpo** dos símbolos ranqueados
+(`read_symbol_context(depth=1)` em `retrieval.py`; até 8 em `astplan.plan_inspection`)
+— 1 a 3 corpos consumiam o orçamento de 6.000 chars e os outros candidatos
+sumiam.
+
+Agora (`HARNESS_CONTEXT_OUTLINE=true`, padrão):
+
+```
+build_context / plan_inspection
+   ├─ 1) OUTLINE   astplan.outline_block(): `arquivo:linhas kind assinatura — doc`
+   │      até MAX_OUTLINE_SYMBOLS=20 candidatos, fatia OUTLINE_SHARE=0.34 do orçamento
+   └─ 2) CÓDIGO    só os MAX_BODY_SYMBOLS=2 melhores, com depth=0 (sem deps)
+                   e "USADO POR" apenas do 1º
+```
+
+`Symbol.header()` continua sendo a linha do outline; `InspectionPlan.symbols`
+(usado como `skip`) segue significando **código entregue** — nome no outline não
+conta como lido. `plan_named_files` (arquivo `.py` citado pelo nome) não mudou:
+continua lendo o arquivo inteiro.
+
+Medido no projeto real (`probe_outline2.py`, teto 6.000):
+
+| consulta | antes (só código) | agora (outline+corpo) |
+|---|---|---|
+| "compactacao de resultados de ferramenta" | 1.078 chars, 0 nomes, 1 corpo | 1.346 chars, 1 nome, 1 corpo |
+| "freios de maratona e estagnacao" | 3.983 chars, fallback = lista de nomes | igual (não há casamento lexical) |
+| "ContextPlanner em harness/mini_harness/retrieval.py" | 2.971 chars, 6 nomes, 2 corpos | 4.234 chars, 25 nomes, 1 corpo |
+
+Custo: +~270 a +1.260 chars no caso com casamento. Ganho: 20 candidatos
+visíveis em vez de 2–3 — o modelo escolhe com `read_symbol(nome)` em vez de
+receber o palpite inteiro. `HARNESS_CONTEXT_OUTLINE=false` reverte.
+
 ## 8. O que NÃO existe (lacuna, não bug)
 
 - Nenhuma ferramenta de internet: sem `web_fetch`, sem `web_search`, sem

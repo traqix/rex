@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -49,15 +50,22 @@ class ToolBox:
         bus: Channel | None = None,
         agent_name: str | None = None,
         symbol_index: ProjectIndex | None = None,
+        context_outline: bool = True,
     ) -> None:
         self.workspace = workspace
         self.shell = shell
         self.allowed = set(allowed) if allowed is not None else None
         self.bus = bus
         self.agent_name = agent_name
+        # Outline primeiro (nomes antes do código) — ver `astplan.outline_block`.
+        self.context_outline = bool(context_outline)
 
         # última saída vista por comando, para devolver só o delta na repetição
         self._last_command: dict[str, str] = {}
+
+        # último extrato entregue por (url, max_chars, focus): repetir a mesma
+        # URL não reenvia a página inteira para o contexto.
+        self._last_web: dict[tuple, str] = {}
 
         # Índice de símbolos (AST): criado na primeira ferramenta de código.
         self._symbol_index: ProjectIndex | None = symbol_index
@@ -87,6 +95,7 @@ class ToolBox:
             "search_symbols": self._search_symbols,
             "read_symbol": self._read_symbol,
             "inspect_code": self._inspect_code,
+            "web_fetch": self._web_fetch,
         }
 
         if bus is not None and agent_name:
@@ -128,6 +137,7 @@ class ToolBox:
                 self.workspace,
                 self._index(refresh=False),
                 max_chars=min(6_000, self.workspace.max_result_chars),
+                outline=self.context_outline,
             )
         return self._context_planner.prepare(query)
 
@@ -153,6 +163,7 @@ class ToolBox:
             query,
             max_chars=int(max_chars or min(6_000, self.workspace.max_result_chars)),
             skip=skip,
+            outline=self.context_outline,
         )
 
     def file_plan(
@@ -180,6 +191,7 @@ class ToolBox:
                 self.workspace,
                 self._index(refresh=False),
                 max_chars=min(6_000, self.workspace.max_result_chars),
+                outline=self.context_outline,
             )
         planner = self._context_planner
         if max_chars is not None:
@@ -187,6 +199,7 @@ class ToolBox:
                 self.workspace,
                 self._index(refresh=False),
                 max_chars=max(1_000, min(int(max_chars), self.workspace.max_result_chars)),
+                outline=self.context_outline,
             )
         pack = planner.prepare(query)
         return pack.text or "Nenhum contexto local espec\u00edfico encontrado. Use search_text ou read_file com um caminho/termo mais preciso."
@@ -387,6 +400,73 @@ class ToolBox:
             f"[dica] use read_file(path='{relativo}', offset=N, limit=M) para "
             f"o meio ou search_text(pattern, path='{relativo}') para achar algo."
         )
+
+    def _web_fetch(
+        self, url: str, max_chars: int | None = None, focus: str | None = None
+    ) -> str:
+        """Busca uma pagina e entrega SO o texto util ("o ouro") ao modelo.
+
+        - O HTML cru vai para `.mini-harness/webfetch/<hash>.html` (mesmo
+          padrao do `toolout` do shell): o contexto recebe o extrato limpo, sem
+          <script>/<style>/<nav>/<footer>/comentarios.
+        - `max_chars` respeita o teto do workspace (nunca estoura o orcamento).
+        - Chamada repetida com os mesmos argumentos nao devolve a pagina de novo.
+        """
+        from . import webpage
+
+        alvo = (url or "").strip()
+
+        if not alvo:
+            return "web_fetch: informe `url` (http/https)."
+
+        teto = int(min(self.workspace.max_result_chars, webpage.DEFAULT_MAX_CHARS))
+        orcamento = max(500, min(int(max_chars or teto), teto))
+        termo = (focus or "").strip() or None
+        chave = (alvo, orcamento, termo)
+
+        try:
+            page = webpage.fetch(alvo)
+            doc = webpage.extract(page.text, page.final_url or alvo)
+        except webpage.WebFetchError as exc:
+            return f"web_fetch falhou: {exc}"
+
+        saida = webpage.format_for_llm(
+            doc, page=page, max_chars=orcamento, focus=termo
+        )
+        bruto = self._save_web_raw(alvo, page)
+        anterior = self._last_web.get(chave)
+        self._last_web[chave] = saida
+
+        if anterior == saida:
+            return (
+                f"[repetido] {alvo} ja foi entregue com os mesmos argumentos "
+                f"({len(saida)} caracteres) — nada mudou. HTML cru: {bruto}"
+            )
+
+        if bruto:
+            saida += (
+                f"\n[html cru: {bruto} — use search_text/read_file para o que "
+                "ficou fora do extrato]"
+            )
+
+        return saida
+
+    def _save_web_raw(self, url: str, page) -> str:
+        """Grava o HTML cru (uma vez por URL) e devolve o caminho relativo."""
+        from . import webpage
+
+        destino = Path(self.workspace.root) / webpage.WEBFETCH_DIR
+
+        try:
+            destino.mkdir(parents=True, exist_ok=True)
+            base = (page.final_url or url or "").encode("utf-8")
+            arquivo = destino / f"{hashlib.sha1(base).hexdigest()[:16]}.html"
+            if not arquivo.exists():
+                arquivo.write_text(page.text or "", encoding="utf-8")
+        except OSError:
+            return ""
+
+        return self.workspace.relative(arquivo)
 
     # ------------------------------------------------------------------
     # Canal (multi-agente)

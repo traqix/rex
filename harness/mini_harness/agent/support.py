@@ -146,7 +146,15 @@ Sistema: {_platform_label()}. Terminal: PowerShell.
 
 FERRAMENTAS: list_files, create_directory, read_file(offset/limit), read_files,
 search_text(pattern, path, context), project_map, search_symbols, read_symbol,
-inspect_code(query), write_file, edit_file, batch, run_command.
+inspect_code(query), web_fetch(url, max_chars, focus), write_file, edit_file,
+batch, run_command.
+
+INTERNET: use `web_fetch` — nunca `run_command` com Invoke-WebRequest/curl.
+Ele baixa a página http(s) pública e devolve SÓ o texto útil (título, blocos
+§1..§N e links), sem HTML/JS/CSS/menu; o HTML cru fica em
+.mini-harness/webfetch/<hash>.html se você precisar do que ficou de fora
+(search_text/read_file nesse arquivo). Passe `focus=<termo>` para priorizar os
+blocos que citam o termo e `max_chars` para abrir mais da página.
 
 CONTEXTO LOCAL: o Harness pode anexar resultados determinísticos do índice
 AST (inclusive o bloco PLANO ESTRUTURAL), caminhos/linhas explícitos e busca
