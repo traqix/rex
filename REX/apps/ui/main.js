@@ -38,6 +38,7 @@ function showMetrics(m) {
   $("m-calls").textContent = m.model_calls;
   $("m-tools").textContent = m.tool_calls;
   $("m-blocked").textContent = m.tool_blocked;
+  $("m-cache").textContent = m.tool_cache_hits;
   $("m-ant").textContent = `${m.anticipated_chars} chars`;
   $("m-tokens").textContent = `${m.prompt_tokens}+${m.completion_tokens}`;
 }

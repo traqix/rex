@@ -1,4 +1,4 @@
-//! Handlers das ferramentas. Cada um devolve `ToolOutput`: texto + grants + sinais de
+﻿//! Handlers das ferramentas. Cada um devolve `ToolOutput`: texto + grants + sinais de
 //! novidade/acao. Nenhum handler devolve `Err` (ADR-011).
 
 use std::path::Path;
@@ -142,6 +142,7 @@ fn read_file(ctx: &ToolContext, args: &serde_json::Value, cov: &Coverage) -> Too
         novelty: true,
         action: false,
         blocked: false,
+        cached: false,
     }
 }
 
@@ -209,6 +210,7 @@ fn read_files(ctx: &ToolContext, args: &serde_json::Value, cov: &Coverage) -> To
         novelty: any,
         action: false,
         blocked: !any,
+        cached: false,
     }
 }
 
@@ -310,6 +312,7 @@ fn write_file(ctx: &ToolContext, args: &serde_json::Value) -> ToolOutput {
             novelty: true,
             action: true,
             blocked: false,
+            cached: false,
         },
         Err(e) => ToolOutput::failure("write_file", format!("{rel}: {e}")),
     }
@@ -351,6 +354,7 @@ fn edit_file(ctx: &ToolContext, args: &serde_json::Value) -> ToolOutput {
             novelty: true,
             action: true,
             blocked: false,
+            cached: false,
         },
         Err(e) => ToolOutput::failure("edit_file", format!("{rel}: {e}")),
     }
@@ -384,6 +388,7 @@ fn run_command(ctx: &ToolContext, args: &serde_json::Value) -> ToolOutput {
         novelty: true,
         action: true,
         blocked: false,
+        cached: false,
     }
 }
 
@@ -451,6 +456,7 @@ fn web_fetch(ctx: &ToolContext, args: &serde_json::Value, cov: &Coverage) -> Too
         novelty: true,
         action: false,
         blocked: false,
+        cached: false,
     }
 }
 

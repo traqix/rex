@@ -13,6 +13,7 @@ use rex_core::{LlmClient, LlmRequest, RexConfig, RexResult};
 use rex_index::index::Index;
 use rex_readstate::coverage::Coverage;
 use rex_readstate::policy::GrantRecord;
+use rex_tools::cache::{self, ToolCache};
 use rex_tools::registry::{ToolContext, ToolOutput};
 
 use crate::anticipate::anticipate;
@@ -36,6 +37,8 @@ pub struct Metrics {
     pub anticipated_actions: usize,
     /// Alvo resolvido pelo plano de acao.
     pub action_target: Option<String>,
+    /// Chamadas resolvidas pelo cache do turno (nao re-executaram).
+    pub tool_cache_hits: u32,
 }
 
 /// Como o turno terminou.
@@ -115,6 +118,8 @@ impl Agent {
         // Grants por `tool_call_id`: a cobertura e funcao dos resultados vivos (ADR-005).
         let mut grants_by_call: std::collections::BTreeMap<String, Vec<Grant>> =
             std::collections::BTreeMap::new();
+        // Cache do turno (F7.3): mesma chamada + mesmo argumento = zero rede/zero disco.
+        let mut cache = ToolCache::new();
         grants_by_call.insert(SYSTEM_GRANTS.to_string(), ant.grants.clone());
 
         self.emit(TurnEvent::Anticipated {
@@ -199,7 +204,11 @@ impl Agent {
                     name: call.name.clone(),
                     args_chars: call.args.to_string().len(),
                 });
-                let out = self.run_tool(call, &cov);
+                let out = self.run_cached(call, &cov, &mut cache, &mut metrics);
+                if out.action {
+                    // O disco mudou: resultado cacheado de disco pode estar velho.
+                    cache.clear();
+                }
                 if !out.grants.is_empty() {
                     grants_by_call.insert(call.id.clone(), out.grants.clone());
                 }
@@ -227,9 +236,31 @@ impl Agent {
         }
     }
 
-    fn run_tool(&self, call: &ToolCall, cov: &Coverage) -> ToolOutput {
-        let args = call.args.clone();
-        rex_tools::tools::dispatch(&self.tools, &call.name, &args, cov)
+    /// Despacha com cache por argumento canonico (ADR-016). So ferramentas puras
+    /// entram; acao (escrita/comando) limpa o cache porque o disco mudou.
+    fn run_cached(
+        &self,
+        call: &ToolCall,
+        cov: &Coverage,
+        cache: &mut ToolCache,
+        metrics: &mut Metrics,
+    ) -> ToolOutput {
+        let key = if cache::is_cacheable(&call.name) {
+            Some(cache::key(&call.name, &call.args))
+        } else {
+            None
+        };
+        if let Some(k) = &key {
+            if let Some(cached) = cache.get(k) {
+                metrics.tool_cache_hits += 1;
+                return ToolCache::hit(cached);
+            }
+        }
+        let out = rex_tools::tools::dispatch(&self.tools, &call.name, &call.args, cov);
+        if let Some(k) = key {
+            cache.insert(k, &out);
+        }
+        out
     }
 }
 

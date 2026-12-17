@@ -177,7 +177,7 @@ STAGNATION_LIMIT = 10
 # modelo (2,3 M de tokens de prompt) lendo 55 faixas sem produzir mudança
 # nenhuma. Passando este número de voltas sem AÇÃO, o turno fecha explicando.
 # 0 = sem freio.
-READ_MARATHON_LIMIT = 16
+READ_MARATHON_LIMIT = 64
 
 # Ferramentas que contam como AÇÃO (mudam o mundo): só leitura/busca/listagem
 # não encerra a maratona.

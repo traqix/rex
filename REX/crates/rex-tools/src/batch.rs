@@ -1,4 +1,4 @@
-//! `batch` com dependencias e fan-out paralelo (ADR-015).
+﻿//! `batch` com dependencias e fan-out paralelo (ADR-015).
 //!
 //! O modelo manda `calls` com `id`/`depends_on`. Chamadas independentes rodam em
 //! paralelo (mesma "onda"); quem depende de outra espera a onda da dependencia.
@@ -247,6 +247,7 @@ pub fn run(ctx: &ToolContext, args: &serde_json::Value, cov: &Coverage) -> ToolO
         novelty,
         action,
         blocked: false,
+        cached: false,
     }
 }
 

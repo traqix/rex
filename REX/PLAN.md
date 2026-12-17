@@ -41,7 +41,9 @@ Legenda: ✅ feito neste chassi · ⏳ fase seguinte
    `run_command`/`web_fetch`; escrita fica sequencial. Recusa ciclo, id repetido,
    dependência desconhecida e `batch` aninhado como texto (ADR-015); 9 unit em
    `rex-tools::batch`.
-3. **cache de tool por hash de argumento** (o campo `tool_cache_hits` já existe).
+3. **cache de tool por argumento** ✅ — `rex_tools::cache::ToolCache` (ADR-016): chave
+   canônica nome+args, só ferramentas puras, hit devolve `novelty = false`, qualquer
+   ação limpa o cache, falha/bloqueio não entram; 7 unit + 5 e2e (`tool_cache_e2e`).
 4. **shell persistente** (PowerShell/`sh` como processo de longa vida) + timeout por comando.
 5. **indexação incremental** com `notify` (watch) e cache em disco (`.rex/index.bin`).
 6. **AST real** por linguagem (syn para Rust, rustpython/ruff para Python) atrás de `SymbolExtractor`.

@@ -23,6 +23,8 @@ pub struct ToolOutput {
     pub action: bool,
     /// A chamada foi barrada pelo gate de leitura (nao gastou volta nem rede).
     pub blocked: bool,
+    /// O texto veio do cache do turno (mesma chamada, mesmo argumento).
+    pub cached: bool,
 }
 
 impl ToolOutput {

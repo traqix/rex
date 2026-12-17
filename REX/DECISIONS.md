@@ -104,3 +104,21 @@ onda **sequencial** para não corromper arquivo. A saída continua na ordem orig
 **Consequência:** três requisições independentes custam 1 tempo de timeout em vez de 3; encadear
 escrita → leitura volta a ser 1 volta do modelo, não 2. O gate de cobertura segue valendo: o
 `read_file` da onda seguinte enxerga o que a escrita anterior gravou porque roda **depois** dela.
+
+## ADR-016 — Cache de tool por argumento, semântica de "não aprendi nada"
+**Contexto:** o gate de cobertura (`rex-readstate`) barra releitura do que está visível, mas
+não barra **re-execução** da mesma chamada quando (a) o grant sumiu na compactação, (b) a
+entrega foi parcial (`web_fetch` cortado por `max_chars`) ou (c) o mesmo batch repete a
+chamada com os argumentos em ordem diferente. Cada re-execução custa rede/disco e uma volta.
+**Decisão:** `rex_tools::cache::ToolCache`, criado e descartado dentro de `run_turn` (nunca
+atravessa turnos). Chave = nome + `serde_json::Value` serializado (objetos em `BTreeMap`, logo
+a ordem dos argumentos não muda a chave). Só ferramentas **puras** entram (`list_files`,
+`read_file`, `read_files`, `search_text`, `web_fetch`); `write_file`, `edit_file`, `run_command`
+e `batch` nunca. **Qualquer** resultado com `action == true` limpa o cache (o disco mudou).
+Entram apenas resultados com `novelty == true`, não bloqueados e não vazios — falha é
+transitória e deve ser re-tentada, bloqueio depende da cobertura do momento.
+Um hit devolve o mesmo texto com o marcador `[cache] … (nao re-executou)` no topo e, o
+essencial, **`novelty = false`**: repetir a mesma chamada deixa de zerar a estagnação do
+orçamento, então o laço por repetição agora **para sozinho** em vez de gastar voltas.
+**Consequência:** `metrics.tool_cache_hits` mede o ganho; o gate de cobertura continua sendo
+o guarda de "já está no contexto" (bloqueio, não hit) e a primeira linha de defesa.
