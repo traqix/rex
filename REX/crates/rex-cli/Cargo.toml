@@ -1,0 +1,20 @@
+[package]
+name = "rex-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "rex"
+path = "src/main.rs"
+
+[dependencies]
+rex-core.workspace = true
+rex-budget.workspace = true
+rex-readstate.workspace = true
+rex-index.workspace = true
+rex-web.workspace = true
+rex-tools.workspace = true
+rex-agent.workspace = true
+rex-llm.workspace = true
+serde_json.workspace = true

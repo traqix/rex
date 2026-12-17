@@ -1,0 +1,17 @@
+[package]
+name = "rex-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rex-core.workspace = true
+encoding_rs.workspace = true
+url.workspace = true
+ureq = { workspace = true, optional = true }
+
+[features]
+default = ["http"]
+http = ["dep:ureq"]
+
+tests-no-network = []

@@ -1,0 +1,37 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/rex-core",
+  "crates/rex-budget",
+  "crates/rex-readstate",
+  "crates/rex-index",
+  "crates/rex-web",
+  "crates/rex-tools",
+  "crates/rex-agent",
+  "crates/rex-llm",
+  "crates/rex-cli",
+]
+# O app Tauri fica fora do workspace para que `cargo test` nao baixe o stack grafico.
+exclude = ["apps/rex-desktop", ".probe"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+encoding_rs = "0.8"
+ureq = "2"
+
+rex-core = { path = "crates/rex-core" }
+rex-budget = { path = "crates/rex-budget" }
+rex-readstate = { path = "crates/rex-readstate" }
+rex-index = { path = "crates/rex-index" }
+rex-web = { path = "crates/rex-web" }
+rex-tools = { path = "crates/rex-tools" }
+rex-agent = { path = "crates/rex-agent" }
+rex-llm = { path = "crates/rex-llm" }

@@ -1,0 +1,6 @@
+/target
+**/*.rs.bk
+.probe/
+apps/rex-desktop/src-tauri/target/
+apps/rex-desktop/src-tauri/gen/
+*.log

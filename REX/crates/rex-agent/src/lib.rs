@@ -1,0 +1,11 @@
+//! `rex-agent` - o loop do turno e a antecipacao deterministica (ADR-002, ADR-004).
+//!
+//! O chassi **nao espera** o modelo pedir o que o pedido ja nomeia: indice, outline,
+//! busca lexical e paginas web citadas entram em `messages[0]` antes da primeira volta.
+
+pub mod anticipate;
+pub mod prompt;
+pub mod turn;
+
+pub use anticipate::{anticipate, Anticipation};
+pub use turn::{Agent, Metrics, TurnOutcome};

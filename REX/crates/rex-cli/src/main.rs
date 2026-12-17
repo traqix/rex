@@ -1,0 +1,292 @@
+//! `rex` - o binario do chassi.
+//!
+//! Subcomandos:
+//! ```text
+//! rex selftest                     turno completo com ScriptedLlm (offline, sem rede)
+//! rex index   [--root DIR] [--outline NOME]
+//! rex plan    "pedido" [--root DIR]  antecipacao deterministica (sem LLM)
+//! rex web     URL [--max-chars N] [--focus T]
+//! rex turn    "pedido" [--root DIR]  turno real (precisa de REX_API_KEY)
+//! ```
+//!
+//! Regra: subcomando nunca entra em `panic` por erro de entrada - imprime e sai != 0.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use rex_agent::{Agent, Anticipation};
+use rex_core::{LlmClient, RexConfig, ToolCall};
+use rex_index::Index;
+use rex_llm::{OpenRouterClient, ScriptedLlm};
+use rex_tools::{FakeShell, StdShell, ToolContext};
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let code = run(&args);
+    std::process::exit(code);
+}
+
+fn run(args: &[String]) -> i32 {
+    let Some(cmd) = args.first().map(|s| s.as_str()) else {
+        print_help();
+        return 0;
+    };
+    let rest = &args[1..];
+    match cmd {
+        "selftest" => cmd_selftest(),
+        "index" => cmd_index(rest),
+        "plan" => cmd_plan(rest),
+        "web" => cmd_web(rest),
+        "turn" => cmd_turn(rest),
+        "help" | "--help" | "-h" => {
+            print_help();
+            0
+        }
+        other => {
+            eprintln!("subcomando desconhecido: {other}");
+            print_help();
+            2
+        }
+    }
+}
+
+fn print_help() {
+    println!(
+        "rex - chassi de harness code (Rust)\n\n\
+         uso:\n  \
+           rex selftest                        turno offline com ScriptedLlm\n  \
+           rex index   [--root DIR] [--outline NOME]\n  \
+           rex plan    \"pedido\" [--root DIR]\n  \
+           rex web     URL [--max-chars N] [--focus TERMO]\n  \
+           rex turn    \"pedido\" [--root DIR]   (precisa de REX_API_KEY)"
+    );
+}
+
+/// Valor de uma flag (`--root X` ou `--root=X`).
+fn flag(args: &[String], name: &str) -> Option<String> {
+    let mut it = args.iter().peekable();
+    while let Some(a) = it.next() {
+        if a == name {
+            return it.peek().map(|v| v.to_string());
+        }
+        if let Some(v) = a.strip_prefix(&format!("{name}=")) {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
+/// Primeiro argumento que nao e flag nem valor de flag.
+fn positional(args: &[String]) -> Option<String> {
+    let mut skip = false;
+    for a in args {
+        if skip {
+            skip = false;
+            continue;
+        }
+        if a.starts_with("--") {
+            skip = !a.contains('=');
+            continue;
+        }
+        return Some(a.clone());
+    }
+    None
+}
+
+fn config(args: &[String]) -> RexConfig {
+    let mut cfg = RexConfig::default().with_env();
+    if let Some(root) = flag(args, "--root") {
+        cfg.workspace = PathBuf::from(root);
+    }
+    cfg
+}
+
+fn cmd_index(args: &[String]) -> i32 {
+    let cfg = config(args);
+    let index = match Index::build(&cfg.workspace) {
+        Ok(i) => i,
+        Err(e) => {
+            eprintln!("index falhou em {}: {e}", cfg.workspace.display());
+            return 1;
+        }
+    };
+    println!(
+        "{} arquivos, {} fontes, {} simbolos (raiz {})",
+        index.stats.files,
+        index.stats.source_files,
+        index.stats.symbols,
+        cfg.workspace.display()
+    );
+    let wanted = flag(args, "--outline").or_else(|| {
+        if args.iter().any(|a| a == "--outline") {
+            None
+        } else {
+            None
+        }
+    });
+    if let Some(path) = wanted {
+        match index.file(&path) {
+            Some(file) => {
+                println!("\nOUTLINE {path} ({} linhas)", file.lines);
+                for sym in &file.symbols {
+                    println!("  {:>5}-{:<5} {:?} {}", sym.line, sym.end_line, sym.kind, sym.name);
+                }
+            }
+            None => {
+                eprintln!("arquivo nao indexado: {path}");
+                return 1;
+            }
+        }
+    }
+    0
+}
+
+fn cmd_plan(args: &[String]) -> i32 {
+    let cfg = config(args);
+    let Some(query) = positional(args) else {
+        eprintln!("uso: rex plan \"pedido\" [--root DIR]");
+        return 2;
+    };
+    let index = Index::build(&cfg.workspace).unwrap_or_default();
+    let ant = rex_agent::anticipate(&index, &cfg, &query);
+    println!(
+        "antecipacao: {} chars, {} arquivos, {} urls",
+        ant.chars,
+        ant.files.len(),
+        ant.web_urls.len()
+    );
+    println!("{}", ant.text);
+    0
+}
+
+fn cmd_web(args: &[String]) -> i32 {
+    let cfg = config(args);
+    let Some(url) = positional(args) else {
+        eprintln!("uso: rex web URL [--max-chars N] [--focus TERMO]");
+        return 2;
+    };
+    let max_chars = flag(args, "--max-chars")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(cfg.web_default_chars);
+    let focus = flag(args, "--focus");
+    let valid = match rex_web::validate_url(&url, cfg.allow_private_hosts) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("url recusada: {url} - {e}");
+            return 1;
+        }
+    };
+    let fetcher = rex_web::default_fetcher();
+    let req = rex_core::FetchRequest {
+        url: valid.clone(),
+        timeout_ms: cfg.web_timeout_ms,
+        max_bytes: cfg.web_max_bytes,
+    };
+    let resp = match fetcher.fetch(&req) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("falha ao baixar {url}: {e}");
+            return 1;
+        }
+    };
+    let html = rex_web::charset::decode(&resp.body, &resp.content_type);
+    let base = if resp.final_url.is_empty() { valid } else { resp.final_url };
+    let doc = rex_web::extract(&html, &base);
+    let blocks = rex_web::to_blocks(&doc.text);
+    let sel = rex_web::select(&blocks, max_chars, focus.as_deref());
+    println!("{}", rex_web::format_for_llm(&doc.title, &sel, max_chars));
+    0
+}
+
+/// Turno offline: antecipacao real + modelo roteirizado (3 voltas, 0 rede).
+fn cmd_selftest() -> i32 {
+    let cfg = RexConfig::default();
+    let warning = std::sync::Arc::new(rex_tools::FakeShell::ok("1 passed"));
+    let tools = ToolContext::new(cfg.clone(), rex_web::default_fetcher(), warning);
+    let root = cfg.workspace.clone();
+
+    // Roteiro: le o arquivo pedido, roda um comando, responde.
+    let script = vec![
+        ScriptedLlm::tool_turn(
+            "vou ler o arquivo",
+            vec![ToolCall {
+                id: "c1".into(),
+                name: "read_file".into(),
+                args: serde_json::json!({"path": "Cargo.toml"}),
+            }],
+        ),
+        ScriptedLlm::tool_turn(
+            "e rodar o teste",
+            vec![ToolCall {
+                id: "c2".into(),
+                name: "run_command".into(),
+                args: serde_json::json!({"command": "cargo test"}),
+            }],
+        ),
+        ScriptedLlm::answer("turno concluido"),
+    ];
+    let llm = ScriptedLlm::new(script);
+    let prompt_sizes = {
+        // O dublê é consumido dentro do Agent; medimos pelo próprio resultado.
+        Vec::<usize>::new()
+    };
+    let _ = prompt_sizes;
+
+    let mut agent = Agent::new(cfg, Box::new(llm), tools);
+    let outcome = match agent.run_turn("leia Cargo.toml e rode os testes") {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("selftest falhou: {e}");
+            return 1;
+        }
+    };
+    println!("parada: {:?}", outcome.stop);
+    println!("resposta: {}", outcome.answer);
+    println!("metricas: {}", serde_json::to_string(&outcome.metrics).unwrap_or_default());
+    if outcome.stop != rex_budget::StopReason::Completed {
+        eprintln!("selftest: esperava Completed, veio {:?}", outcome.stop);
+        return 1;
+    }
+    println!("selftest ok (raiz {})", root.display());
+    0
+}
+
+fn cmd_turn(args: &[String]) -> i32 {
+    let cfg = config(args);
+    let Some(query) = positional(args) else {
+        eprintln!("uso: rex turn \"pedido\" [--root DIR]");
+        return 2;
+    };
+    let client: Box<dyn LlmClient> = Box::new(OpenRouterClient::from_env());
+    let tools = ToolContext::new(cfg.clone(), rex_web::default_fetcher(), Arc::new(StdShell));
+    let mut agent = Agent::new(cfg, client, tools);
+    match agent.run_turn(&query) {
+        Ok(outcome) => {
+            println!("{}", outcome.answer);
+            eprintln!(
+                "parada={:?} voltas={} chamadas={} tokens={}+{}",
+                outcome.stop,
+                outcome.metrics.rounds,
+                outcome.metrics.model_calls,
+                outcome.metrics.prompt_tokens,
+                outcome.metrics.completion_tokens
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("turno falhou: {e}");
+            1
+        }
+    }
+}
+
+/// Nao usado em producao: mantido para o compilador nao reclamar de import.
+#[allow(dead_code)]
+fn _keep_shell_types() -> (Arc<dyn rex_core::ShellRunner>, Anticipation) {
+    (Arc::new(StdShell), Anticipation::default())
+}
+
+#[allow(dead_code)]
+fn _keep(fake: FakeShell) -> FakeShell {
+    fake
+}

@@ -1,0 +1,181 @@
+use rex_core::{RexConfig, RexError, RexResult};
+
+/// Por que o turno parou.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopReason {
+    /// O modelo respondeu sem pedir ferramenta.
+    Completed,
+    /// Teto **total** de voltas (`turn_ceiling`).
+    TurnCeiling,
+    /// Teto alternativo por contagem de voltas (`max_turns`).
+    MaxTurns,
+    /// `stagnation_limit` voltas seguidas sem novidade.
+    Stagnation,
+    /// `read_marathon_limit` voltas seguidas sem acao.
+    ReadMarathon,
+    /// Erro fatal do modelo (nao de ferramenta).
+    LlmError,
+}
+
+impl StopReason {
+    pub fn message(&self) -> &'static str {
+        match self {
+            StopReason::Completed => "turno concluido pelo modelo",
+            StopReason::TurnCeiling => "teto de voltas do turno atingido (REX_TURN_CEILING)",
+            StopReason::MaxTurns => "limite de voltas configurado (max_turns) atingido",
+            StopReason::Stagnation => "voltas seguidas sem novidade - turno encerrado",
+            StopReason::ReadMarathon => "maratona de leituras sem acao - turno encerrado",
+            StopReason::LlmError => "erro do modelo",
+        }
+    }
+}
+
+/// Limites efetivos derivados da configuracao.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    pub turn_ceiling: Option<u32>,
+    pub max_turns: Option<u32>,
+    pub stagnation_limit: u32,
+    pub read_marathon_limit: u32,
+}
+
+impl Limits {
+    pub fn from_config(cfg: &RexConfig) -> Self {
+        Self {
+            turn_ceiling: cfg.effective_turn_ceiling(),
+            max_turns: cfg.max_turns,
+            stagnation_limit: cfg.stagnation_limit,
+            read_marathon_limit: cfg.read_marathon_limit,
+        }
+    }
+}
+
+/// Contador de gasto do turno. `next_round` e chamado **uma vez por volta**, antes da
+/// chamada ao modelo, e devolve o motivo de parada se algum teto foi cruzado.
+#[derive(Debug, Clone, Default)]
+pub struct BudgetMeter {
+    pub rounds: u32,
+    pub model_calls: u32,
+    pub stagnation: u32,
+    pub marathon: u32,
+    pub compacted_results: u32,
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+}
+
+impl BudgetMeter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registra o resultado da volta anterior e decide se o turno continua.
+    ///
+    /// Devolve o motivo de parada (`Some`) em vez de erro: o loop do turno precisa
+    /// distinguir teto de falha, para reportar `StopReason` nas metricas.
+    pub fn step(
+        &mut self,
+        limits: &Limits,
+        had_novelty: bool,
+        had_action: bool,
+    ) -> Option<StopReason> {
+        self.rounds += 1;
+        if let Some(ceiling) = limits.turn_ceiling {
+            if self.rounds > ceiling {
+                return Some(StopReason::TurnCeiling);
+            }
+        }
+        if let Some(max) = limits.max_turns {
+            if self.rounds > max {
+                return Some(StopReason::MaxTurns);
+            }
+        }
+        if had_novelty {
+            self.stagnation = 0;
+        } else {
+            self.stagnation += 1;
+            if self.stagnation > limits.stagnation_limit {
+                return Some(StopReason::Stagnation);
+            }
+        }
+        if had_action {
+            self.marathon = 0;
+        } else {
+            self.marathon += 1;
+            if self.marathon > limits.read_marathon_limit {
+                return Some(StopReason::ReadMarathon);
+            }
+        }
+        None
+    }
+
+    /// Mesma decisao de `step`, porem como `Err` (API historica).
+    pub fn next_round(
+        &mut self,
+        limits: &Limits,
+        had_novelty: bool,
+        had_action: bool,
+    ) -> RexResult<()> {
+        match self.step(limits, had_novelty, had_action) {
+            Some(reason) => Err(RexError::Budget(reason.message().to_string())),
+            None => Ok(()),
+        }
+    }
+
+    pub fn count_model_call(&mut self, prompt_tokens: u64, completion_tokens: u64) {
+        self.model_calls += 1;
+        self.prompt_tokens += prompt_tokens;
+        self.completion_tokens += completion_tokens;
+    }
+
+    pub fn count_compaction(&mut self, n: usize) {
+        self.compacted_results += n as u32;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn limits() -> Limits {
+        Limits::from_config(&RexConfig::default())
+    }
+
+    #[test]
+    fn teto_total_dispara_na_volta_31() {
+        let mut m = BudgetMeter::new();
+        for _ in 0..30 {
+            m.next_round(&limits(), true, true).unwrap();
+        }
+        let err = m.next_round(&limits(), true, true).unwrap_err().to_string();
+        assert!(err.contains("teto de voltas"), "{err}");
+    }
+
+    #[test]
+    fn estagnacao_dispara_apos_10_voltas_sem_novidade() {
+        let mut m = BudgetMeter::new();
+        for _ in 0..10 {
+            m.next_round(&limits(), false, true).unwrap();
+        }
+        let err = m.next_round(&limits(), false, true).unwrap_err().to_string();
+        assert!(err.contains("sem novidade"), "{err}");
+    }
+
+    #[test]
+    fn uma_escrita_zera_a_maratona() {
+        // Sem teto total: o que se mede aqui e so a maratona (15+1+16 = 32 voltas
+        // cruzaria `turn_ceiling = 30` do default e mascararia o motivo real).
+        let l = Limits { turn_ceiling: None, ..limits() };
+        let mut m = BudgetMeter::new();
+        for _ in 0..15 {
+            m.next_round(&l, true, false).unwrap();
+        }
+        m.next_round(&l, true, true).unwrap();
+        assert_eq!(m.marathon, 0);
+        for _ in 0..16 {
+            m.next_round(&l, true, false).unwrap();
+        }
+        let err = m.next_round(&l, true, false).unwrap_err().to_string();
+        assert!(err.contains("maratona"), "{err}");
+    }
+}

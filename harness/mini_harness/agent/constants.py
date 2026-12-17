@@ -210,7 +210,7 @@ STAGNATION_STOP_MESSAGE = (
 # 30 é teto de EMERGÊNCIA, não limite de trabalho: um turno normal fecha em
 # 5-15 voltas, e trabalho maior se continua com nova mensagem (o histórico
 # fica). `max_turns` explícito continua mandando mais que ele; 0 desliga.
-TURN_CEILING: int | None = 30
+TURN_CEILING: int | None = 1000
 
 TURN_CEILING_MESSAGE = (
     "Parei no teto de {limit} voltas deste turno para não rodar em círculo. "

@@ -1,0 +1,9 @@
+[package]
+name = "rex-index"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rex-core.workspace = true
+serde.workspace = true

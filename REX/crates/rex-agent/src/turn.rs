@@ -1,0 +1,201 @@
+//! O loop do turno: antecipacao -> volta ao modelo -> ferramentas -> compactacao -> tetos.
+//!
+//! Espelha `agent/turn.py` do harness Python, mas com as portas injetadas: o loop nao
+//! conhece HTTP, shell nem disco (§ADRs 006/007).
+
+use rex_budget::compaction::compact_history;
+use rex_budget::meter::{BudgetMeter, Limits, StopReason};
+use rex_core::message::{Grant, Message, Role, ToolCall};
+use rex_core::{LlmClient, LlmRequest, RexConfig, RexResult};
+use rex_index::index::Index;
+use rex_readstate::coverage::Coverage;
+use rex_readstate::policy::GrantRecord;
+use rex_tools::registry::{ToolContext, ToolOutput};
+
+use crate::anticipate::anticipate;
+use crate::prompt::system_prompt;
+
+/// Metricas do turno (vão para o log e para o resumo).
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct Metrics {
+    pub rounds: u32,
+    pub model_calls: u32,
+    pub tool_calls: u32,
+    pub tool_blocked: u32,
+    pub compacted_results: u32,
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub anticipated_chars: usize,
+    pub anticipated_files: usize,
+    pub anticipated_web: usize,
+}
+
+/// Como o turno terminou.
+#[derive(Debug, Clone)]
+pub struct TurnOutcome {
+    pub answer: String,
+    pub stop: StopReason,
+    pub metrics: Metrics,
+}
+
+/// O agente: config + portas. Um agente pode rodar varios turnos.
+pub struct Agent {
+    pub cfg: RexConfig,
+    pub llm: Box<dyn LlmClient>,
+    pub tools: ToolContext,
+}
+
+impl Agent {
+    pub fn new(cfg: RexConfig, llm: Box<dyn LlmClient>, tools: ToolContext) -> Self {
+        Self { cfg, llm, tools }
+    }
+
+    /// Roda um turno completo para `query`. Erros de teto voltam como `TurnOutcome`
+    /// (nao como `Err`): o turno termina, o processo nao.
+    pub fn run_turn(&mut self, query: &str) -> RexResult<TurnOutcome> {
+        let mut metrics = Metrics::default();
+        let limits = Limits::from_config(&self.cfg);
+        let mut meter = BudgetMeter::new();
+
+        // 1) antecipacao deterministica (sem LLM, sem gasto de volta)
+        let index = Index::build(&self.cfg.workspace).unwrap_or_default();
+        let ant = anticipate(&index, &self.cfg, query);
+        metrics.anticipated_chars = ant.chars;
+        metrics.anticipated_files = ant.files.len();
+        metrics.anticipated_web = ant.web_urls.len();
+
+        let mut system = system_prompt(&self.cfg);
+        if !ant.is_empty() {
+            system.push_str("\n\n=== CONTEXTO ANTECIPADO (indice local + web, sem LLM) ===\n");
+            system.push_str(&ant.text);
+        }
+
+        let mut messages: Vec<Message> = vec![Message::system(system), Message::user(query)];
+        let mut cov = Coverage::from_grants(&ant.grants);
+        // Sinais da volta anterior: alimentam estagnacao (novidade) e maratona (acao).
+        let mut had_novelty = true;
+        let mut had_action = true;
+
+        // Grants por `tool_call_id`: a cobertura e funcao dos resultados vivos (ADR-005).
+        let mut grants_by_call: std::collections::BTreeMap<String, Vec<Grant>> =
+            std::collections::BTreeMap::new();
+        grants_by_call.insert(SYSTEM_GRANTS.to_string(), ant.grants.clone());
+
+        loop {
+            // 2) tetos (teto total, max_turns, estagnacao, maratona)
+            if let Some(stop) = meter.step(&limits, had_novelty, had_action) {
+                return Ok(TurnOutcome {
+                    answer: stop.message().to_string(),
+                    stop,
+                    metrics: finish(metrics, &meter),
+                });
+            }
+
+            // 3) compactacao antes de chamar o modelo
+            let dropped = compact_history(
+                &mut messages,
+                self.cfg.tool_keep_full,
+                self.cfg.compaction_slack,
+            );
+            if dropped > 0 {
+                meter.count_compaction(dropped);
+                // estigar resultado descarta o grant: a cobertura e reconstruida
+                cov = live_coverage(&messages, &grants_by_call);
+            }
+
+            // 4) chamada ao modelo
+            let req = LlmRequest {
+                messages: messages.clone(),
+                tools: rex_tools::specs::tool_specs(),
+                max_output_tokens: self.cfg.max_output_tokens,
+                model: self.cfg.model.clone(),
+            };
+            let resp = match self.llm.complete(&req) {
+                Ok(r) => r,
+                Err(e) => {
+                    return Ok(TurnOutcome {
+                        answer: format!("erro do modelo: {e}"),
+                        stop: StopReason::LlmError,
+                        metrics: finish(metrics, &meter),
+                    })
+                }
+            };
+            meter.count_model_call(resp.usage.prompt_tokens, resp.usage.completion_tokens);
+
+            // 5) sem ferramenta = turno concluido
+            if resp.tool_calls.is_empty() {
+                messages.push(Message::assistant(resp.content.clone(), Vec::new()));
+                return Ok(TurnOutcome {
+                    answer: resp.content,
+                    stop: StopReason::Completed,
+                    metrics: finish(metrics, &meter),
+                });
+            }
+
+            // 6) executa as ferramentas da volta e devolve os resultados
+            messages.push(Message::assistant(resp.content.clone(), resp.tool_calls.clone()));
+            let mut any_novelty = false;
+            let mut any_action = false;
+            for call in &resp.tool_calls {
+                let out = self.run_tool(call, &cov);
+                if !out.grants.is_empty() {
+                    grants_by_call.insert(call.id.clone(), out.grants.clone());
+                }
+                metrics.tool_calls += 1;
+                if out.blocked {
+                    metrics.tool_blocked += 1;
+                }
+                any_novelty |= out.novelty;
+                any_action |= out.action;
+                for g in &out.grants {
+                    cov.record(&g.key, g.from, g.to, g.total);
+                }
+                messages.push(Message::tool(call.id.clone(), out.content));
+            }
+            had_novelty = any_novelty;
+            had_action = any_action;
+        }
+    }
+
+    fn run_tool(&self, call: &ToolCall, cov: &Coverage) -> ToolOutput {
+        let args = call.args.clone();
+        rex_tools::tools::dispatch(&self.tools, &call.name, &args, cov)
+    }
+}
+
+/// Chave sintetica para os grants que vieram da antecipacao (`messages[0]`).
+pub const SYSTEM_GRANTS: &str = "__system__";
+
+/// Reconstroi a cobertura a partir dos resultados **vivos**: cada `role: tool` nao
+/// estigado contribui com os grants da chamada que o produziu (ADR-005).
+pub fn live_coverage(
+    messages: &[Message],
+    grants_by_call: &std::collections::BTreeMap<String, Vec<Grant>>,
+) -> Coverage {
+    let mut all: Vec<Grant> = grants_by_call.get(SYSTEM_GRANTS).cloned().unwrap_or_default();
+    for msg in messages {
+        if msg.role != Role::Tool || msg.compacted {
+            continue;
+        }
+        if let Some(id) = msg.tool_call_id.as_deref() {
+            if let Some(gs) = grants_by_call.get(id) {
+                all.extend(gs.iter().cloned());
+            }
+        }
+    }
+    Coverage::from_grants(&all)
+}
+
+fn finish(mut metrics: Metrics, meter: &BudgetMeter) -> Metrics {
+    metrics.rounds = meter.rounds;
+    metrics.model_calls = meter.model_calls;
+    metrics.prompt_tokens = meter.prompt_tokens;
+    metrics.completion_tokens = meter.completion_tokens;
+    metrics.compacted_results = meter.compacted_results;
+    metrics
+}
+
+/// Helper publico para registrar grants vivos (usado por testes e pelo `rex-cli`).
+pub fn grant_records(grants: &[rex_core::Grant]) -> Vec<GrantRecord> {
+    grants.iter().map(|g| GrantRecord::new(g.key.clone(), g.from, g.to, g.total)).collect()
+}
