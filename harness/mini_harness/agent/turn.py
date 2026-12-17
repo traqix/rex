@@ -423,7 +423,7 @@ class AgentTurnMixin:
                             except Exception:  # progresso nunca derruba o loop
                                 pass
 
-                        if name in {"read_file", "read_files", "batch"}:
+                        if name in {"read_file", "read_files", "batch", "web_fetch"}:
                             visible_coverage, visible_totals = self._visible_read_state(
                                 context_coverage, context_totals
                             )

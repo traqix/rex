@@ -41,6 +41,7 @@ from typing import Any
 
 from ..astplan import looks_like_code_inspection
 from ..readplan import FILE_PLAN_CHARS, file_block, prefetch_reads, totals_from_text
+from ..webcoverage import deliveries_from_text, record_delivery
 from ..workspace import WorkspaceError
 from .constants import (
     STUDIED_FILE_MAX,
@@ -171,6 +172,16 @@ def attach_inspection_plan(
         metrics["web_plan"] = 1
         metrics["web_plan_urls"] = len(getattr(web, "urls", ()) or ())
         metrics["web_plan_chars"] = len(web.text)
+        # Cobertura por URL: a página já está em `messages[0]` (que a
+        # compactação nunca apaga), então o `web_fetch` da mesma URL é barrado
+        # enquanto aquele extrato continuar visível — nada de rebaixar tudo.
+        metrics["web_plan_ranges"] = 0
+
+        for url, entregues, total in deliveries_from_text(web.text):
+            if record_delivery(
+                context_coverage, context_totals, url, entregues, total
+            ):
+                metrics["web_plan_ranges"] = int(metrics["web_plan_ranges"]) + 1
 
     if not blocos:
         return False

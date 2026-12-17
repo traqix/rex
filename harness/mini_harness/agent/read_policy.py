@@ -5,6 +5,13 @@ from __future__ import annotations
 import re
 from typing import Any, Callable
 
+from ..webcoverage import (
+    blocked_message,
+    deliveries_from_text,
+    record_delivery,
+    web_key,
+)
+
 
 def build_read_interceptor(
     agent,
@@ -47,6 +54,8 @@ def build_read_interceptor(
             state["calls"] += 1
         if name == "read_files":
             return intercept_read_files(arguments, execute)
+        if name == "web_fetch":
+            return intercept_web_fetch(arguments, execute)
         # `read_coverage` é o HISTÓRICO do turno (base das métricas), não o que
         # está visível. Sem `state` (chamada fora do laço do turno), o que vale
         # é o que as mensagens ainda mostram — não o histórico.
@@ -126,6 +135,51 @@ def build_read_interceptor(
                 totals=policy_totals,
             )
         return filtered
+
+    def intercept_web_fetch(
+        arguments: dict[str, Any], execute: Callable[[], str]
+    ) -> str:
+        """URL já entregue (web_plan ou web_fetch anterior) não volta inteira.
+
+        A cobertura de uma página é medida em BLOCOS `§N` (`webcoverage`):
+        `blocos=12 entregues=12` = página toda no prompt → a 2ª chamada é
+        barrada. Entrega parcial NÃO barra: falta conteúdo, e pedir de novo
+        com `focus`/`max_chars` maior é legítimo.
+        """
+        state = state_holder["current"]
+        url = str(arguments.get("url") or "")
+
+        if state is not None:
+            policy_coverage = state["coverage"]
+            policy_totals = state["totals"]
+        else:
+            policy_coverage, policy_totals = agent._visible_read_state(
+                context_coverage, context_totals
+            )
+
+        chave = web_key(url).casefold()
+        total = int(policy_totals.get(chave) or 0)
+
+        if url and total and agent._fully_covered(policy_coverage, chave, 1, total):
+            if state is not None:
+                state["blocked"] += 1
+            metrics["tool_repeats_blocked"] += 1
+            metrics["web_fetch_blocked"] = int(metrics.get("web_fetch_blocked", 0)) + 1
+            if agent.on_tool_skip is not None:
+                try:
+                    agent.on_tool_skip("web_fetch", arguments, "web_coverage")
+                except Exception:
+                    pass
+            return blocked_message(url)
+
+        raw = execute()
+        metrics["tool_executions"] += 1
+
+        for alvo, entregues, blocos in deliveries_from_text(raw):
+            record_delivery(policy_coverage, policy_totals, alvo, entregues, blocos)
+            record_delivery(read_coverage, read_totals, alvo, entregues, blocos)
+
+        return raw
 
     def intercept_read_files(
         arguments: dict[str, Any], execute: Callable[[], str]

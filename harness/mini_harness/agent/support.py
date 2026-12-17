@@ -130,6 +130,8 @@ def initial_metrics() -> dict[str, int]:
         "web_plan": 0,
         "web_plan_urls": 0,
         "web_plan_chars": 0,
+        "web_plan_ranges": 0,
+        "web_fetch_blocked": 0,
         "index_files_parsed": 0,
         "index_directories_scanned": 0,
         "index_traversal_truncated": 0,

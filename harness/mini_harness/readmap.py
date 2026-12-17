@@ -71,8 +71,18 @@ def _ordered_map(
 def from_coverage(
     coverage: Mapping[str, Sequence[Sequence[int]]] | None,
 ) -> dict[str, list[list[int]]]:
-    """Cobertura de UM turno (`path → [(ini, fim)]`) → read_map compacto."""
-    return _ordered_map(coverage or {}, limite=MAX_FILES)
+    """Cobertura de UM turno (`path → [(ini, fim)]`) → read_map compacto.
+
+    Chaves `web:...` (cobertura de páginas, ver `webcoverage`) ficam de fora:
+    o `read_map` descreve ARQUIVOS já lidos e é persistido entre turnos; uma
+    URL com "faixas 1-12" ali viraria um arquivo inexistente no resumo.
+    """
+    arquivos = {
+        path: ranges
+        for path, ranges in (coverage or {}).items()
+        if not str(path).startswith("web:")
+    }
+    return _ordered_map(arquivos, limite=MAX_FILES)
 
 
 def merge(

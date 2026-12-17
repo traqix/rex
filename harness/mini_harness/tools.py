@@ -546,7 +546,10 @@ class ToolBox:
             return f"Argumentos inválidos para {name}: esperado um objeto JSON."
 
         try:
-            if name in {"read_file", "read_files"} and self._read_interceptor is not None:
+            if (
+                name in {"read_file", "read_files", "web_fetch"}
+                and self._read_interceptor is not None
+            ):
                 return str(
                     self._read_interceptor(
                         name,
