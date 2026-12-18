@@ -9,9 +9,11 @@ pub mod handle;
 pub mod index;
 pub mod planner;
 pub mod symbols;
+pub mod watch;
 
 pub use cache::{CachedFile, IndexCache};
-pub use handle::{IndexHandle, IndexWatcher};
+pub use handle::IndexHandle;
+pub use watch::{Engine, IndexWatcher};
 pub use index::{BuildStats, Delta, Index};
 pub use planner::{ContextPlan, ContextPlanner};
 pub use symbols::{extract_symbols, is_source_file, Lang, Symbol, SymbolKind};

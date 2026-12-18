@@ -116,7 +116,7 @@ fn cmd_index(args: &[String]) -> i32 {
     );
     if args.iter().any(|a| a == "--watch") {
         let watcher = handle.start_watch(1_500);
-        println!("vigia ligado (intervalo 1500 ms); Ctrl+C para sair");
+        println!("vigia ligado (motor {}); Ctrl+C para sair", watcher.engine().as_str());
         loop {
             if watcher.check() {
                 let d = handle.last_delta();

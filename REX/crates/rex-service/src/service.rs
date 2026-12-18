@@ -81,7 +81,8 @@ impl TurnService {
         Arc::clone(&self.index)
     }
 
-    /// Liga o vigia de metadados: o indice se atualiza sozinho enquanto a janela esta aberta.
+    /// Liga o vigia do indice (`notify` nativo, queda para polling): o indice se atualiza
+    /// sozinho enquanto a janela esta aberta.
     pub fn watch_index(&self, interval_ms: u64) -> Arc<IndexWatcher> {
         self.index.start_watch(interval_ms)
     }

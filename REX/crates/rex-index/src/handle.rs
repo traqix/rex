@@ -2,16 +2,15 @@
 //!
 //! Um handle guarda o ultimo indice construido e so volta ao disco para o que mudou:
 //! `refresh()` faz o stat da arvore (barato) e re-parseia apenas os arquivos cujo
-//! `mtime` ou tamanho mudou. Sem dependencia de plataforma: o "watch" e polling de
-//! metadados, deterministico em teste e igual em Windows e macOS.
+//! `mtime` ou tamanho mudou. Quem decide *quando* chamar `refresh()` e o vigia
+//! (`watch.rs`, ADR-019): `notify` nativo quando o sistema permite, polling como queda.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
 
 use crate::cache::IndexCache;
 use crate::index::{BuildStats, Delta, Index};
+use crate::watch::IndexWatcher;
 
 struct State {
     index: Index,
@@ -95,75 +94,20 @@ impl IndexHandle {
         &self.root
     }
 
-    /// Liga o vigia de metadados: um thread chama `refresh()` a cada `interval_ms`.
-    /// O thread morre junto com o ultimo `Arc<IndexWatcher>`.
+    /// Liga o vigia do indice (ADR-019): motor **nativo** (`notify`) quando o sistema
+    /// permite, senao polling de metadados a cada `interval_ms`.
+    ///
+    /// O thread morre junto com o `Arc<IndexWatcher>` (o `drop` espera ele sair).
     pub fn start_watch(self: &Arc<Self>, interval_ms: u64) -> Arc<IndexWatcher> {
-        IndexWatcher::start(Arc::clone(self), interval_ms)
+        match IndexWatcher::start_native(Arc::clone(self)) {
+            Some(w) => w,
+            None => IndexWatcher::start_polling(Arc::clone(self), interval_ms),
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
         // Um panic em outro thread nao pode envenenar o indice: recupera o estado.
         self.state.lock().unwrap_or_else(|e| e.into_inner())
-    }
-}
-
-/// Vigia por polling de metadados (sem `notify`: zero dependencia de plataforma).
-pub struct IndexWatcher {
-    handle: Arc<IndexHandle>,
-    stop: Arc<AtomicBool>,
-    /// Ultima geracao ja vista por `check()` (a CLI usa para imprimir o delta).
-    seen: std::sync::atomic::AtomicU64,
-}
-
-impl IndexWatcher {
-    pub fn start(handle: Arc<IndexHandle>, interval_ms: u64) -> Arc<Self> {
-        let interval = interval_ms.max(1);
-        let watcher = Arc::new(Self {
-            handle,
-            stop: Arc::new(AtomicBool::new(false)),
-            seen: std::sync::atomic::AtomicU64::new(0),
-        });
-        let weak = Arc::downgrade(&watcher);
-        let stop = Arc::clone(&watcher.stop);
-        let handle = Arc::clone(&watcher.handle);
-        let _ = std::thread::Builder::new()
-            .name("rex-index-watch".into())
-            .spawn(move || {
-                while !stop.load(Ordering::SeqCst) {
-                    // Dorme em fatias de 50ms: o `drop` do watcher acorda o thread rapido.
-                    let mut slept = 0u64;
-                    while slept < interval {
-                        let step = (interval - slept).min(50);
-                        std::thread::sleep(Duration::from_millis(step));
-                        slept += step;
-                        if stop.load(Ordering::SeqCst) {
-                            return;
-                        }
-                    }
-                    if weak.upgrade().is_none() {
-                        return;
-                    }
-                    handle.refresh();
-                }
-            });
-        watcher
-    }
-
-    pub fn handle(&self) -> &Arc<IndexHandle> {
-        &self.handle
-    }
-
-    /// `true` se o indice mudou desde o ultimo `check()` (a CLI espera por isso).
-    pub fn check(&self) -> bool {
-        let g = self.handle.generation();
-        let prev = self.seen.swap(g, Ordering::SeqCst);
-        g != prev
-    }
-}
-
-impl Drop for IndexWatcher {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
     }
 }
 
@@ -251,9 +195,25 @@ mod tests {
                 visto = true;
                 break;
             }
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(visto, "o vigia deveria ter atualizado o indice (gen {})", h.generation());
+        drop(watcher);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn vigia_escolhe_o_motor_nativo_quando_disponivel() {
+        let dir = temp_root("engine");
+        let h = Arc::new(IndexHandle::new(&dir));
+        let watcher = h.start_watch(20);
+        // O contrato e o mesmo para os dois motores; o motor e observavel.
+        assert!(
+            watcher.engine() == crate::watch::Engine::Native
+                || watcher.engine() == crate::watch::Engine::Polling
+        );
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+        assert!(watcher.is_native(), "nestas plataformas o motor nativo deve subir");
         drop(watcher);
         let _ = std::fs::remove_dir_all(&dir);
     }

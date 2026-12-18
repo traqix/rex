@@ -178,6 +178,47 @@ A primeira varredura (cache frio) é do tamanho do workspace; as seguintes leem 
 (`index_handle_e2e`: 2º turno reusa e não volta ao disco, cache vale entre sessões, métricas no
 JSON do relatório).
 
-**Fora de escopo (consciente):** `notify` (ver item 3) e cache **de conteúdo** (o índice guarda
+**Fora de escopo (consciente):** cache **de conteúdo** (o índice guarda
 símbolos, não o texto do arquivo; `read_file` continua indo ao disco e é isso que mantém o gate de
-cobertura honesto).
+cobertura honesto). `notify` deixou de estar fora de escopo em F7.6 — ver ADR-019.
+
+## ADR-019 — Vigia nativo do índice (F7.6)
+
+**Problema:** o vigia da F7.5 era um thread que chamava `refresh()` a cada `interval_ms`. Cada
+tique paga `read_dir` + `stat` de **toda** a árvore do workspace (o cache só evita reler o
+conteúdo, não evita as chamadas de metadados). Em repositório com milhares de arquivos e uma janela
+aberta o dia inteiro, isso é CPU ociosa constante.
+
+**Decisão:** trocar o **motor** do vigia, mantendo o contrato (`check() -> bool`, `drop` para o
+thread, mesmo `IndexHandle`).
+
+1. **Motor nativo (`notify` 9)**: `ReadDirectoryChangesW` (Windows), `FSEvents` (macOS), `inotify`
+   (Linux) entregam o evento **quando o disco muda**; o thread dorme no canal (`recv_timeout`).
+   O `RecommendedWatcher` é guardado **dentro** do thread — enquanto ele roda o registro está de pé
+   e, se o thread morrer, o registro cai junto.
+2. **Coalescência (debounce 120 ms)**: um burst (ex.: `cargo fmt`, checkout de branch, salvar 20
+   arquivos) vira **um** `refresh()`. Teste `burst_de_escritas_vira_uma_atualizacao`: 20 escritas →
+   ≤ 3 atualizações.
+3. **Filtro de ignoradas**: evento em `.git`, `target`, `node_modules`, `.rex`, `.venv`, `dist`,
+   `build` não dispara nada (`is_ignored`, mesma `SKIP_DIRS` do índice — uma fonte só, sem lista
+   duplicada). A última componente é testada como **pasta** (o evento de criação da própria pasta
+   é ignorado, um arquivo `.gitignore` não é).
+4. **Erro do sistema conta como relevante**: overflow de fila significa "evento perdido", e um
+   `refresh()` a mais é mais barato que um arquivo alterado que ninguém percebeu.
+5. **Queda para polling**: se o sistema negar o registro (raiz inexistente, filesystem de rede,
+   container sem inotify) ou o canal desconectar, o vigia **não morre** — passa a sondar
+   (`FALLBACK_POLL_MS = 500`). O polling continua existindo e testado; ele deixou de ser o motor
+   padrão.
+
+**Consequência:** o tipo `IndexWatcher` passou a morar em `rex_index::watch` (a `handle.rs` só chama
+`IndexWatcher::start_native` e cai para `start_polling`); `index.rs` expõe `SKIP_DIRS` (público dentro
+do crate) para o filtro usar a mesma lista. `IndexWatcher::engine() -> Engine::{Native, Polling}`
+permite à CLI e ao painel **mostrar** o motor em vez de afirmar. Nenhuma API de fora mudou:
+`start_watch(ms)` continua igual e `check()` continua igual. 3 unit em `rex_index::watch` (nativo
+reindexa, ignora pastas, coalesce, queda para polling, polling ainda funciona) + 3 e2e
+(`watch_e2e`: serviço sobe vigia nativo e o índice se atualiza sozinho; turno seguinte não paga a
+varredura que o vigia já fez — `index_parsed == 0`; vigia morre quando o último `Arc` cai).
+
+**Custo aceito:** uma dependência nova (`notify`), que traz `inotify`/`kqueue`/`ReadDirectoryChangesW`
+por baixo. Para um chassi de harness code é troca justa: o vigia é o componente que fica ligado o
+dia todo.

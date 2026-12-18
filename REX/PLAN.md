@@ -54,6 +54,11 @@ Legenda: ✅ feito neste chassi · ⏳ fase seguinte
    própria com `check() -> bool`); `Agent::with_index` compartilha o índice entre turnos e
    `Metrics` ganhou `index_parsed`/`index_reused`; CLI `rex index --watch` (ADR-018).
    5 unit em `rex_index::handle` + 5 em `rex_index::cache` + 3 e2e (`index_handle_e2e`).
+5b. **vigia nativo** ✅ — `rex_index::watch`: motor `notify` (ReadDirectoryChangesW / FSEvents /
+   inotify) com debounce de 120 ms, filtro de pastas ignoradas (`is_ignored`) e `Engine::Native`
+   observável; queda automática para polling quando o sistema nega o registro ou o canal cai;
+   `TurnService::watch_index` e `rex index --watch` mostram o motor (ADR-019); 3 unit em
+   `rex_index::watch` + 3 e2e (`watch_e2e`).
 6. **AST real** por linguagem (syn para Rust, rustpython/ruff para Python) atrás de `SymbolExtractor`.
 7. **histórico e sessões** em `.rex/sessions/<id>.jsonl` (retomada + auditoria).
 8. **multi-agente** (`team`/`bus` do Python): handoff via mensagens tipadas.

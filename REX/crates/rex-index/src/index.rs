@@ -7,7 +7,7 @@ use crate::cache::{self, CachedFile, IndexCache, CACHE_VERSION};
 use crate::symbols::{extract_symbols, is_source_file, Lang, Symbol};
 
 /// Diretorios que nunca entram no indice.
-const SKIP_DIRS: [&str; 9] = [".git", "target", "node_modules", ".rex", ".venv", "venv", "dist", "build", ".probe"];
+pub const SKIP_DIRS: [&str; 9] = [".git", "target", "node_modules", ".rex", ".venv", "venv", "dist", "build", ".probe"];
 const MAX_FILES: usize = 4_000;
 const MAX_FILE_BYTES: usize = 2_000_000;
 
