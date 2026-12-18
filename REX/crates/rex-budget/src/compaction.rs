@@ -163,6 +163,12 @@ fn pinned_indices(
     }
     let mut ranked: Vec<(usize, usize, String, Vec<usize>)> = by_file
         .into_iter()
+        // "Arquivo em estudo" e' o que o modelo leu **duas vezes ou mais**: uma leitura
+        // unica de faixa curta nao e' estudo, e' um olhar. Pinar um olhar nao protege
+        // nada e ainda quebra o caminho do ADR-037 (a releitura so e' ampliada quando o
+        // resultado anterior virou stub) — foi exatamente a regressao que este filtro
+        // mata. O criterio e' o mesmo do arquivo em estudo (F8.6).
+        .filter(|(_, (_, idx))| idx.len() >= 2)
         .map(|(path, (lines, idx))| {
             // Recencia = indice do resultado MAIS NOVO do arquivo. E' o que o modelo
             // tem na cabeca agora: e' esse arquivo que precisa sobreviver.
@@ -306,8 +312,10 @@ fn compact_results<S: Structure + ?Sized>(
     // `keep_full` e a compactacao deixava de compactar (a janela so crescia).
     let pin_cap = if count_over { keep_full } else { 0 };
     let pinned = pinned_indices(messages, &calls, opts, pin_cap);
-    let mut out = Compaction::default();
-    out.pinned = pinned.len();
+    let mut out = Compaction {
+        pinned: pinned.len(),
+        ..Default::default()
+    };
 
     let to_drop = if count_over { live - keep_full } else { 0 };
     let mut freed = 0usize;
@@ -408,7 +416,7 @@ fn stub_heavy_args(messages: &mut [Message], opts: &Options) -> (usize, usize) {
     let threshold = opts.threshold();
     let mut calls = 0usize;
     let mut freed = 0usize;
-    for index in 0..messages.len() {
+    for (index, message) in messages.iter_mut().enumerate() {
         if opts.protegido(index) {
             continue;
         }
@@ -416,7 +424,7 @@ fn stub_heavy_args(messages: &mut [Message], opts: &Options) -> (usize, usize) {
         // (`write_file.content`, `edit_file.new_string`, `batch.calls[].args`...).
         let mut local_calls = 0usize;
         let mut local_freed = 0usize;
-        for call in messages[index].tool_calls.iter_mut() {
+        for call in message.tool_calls.iter_mut() {
             if ARGS_PROTEGIDOS.contains(&call.name.as_str()) {
                 continue;
             }
@@ -736,5 +744,106 @@ mod tests {
             Message::tool("c1", "r1"),
         ];
         assert_eq!(current_round_start(&h), Some(3));
+    }
+
+    // --- F8.4 (ADR-047): pin do arquivo em estudo -----------------------------
+
+    /// Historico com `n` leituras de `src/a.rs` (faixas distintas) e `m` de outros
+    /// arquivos, cada resultado com `chars` caracteres.
+    fn history_pin(n_a: usize, others: &[&str], chars: usize) -> Vec<Message> {
+        let mut h = vec![Message::system("sys"), Message::user("pedido")];
+        let mut push = |id: &str, path: &str, offset: u32| {
+            let call = rex_core::ToolCall {
+                id: id.to_string(),
+                name: "read_file".to_string(),
+                args: serde_json::json!({"path": path, "offset": offset, "limit": 20}),
+            };
+            h.push(Message::assistant(String::new(), vec![call]));
+            h.push(Message::tool(id, format!("x{id} ").repeat(chars / 4)));
+        };
+        for i in 0..n_a {
+            push(&format!("a{i}"), "src/a.rs", 1 + (i as u32) * 20);
+        }
+        for (i, path) in others.iter().enumerate() {
+            push(&format!("o{i}"), path, 1);
+        }
+        h
+    }
+
+    fn opts_pin() -> Options {
+        Options {
+            pin_files: PIN_FILES,
+            pin_file_results: PIN_FILE_RESULTS,
+            pin_file_chars: 4_000,
+            ..Options::default()
+        }
+    }
+
+    /// O arquivo lido 2+ vezes sobrevive a compactacao; o lido uma vez, nao.
+    #[test]
+    fn arquivo_em_estudo_sobrevive_a_compactacao() {
+        let mut h = history_pin(2, &["src/b.rs", "src/c.rs", "src/d.rs", "src/e.rs"], 400);
+        let comp = compact_history_opts(&mut h, 2, 0, &NoStructure, opts_pin());
+
+        let vivo = |id: &str| {
+            h.iter()
+                .find(|m| m.tool_call_id.as_deref() == Some(id))
+                .map(|m| !m.compacted)
+                .unwrap_or(false)
+        };
+        // As 2 leituras de `a.rs` foram preservadas...
+        assert!(comp.pinned >= 2, "pinados: {comp:?}");
+        assert!(vivo("a0") && vivo("a1"), "a.rs tem de sobreviver: {comp:?}");
+        // ... e a compactacao ainda aconteceu (a janela nao cresceu).
+        assert!(comp.dropped > 0, "{comp:?}");
+        // Leitura unica nao e' estudo: nao ganha pin.
+        assert!(!vivo("o0"), "src/b.rs (1 leitura) nao pode ser pinado: {comp:?}");
+    }
+
+    /// O pin **escolhe** quem fica dentro de `keep_full`: nunca aumenta a janela.
+    #[test]
+    fn pin_nao_aumenta_a_janela() {
+        let mut h = history_pin(6, &[], 200);
+        let comp = compact_history_opts(&mut h, 2, 0, &NoStructure, opts_pin());
+        assert_eq!(
+            live_tool_results(&h),
+            2,
+            "a janela continua `keep_full`: {comp:?}"
+        );
+        assert!(comp.pinned > 0, "{comp:?}");
+    }
+
+    // --- F8.5 (ADR-048): teto de chars do turno -------------------------------
+
+    /// Estourar `context_budget` compacta mesmo com poucos resultados vivos.
+    #[test]
+    fn orcamento_estourado_compacta_antes_do_limite_de_quantidade() {
+        // 3 resultados de 4 KB: `keep_full=8` nunca dispararia; o teto de 6 KB sim.
+        let mut h = history_pin(3, &[], 4_000);
+        let antes = history_chars(&h);
+        let opts = Options {
+            context_budget: 6_000,
+            ..Options::default()
+        };
+        let comp = compact_history_opts(&mut h, 8, 8, &NoStructure, opts);
+        assert!(comp.dropped > 0, "o teto tem de compactar: {comp:?}");
+        assert!(
+            history_chars(&h) < antes,
+            "o historico tem de encolher: {antes} -> {}",
+            history_chars(&h)
+        );
+    }
+
+    /// Sem estourar o teto e sem estourar a quantidade, nada e' tocado.
+    #[test]
+    fn orcamento_folgado_nao_compacta() {
+        let mut h = history_pin(3, &[], 400);
+        let opts = Options {
+            context_budget: 1_000_000,
+            ..Options::default()
+        };
+        let comp = compact_history_opts(&mut h, 8, 8, &NoStructure, opts);
+        assert_eq!(comp.dropped, 0, "{comp:?}");
+        assert_eq!(live_tool_results(&h), 3);
     }
 }

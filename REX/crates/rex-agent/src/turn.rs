@@ -16,6 +16,7 @@ use rex_core::structure::QueryKey;
 use rex_core::{LlmClient, LlmRequest, RexConfig, RexResult};
 use rex_index::handle::IndexHandle;
 use rex_index::index::Index;
+use rex_index::memory as mem;
 use rex_readstate::coverage::Coverage;
 use rex_readstate::policy::GrantRecord;
 use rex_tools::cache::{self, ToolCache};
@@ -64,6 +65,12 @@ pub struct Metrics {
     pub tool_cache_hits: u32,
     /// Arquivos afetados pelo grafo de referencias (ADR-020).
     pub anticipated_refs: usize,
+    /// Arquivos materializados inteiros no prompt por estarem em estudo (F8.6, ADR-049).
+    pub studied_files: usize,
+    /// Chars desses blocos: aquisicao DURANTE o turno, nao so na antecipacao.
+    pub studied_chars: usize,
+    /// Chars do bloco de memoria do projeto (F8.8, ADR-051).
+    pub memory_chars: usize,
     /// Arquivos-fonte re-parseados na atualizacao do indice vivo (ADR-018).
     pub index_parsed: usize,
     /// Arquivos-fonte reaproveitados do cache do indice (nao voltaram ao disco).
@@ -264,6 +271,17 @@ impl Agent {
                 query,
             ),
         };
+        // Memoria do projeto (F8.8, ADR-051): regenera os fatos derivados do indice
+        // (pacotes, entrypoints, modulos centrais, convencoes) quando a geracao mudou.
+        // E' o que sobrevive entre turnos/processos e o modelo nunca precisou pedir.
+        if self.cfg.memory_chars > 0 {
+            if let Some(handle) = &self.index {
+                let gen = handle.generation();
+                handle.read_graph(|idx, graph| {
+                    mem::refresh(&self.cfg.workspace, idx, graph, gen);
+                });
+            }
+        }
         metrics.anticipated_chars = ant.chars;
         metrics.anticipated_files = ant.files.len();
         metrics.anticipated_web = ant.web_urls.len();
@@ -272,6 +290,20 @@ impl Agent {
         metrics.action_target = ant.action_target.clone();
 
         let mut system = system_prompt(&self.cfg);
+        // Memoria do projeto (F8.8, ADR-051): fatos derivados do indice (pacotes,
+        // entrypoints, modulos centrais, convencoes) + notas de turnos anteriores.
+        // Vem ANTES do resto porque e' o bloco mais estavel do prompt: o prefixo que
+        // o provedor consegue cachear (F8.9, ADR-052). Ordem do prefixo, do mais
+        // estavel para o mais volatil:
+        //   regras fixas -> memoria do projeto -> resumo da sessao -> antecipacao.
+        {
+            let got = mem::render(&self.cfg.workspace, self.cfg.memory_chars);
+            if !got.is_empty() {
+                metrics.memory_chars = got.chars().count();
+                system.push_str("\n\n");
+                system.push_str(&got);
+            }
+        }
         // Retomada da sessao (ADR-024): resumo dos turnos anteriores ja fechados.
         // Turno em aberto nao entra (o `Stop` dele ainda nao existe).
         if let Some(s) = &self.session {
@@ -301,6 +333,10 @@ impl Agent {
         // ve o que ele mesmo fez antes.
         messages.extend(self.history.iter().cloned());
         messages.push(Message::user(query));
+        // Arquivo em estudo (F8.6, ADR-049): observa as entregas do turno e, quando um
+        // arquivo passa de 2 leituras e 25% das linhas, materializa o arquivo inteiro
+        // em `messages[0]` (imune a compactacao) e estiga os resultados antigos dele.
+        let mut study = crate::study::StudyTracker::new(self.cfg.context_budget / 4);
         let mut cov = Coverage::from_grants(&ant.grants);
         // Sinais da volta anterior: alimentam estagnacao (novidade) e maratona (acao).
         let mut had_novelty = true;
@@ -410,6 +446,8 @@ impl Agent {
                 tools: self.tool_specs(),
                 max_output_tokens: self.cfg.max_output_tokens,
                 model: self.cfg.model.clone(),
+                // F8.9 (ADR-052): pede cache do prefixo estavel ao provedor.
+                cache_system: true,
             };
             let resp = match self.llm.complete(&req) {
                 Ok(r) => r,
@@ -497,10 +535,37 @@ impl Agent {
                 for g in &out.grants {
                     cov.record(&g.key, g.from, g.to, g.total);
                 }
+                // F8.6: as entregas desta leitura alimentam o "arquivo em estudo".
+                study.observe(&out.grants);
                 messages.push(Message::tool(call.id.clone(), out.content));
             }
             had_novelty = any_novelty;
             had_action = any_action;
+
+            // F8.6 (ADR-049): o arquivo que o modelo esta estudando entra INTEIRO em
+            // `messages[0]` (imune a compactacao). As leituras em subfaixa param de
+            // custar uma volta cada: o texto ja esta na janela, e o resultado antigo
+            // daquele arquivo vira stub na proxima compactacao (deixa de viajar duas
+            // vezes). Fica antes da checagem de tetos para o modelo ja' ver o bloco
+            // na volta seguinte, e nunca depois da chamada ao modelo.
+            for path in study.take_ready() {
+                let Some(handle) = &self.index else { continue };
+                let total = handle
+                    .read(|idx| idx.files.iter().find(|f| f.path == path).map(|f| f.lines))
+                    .unwrap_or(0);
+                let full = std::fs::read_to_string(self.cfg.workspace.join(&path)).ok();
+                let Some(text) = full else { continue };
+                let bloco = crate::study::block(&path, &text, total);
+                if !study.spend(bloco.chars().count()) {
+                    continue; // nao cabe no orcamento do turno
+                }
+                if !study.mark_injected(&path) {
+                    continue;
+                }
+                messages[0].content.push_str(&bloco);
+                metrics.studied_files += 1;
+                metrics.studied_chars += bloco.chars().count();
+            }
         }
     }
 

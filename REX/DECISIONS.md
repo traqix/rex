@@ -1440,3 +1440,187 @@ deveria ser servida de memoria.
 A medicao `metrics.tool_cache_hits` agora conta hits entre turnos tambem - o teste e2e
 `cache_between_turns_e2e` fixa os quatro caminhos (hit, miss por versao, miss apos escrita
 do proprio turno, e a preservacao do `web_fetch`).
+
+## ADR-047 - Pin do arquivo em estudo na compactacao (F8.4)
+
+**Problema.** A compactacao cortava por ORDEM: quando a janela enchia, viravam stub os
+resultados mais antigos, sem olhar o que o modelo estava estudando. Abrir 3 arquivos
+novos derrubava o arquivo em estudo, o modelo pedia de novo, e o ciclo
+"compacta -> rele -> compacta" queimava voltas e tokens.
+
+**Decisao.** `Options { pin_files, pin_file_results, pin_file_chars }` e
+`pinned_indices` em `rex-budget/src/compaction.rs`:
+
+* o arquivo e' "em estudo" quando tem **2+ leituras vivas** no historico (leitura unica
+  nao e' estudo - e e' isso que mantem o caminho do ADR-037 intacto: a releitura
+  ampliada precisa que o resultado ANTIGO vire stub);
+* arquivos ordenados por **recencia** (indice do resultado mais novo), empate por linhas
+  entregues, depois pelo caminho (deterministico);
+* no maximo `PIN_FILES = 3` arquivos, `PIN_FILE_RESULTS = 2` resultados cada, e o total
+  de chars e' `context_budget / PIN_CHARS_DIVISOR` (8);
+* o pin **escolhe quem fica** dentro de `keep_full` - `pin_cap = keep_full` - e nunca
+  aumenta a janela. Sem esse teto, `3 x 2 = 6` pins somavam aos `keep_full` e a
+  compactacao deixava de compactar (regressao pega por `reread_read_files_e2e`);
+* fase 2: se o teto de chars continuar estourado, os pins sao soltos um a um (o
+  orcamento manda).
+
+**Metrica.** `Metrics.pinned_results` (contador do turno) e `Compaction.pinned`.
+
+**Testes.** `arquivo_em_estudo_sobrevive_a_compactacao`, `pin_nao_aumenta_a_janela`.
+
+## ADR-048 - `context_budget` como segunda regua de compactacao (F8.5)
+
+**Problema.** `RexConfig.context_budget` existia e **nao era lido em lugar nenhum**. A
+unica regua era a QUANTIDADE de resultados vivos (`keep_full + slack`): 8 resultados de
+200 KB cada passavam sem ninguem reclamar, e o prompt ia inteiro para o modelo.
+
+**Decisao.** Em `compact_results`:
+
+* `history_chars(&messages)` soma conteudo + argumentos de todas as mensagens;
+* `excess = total_chars - context_budget` (0 quando `context_budget == 0` ou cabe);
+* o gatilho passa a ser `count_over || excess > 0`;
+* fase 1 corta ate `dropped >= to_drop && freed >= excess`; o que foi cortado depois de
+  `to_drop` e' contado em `Compaction.budget_freed`;
+* invariante preservada: a janela nunca fica sem nenhum resultado de ferramenta
+  (`live - dropped <= 1` -> para).
+
+**Metrica.** `Metrics.budget_freed_chars` (via `BudgetMeter.count_pins_and_budget`).
+
+**Testes.** `orcamento_estourado_compacta_antes_do_limite_de_quantidade`,
+`orcamento_folgado_nao_compacta`.
+
+---
+
+## ADR-049 - Arquivo em estudo: aquisicao de contexto DURANTE o turno (F8.6)
+
+**Contexto.** O chassi so' adquiria contexto **antes** da primeira volta (a antecipacao,
+ADR-002). Se o modelo descobrisse o arquivo no meio do turno e o lesse em subfaixas -
+o caso normal, porque `read_file` recebe `offset`/`limit` - pagava uma volta por faixa e
+cada compactacao seguinte estigava o que ja' tinha lido. O ciclo "le -> compacta -> le"
+queima voltas e tokens, e era o buraco mais caro do chassi.
+
+**Decisao.** `rex-agent/src/study.rs`: o agente observa os **grants** de cada leitura
+(`file:<path>`, `from`, `to`, `total` - os mesmos do gate de cobertura, ADR-005) e, quando
+o mesmo arquivo passa de `STUDY_READS = 2` leituras **com progresso** e de
+`STUDY_PERCENT = 25%` das linhas (medido pela **uniao** das faixas, nao pela soma: subfaixa
+sobreposta nao conta duas vezes), le o arquivo uma vez e o materializa inteiro em
+`messages[0]` - que e' imune a compactacao.
+
+O bloco sai no mesmo formato da antecipacao (`=== ARQUIVO EM ESTUDO: path (N linhas) ===`),
+para o modelo ver uma forma so', venha o texto de antes ou de durante o turno.
+
+**Orcamento.** O total materializado no turno e' limitado a `context_budget / 4`
+(`StudyTracker::new`). Nao cabe = nao materializa; o turno segue pelo caminho antigo.
+
+**Progresso e' condicao.** Repetir a MESMA faixa nao e' estudar. Sem essa guarda, uma
+releitura barrada por `depends_on` (ADR-038) materializaria o arquivo e furaria aquele
+contrato - o teste `item_com_dependencia_no_batch_nao_e_ampliado` quebrava. A regra e':
+`covered()` tem de **crescer** na leitura.
+
+**Metrica.** `Metrics.studied_files` e `Metrics.studied_chars` (contrato TS).
+
+## ADR-050 (F8.7) - Aquisicao com rank: a busca deixa de ser grep por ordem de indice
+
+**Contexto.** `ContextPlanner::plan` montava o bloco lexical com `lexical_hits`, que
+percorria `index.files` na **ordem do indice**, lia cada arquivo inteiro com
+`read_to_string` e parava ao completar 12 linhas. Consequencias: (a) o primeiro arquivo
+do indice enchia o bloco mesmo sendo irrelevante; (b) nao havia score, entao termo
+generico (`fn`, `self`) trazia lixo; (c) o custo crescia com o numero de arquivos vivos,
+sem teto; (d) quando o `context_chars` estourava, o bloco cortado era o **lexical** -
+justamente o mais valioso.
+
+**Decisao.** Novo modulo `rex_index::rank` (zero dependencia externa):
+- `search_lines` pontua cada linha por **cobertura de termos** (variante de BM25 com
+  saturacao `tf/(tf+k)` e `idf` implicito pela raridade do termo no indice), devolve
+  top-K ordenado por score e **para de ler quando o teto de arquivos varridos acaba**
+  (`cfg.prefetch_lines`, knob que estava morto);
+- `rank_symbols` pontua simbolos por nome (match exato > prefixo > contido) + peso de
+  grafo (`calls_out`/`called_by`), substituindo o `find_symbols(term, 6)` que casava so
+  por nome e enchia o bloco de nomes alfabeticamente proximos;
+- `slices` agrupa linhas acertadas em **faixas contiguas** (gap <= 3 linhas): o bloco
+  mostra o contexto em volta de cada acerto em vez de linhas soltas.
+
+**Orcamento.** O plano passou a ser montado por **fatias com reserva**: simbolos,
+estrutura, lexical e referencias tem reserva minima propria, e o que sobra vai para o
+lexical. Antes o corte era "em ordem de bloco" e matava o bloco lexical inteiro.
+
+**Consequencia observavel.** `metrics.anticipated_chars` continua igual, mas o bloco
+lexical passa a trazer as linhas mais relevantes (nao as primeiras) e o custo e' limitado
+por `prefetch_lines`. `cargo test -p rex-index` = 97 testes verdes.
+
+## ADR-051 (F8.8) - Memoria duravel do projeto: fatos que sobrevivem ao processo
+
+**Problema.** O REX nao guardava nada entre execucoes: `Agent` renasce a cada turno
+(`Agent::new` por turno no `TurnService`) e a CLI e' processo novo. A unica memoria era
+`resume_text` da sessao — 3 turnos, 1.200 chars, so pedido+resposta. Fatos objetivos do
+workspace (linguagem, comandos, pontos de entrada, modulos centrais) eram redescobertos
+a cada turno, gastando antecipacao e voltas.
+
+**Decisao.** `.rex/memory.json` com dois campos:
+- `facts`: derivados do **indice** por funcao pura (`rex_index::memory::facts`) —
+  linguagens, arquivos/comandos de build e teste, pontos de entrada, modulos mais
+  referenciados (peso por `RefGraph::referencers`). Recalculado quando o indice muda de
+  geracao (`IndexHandle::generation`), nunca a cada volta.
+- `notes`: o que o **agente** aprendeu (`memory::remember`) — pares curtos com data,
+  cortados em `MAX_NOTES`.
+
+`render(ws, max_chars)` devolve o bloco que entra no **system prompt**, antes da
+antecipacao: e' estavel (nao muda com a pergunta) e por isso nao quebra o cache de
+prefixo do provedor (ADR-044).
+
+**Por que nao e' vetor/RAG.** O que se perde entre turnos neste chassi e' *fato
+declarativo* de projeto, nao semantica de documento. Fatos derivados do indice sao
+reconcomputaveis e baratos; um store vetorial traria dependencia, custo e deriva
+(embedding velho para codigo novo). Quando o caso virar "busca semantica em docs",
+a decisao muda — e sera' um ADR novo.
+
+**Invariantes.**
+1. Escrita e otimizacao, como o cache do indice (ADR-018): falha de disco nunca derruba
+   o turno.
+2. Leitura tolerante: JSON invalido = memoria vazia, nunca panic.
+3. Determinismo: `facts` sai do indice ordenado; dois builds iguais dao o mesmo bloco.
+4. `memory_chars` (env `REX_MEMORY_CHARS`) limita o bloco; 0 desliga.
+
+**Metrica.** `Metrics.memory_chars` — chars do bloco injetado (observavel na janela).
+
+## ADR-052 (F8.9) — Cache de prompt: prefixo estavel e `cache_control` no bloco de sistema
+
+**Problema.** O REX nao tinha **nenhum** mecanismo de cache de prompt. O `messages[0]`
+era remontado a cada pedido com `resume` (muda a cada turno) + antecipacao (muda com a
+pergunta) + `extra_prompt`, tudo colado num bloco so'. Isso garante prefixo diferente a
+cada volta — o provedor nao tem o que reusar, e pior: como o `system` muda inteiro, o
+prefixo cacheado da volta anterior e' **inutilizado** mesmo para as regras fixas. Em
+cima disso, `parse_response` ignorava `prompt_tokens_details.cached_tokens`: nem dava
+para saber se o cache bateu (resolvido em F8.1, ADR-044).
+
+**Decisao.** Duas mudancas que juntas tornam o cache possivel:
+
+1. **Ordem estavel -> volatil no system prompt** (`turn.rs`). O bloco e' montado nesta
+   ordem: regras do chassi (constantes) · memoria do projeto (`ADR-051`, muda so' quando
+   o indice muda) · antecipacao (muda com a pergunta) · resumo da sessao (muda a cada
+   turno). O que e' estavel fica no **inicio**, entao o provedor consegue casar o
+   prefixo mesmo quando o fim muda.
+2. **Marcador de cache explicito** (`openrouter.rs`). Quando `LlmRequest.cache_system` e'
+   verdadeiro, o `system` deixa de ser string e vira lista de blocos com
+   `cache_control: {"type": "ephemeral"}` no ultimo bloco — o dialeto Anthropic, que o
+   OpenRouter traduz (`prompt_cache_breakpoint` em modelos OpenAI; desconhecido em outros
+   provedores, que ignoram o campo). Sem a flag, o payload sai identico ao de antes
+   (string simples): nenhum provedor quebra por causa disto.
+
+**Invariantes.**
+1. **Opt-out seguro**: `cache_system: false` (ou `LlmRequest::default()`) produz o payload
+   antigo, byte a byte. O cache e' um ganho, nunca um requisito.
+2. **O conteudo nao muda**: o marcador e' transporte, nao texto. O modelo le' as mesmas
+   palavras — o teste compara `messages[0].content[0].text` com o system original.
+3. **Metrica fecha o laco**: `prompt_cache_hits` (F8.1) e' o que diz se o prefixo casou.
+   Sem numero, "cache ligado" e' fe'. Com ele, a janela mostra `hits / prompt_tokens`.
+
+**Por que nao cachear cada mensagem.** Marcar todo `tool` como bloco cacheavel inflaria o
+payload e quebraria provedores sem suporte. Um unico ponto de corte no system e' o que
+tem maior probabilidade de acerto (e' o prefixo mais estavel de todos) e o menor custo
+de compatibilidade. Se a medicao mostrar que o ganho esta' no meio do historico, o
+proximo passo e' um segundo breakpoint — com numero que justifique.
+
+**Metrica.** `Metrics.prompt_cache_hits` (ADR-044) + o par `hits / prompt_tokens` no
+card de metricas da janela.
+

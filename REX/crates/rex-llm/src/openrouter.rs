@@ -81,7 +81,8 @@ impl OpenRouterClient {
         let messages: Vec<serde_json::Value> = req
             .messages
             .iter()
-            .map(|m| {
+            .enumerate()
+            .map(|(i, m)| {
                 let role = match m.role {
                     rex_core::Role::System => "system",
                     rex_core::Role::User => "user",
@@ -89,6 +90,19 @@ impl OpenRouterClient {
                     rex_core::Role::Tool => "tool",
                 };
                 let mut v = serde_json::json!({"role": role, "content": m.content});
+                // Cache de prompt (ADR-052, F8.9): o bloco `system` e' o prefixo
+                // estavel do harness (regras → memoria → resumo → antecipacao). Marcar
+                // o ponto de corte com `cache_control` faz o provedor reaproveitar
+                // esse prefixo na volta seguinte e no turno seguinte. O OpenRouter
+                // traduz para o dialeto do modelo (Anthropic `cache_control`,
+                // OpenAI `prompt_cache_breakpoint`, Gemini implicit cache).
+                if req.cache_system && m.role == rex_core::Role::System && i == 0 {
+                    v["content"] = serde_json::json!([{
+                        "type": "text",
+                        "text": m.content,
+                        "cache_control": {"type": "ephemeral"}
+                    }]);
+                }
                 if !m.tool_calls.is_empty() {
                     let calls: Vec<serde_json::Value> = m
                         .tool_calls
@@ -352,6 +366,47 @@ mod tests {
         let r = OpenRouterClient::parse_response(&v).unwrap();
         assert_eq!(r.usage.cached_tokens, 0);
         assert_eq!(r.usage.prompt_tokens, 10);
+    }
+
+    /// F8.9: o system prompt vai como bloco de texto com `cache_control` quando o
+    /// chamador pede prefixo cacheavel — e' o que faz o provedor cobrar barato pelo
+    /// prefixo repetido (regras + memoria estavel) em vez de cobrar tudo de novo.
+    #[test]
+    fn system_cacheavel_vira_bloco_com_cache_control() {
+        let req = LlmRequest {
+            messages: vec![
+                rex_core::Message::system("regras"),
+                rex_core::Message::user("oi"),
+            ],
+            cache_system: true,
+            ..Default::default()
+        };
+        let p = client().payload(&req);
+        let sys = &p["messages"][0];
+        assert_eq!(sys["role"], "system");
+        assert!(
+            sys["content"].is_array(),
+            "system cacheavel tem de ser bloco de conteudo: {sys}"
+        );
+        assert_eq!(sys["content"][0]["type"], "text");
+        assert_eq!(sys["content"][0]["text"], "regras");
+        assert_eq!(
+            sys["content"][0]["cache_control"]["type"], "ephemeral",
+            "o dialeto do provedor e' `cache_control: {{type: ephemeral}}`"
+        );
+        // O pedido do usuario NAO ganha o marcador: o prefixo e' so o system.
+        assert_eq!(p["messages"][1]["content"], "oi");
+    }
+
+    /// Sem o pedido explicito o payload nao muda: quem usa outro provedor nao quebra.
+    #[test]
+    fn system_sem_pedido_continua_string_simples() {
+        let req = LlmRequest {
+            messages: vec![rex_core::Message::system("regras")],
+            ..Default::default()
+        };
+        let p = client().payload(&req);
+        assert_eq!(p["messages"][0]["content"], "regras");
     }
 
     #[test]

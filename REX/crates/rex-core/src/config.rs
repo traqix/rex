@@ -57,6 +57,8 @@ pub struct RexConfig {
     pub session_resume_turns: usize,
     /// Orcamento de caracteres do bloco de retomada.
     pub session_resume_chars: usize,
+    /// Orcamento do bloco de memoria do projeto (F8.8, ADR-051). Zero desliga.
+    pub memory_chars: usize,
     /// Quando a acao pede aprovacao humana (ADR-025).
     /// `REX_APPROVAL=off|destructive|always`.
     pub approval: crate::ports::ApprovalMode,
@@ -93,6 +95,7 @@ impl Default for RexConfig {
             sessions_enabled: true,
             session_resume_turns: 3,
             session_resume_chars: 1_200,
+            memory_chars: 1_200,
             approval: crate::ports::ApprovalMode::Destructive,
         }
     }
@@ -161,6 +164,9 @@ impl RexConfig {
         }
         if let Some(v) = env_parse::<usize>("REX_SESSION_TURNS") {
             self.session_resume_turns = v;
+        }
+        if let Some(v) = env_parse::<usize>("REX_MEMORY_CHARS") {
+            self.memory_chars = v;
         }
         if let Some(v) = env_parse::<usize>("REX_SESSION_CHARS") {
             self.session_resume_chars = v;

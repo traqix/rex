@@ -192,17 +192,22 @@ impl ToolCache {
     /// Derruba as entradas que tocaram `path` (invalicao fina de acao, F8.2).
     ///
     /// `write_file`/`edit_file` de `a.rs` nao invalidam a leitura cacheada de `b.rs`:
-    /// antes, qualquer acao limpava o cache inteiro.
+    /// antes, qualquer acao limpava o cache inteiro. Tres casos derrubam a entrada:
+    ///
+    /// 1. a chave cita o caminho (leitura direta de `a.rs`);
+    /// 2. a versao gravada inclui `a.rs`;
+    /// 3. o **escopo alcanca** `a.rs`: a chave nao tem `path` (busca no workspace
+    ///    inteiro) ou tem um `path` que e' diretorio ancestral (`src` alcanca
+    ///    `src/a.rs`). Sem isto, uma `search_text` sem `path` continuava "valida"
+    ///    depois de um arquivo novo aparecer — justamente o caso em que ela mente.
     pub fn invalidate_path(&mut self, path: &str) -> usize {
         let norm = normalize_path(path);
         let before = self.entries.len();
         self.entries.retain(|k, e| {
             let direct = k.contains(&norm) || k.contains(path);
-            let by_stamp = e
-                .stamps
-                .iter()
-                .any(|(p, _)| p == &norm || p == path);
-            !(direct || by_stamp)
+            let by_stamp = e.stamps.iter().any(|(p, _)| p == &norm || p == path);
+            let reaches = scope_reaches(k, &norm);
+            !(direct || by_stamp || reaches)
         });
         before - self.entries.len()
     }
@@ -234,6 +239,37 @@ impl ToolCache {
         out.content = format!("{HIT_MARKER}{}", cached.content);
         out
     }
+}
+
+/// O escopo de uma chamada cacheada **alcanca** o arquivo alterado?
+///
+/// Uma chamada de disco sem `path` (ou com `path` vazio / `.`) varre o workspace
+/// inteiro: qualquer arquivo novo ou alterado pode mudar o resultado dela, entao ela
+/// e' invalidada. Uma chamada com `path` de diretorio ancestral (`src`) tambem alcanca
+/// `src/a.rs`. `web_fetch` nunca e' alcancado: vem da rede.
+fn scope_reaches(key: &str, changed: &str) -> bool {
+    let Some((name, rest)) = key.split_once('\u{1f}') else {
+        return false;
+    };
+    if !is_disk_tool(name) {
+        return false;
+    }
+    let args: serde_json::Value = match serde_json::from_str(rest) {
+        Ok(v) => v,
+        Err(_) => return true, // chave que nao parseia: invalidar e' o lado seguro
+    };
+    let scope = match args.get("path").and_then(|p| p.as_str()) {
+        None => return true, // sem `path` = workspace inteiro
+        Some(p) => normalize_path(p),
+    };
+    if scope.is_empty() || scope == "." {
+        return true;
+    }
+    // `src` alcanca `src/a.rs`, mas `src2` nao alcanca `src/a.rs`.
+    changed == scope
+        || changed
+            .strip_prefix(scope.as_str())
+            .is_some_and(|tail| tail.starts_with('/'))
 }
 
 /// Caminho normalizado para comparacao (barras invertidas viram `/`, sem `./` inicial).
@@ -403,5 +439,42 @@ mod tests {
         assert_eq!(normalize_path(".\\src\\a.rs"), "src/a.rs");
         assert_eq!(normalize_path("./src/a.rs"), "src/a.rs");
         assert_eq!(normalize_path("src/a.rs"), "src/a.rs");
+    }
+
+    /// F8.2 (correcao): uma busca com escopo mais largo tem de cair junto.
+    ///
+    /// `search_text(pattern)` sem `path` varre o workspace inteiro: escrever `crates/x.rs`
+    /// pode mudar a resposta dela, mesmo que a chave nao cite o arquivo. Antes so a
+    /// comparacao literal de caminho derrubava, e a busca devolvia resultado velho.
+    #[test]
+    fn busca_de_escopo_largo_cai_quando_o_arquivo_muda() {
+        let mut c = ToolCache::new();
+        let kroot = key("search_text", &json!({"pattern": "retry"}));
+        let kdir = key("search_text", &json!({"pattern": "retry", "path": "crates"}));
+        let kfile = key("search_text", &json!({"pattern": "retry", "path": "crates/outro.rs"}));
+        c.insert(kroot.clone(), &ToolOutput::text("hit no workspace"), vec![]);
+        c.insert(kdir.clone(), &ToolOutput::text("hit em crates"), vec![]);
+        c.insert(kfile.clone(), &ToolOutput::text("hit em outro"), vec![]);
+
+        // `crates/a.rs` esta' dentro de `crates` e do workspace, mas nao de `outro.rs`.
+        let n = c.invalidate_path("crates/a.rs");
+        assert_eq!(n, 2, "a busca global e a de `crates` caem");
+        assert!(c.get(&kroot).is_none(), "busca global nao pode mentir");
+        assert!(c.get(&kdir).is_none(), "busca dentro de crates tambem nao");
+        assert!(c.get(&kfile).is_some(), "busca em outro.rs nao foi afetada");
+    }
+
+    /// O inverso: escrever num arquivo que a busca nao alcanca nao derruba nada,
+    /// e ler um arquivo especifico continua valendo (a invalidacao e' fina, nao total).
+    #[test]
+    fn escrita_fora_do_escopo_preserva_a_busca() {
+        let mut c = ToolCache::new();
+        let kdir = key("search_text", &json!({"pattern": "x", "path": "crates"}));
+        let kread = key("read_file", &json!({"path": "docs/guia.md"}));
+        c.insert(kdir.clone(), &ToolOutput::text("busca"), vec![]);
+        c.insert(kread.clone(), &ToolOutput::text("guia"), vec![]);
+        assert_eq!(c.invalidate_path("docs/guia.md"), 1, "so a leitura cai");
+        assert!(c.get(&kdir).is_some(), "crates/ nao foi tocado");
+        assert!(c.get(&kread).is_none());
     }
 }

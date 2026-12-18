@@ -105,6 +105,11 @@ export interface Metrics {
   pinned_results: number;
   // ADR-048 (F8.5): chars liberados porque o teto `context_budget` estourou.
   budget_freed_chars: number;
+  // ADR-049 (F8.6): arquivos materializados inteiros no prompt por estarem em estudo.
+  studied_files: number;
+  studied_chars: number;
+  // ADR-051 (F8.8): chars do bloco de memoria do projeto (`.rex/memory.json`).
+  memory_chars: number;
   prompt_tokens: number;
   completion_tokens: number;
   anticipated_chars: number;

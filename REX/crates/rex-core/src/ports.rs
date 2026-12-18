@@ -18,6 +18,13 @@ pub struct LlmRequest {
     pub tools: Vec<ToolSchema>,
     pub max_output_tokens: Option<u32>,
     pub model: String,
+    /// Pede ao provedor que **cacheie o prefixo** (o `system` prompt) quando o
+    /// dialeto suportar (`cache_control` no OpenRouter, ADR-052 / F8.9).
+    ///
+    /// O harness garante que `messages[0]` e' montado do mais estavel para o mais
+    /// volatil (regras → memoria do projeto → resumo da sessao → antecipacao), de
+    /// modo que o prefixo cacheado seja o maior possivel entre voltas e turnos.
+    pub cache_system: bool,
 }
 
 #[derive(Debug, Clone, Default)]

@@ -933,6 +933,8 @@ function MetricsView({ rex }: { rex: ReturnType<typeof useRex> }) {
             <Stat label={t("app.metrics.anchors")} value={String(m.compacted_anchors + m.compacted_structural)} />
             <Stat label={t("app.metrics.reread")} value={String(m.reread_extra_lines)} />
             <Stat label={t("app.metrics.pinned")} value={String(m.pinned_results)} />
+            <Stat label={t("app.metrics.studied")} value={`${m.studied_files} / ${compact(m.studied_chars)}`} />
+            <Stat label={t("app.metrics.memory")} value={compact(m.memory_chars)} />
             <Stat
               label={t("app.metrics.promptCache")}
               value={compact(m.prompt_cache_hits)}

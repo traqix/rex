@@ -280,6 +280,8 @@ export const enUS = {
       tokensChart: "Tokens in/out",
       prompt: "Prompt",
       completion: "Completion",
+      memory: "memory",
+      studied: "studied",
       pinned: "pinned",
       promptCache: "Prompt cache",
     },

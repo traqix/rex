@@ -8,9 +8,11 @@ pub mod anticipate;
 pub mod events;
 pub mod prompt;
 pub mod reread;
+pub mod study;
 pub mod turn;
 
 pub use actionplan::{detect_intent, plan_action, ActionPlan, Intent};
 pub use anticipate::{anticipate, Anticipation};
 pub use events::TurnEvent;
+pub use study::StudyTracker;
 pub use turn::{Agent, Metrics, TurnOutcome};

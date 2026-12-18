@@ -246,8 +246,34 @@ Métricas a colocar no painel/`Metrics` desde já (todas derivadas das fases):
 
 ## 7. A confirmar antes de mexer
 
-- `web_fetch` na doc do OpenRouter: suporte a `cache_control` / caching automático e o
-  nome exato do campo de tokens cacheados na resposta.
-- `rex_tools::cache` diz (comentário, :5-6) que o cache cobre `web_fetch` cortado por
+- ~~`web_fetch` na doc do OpenRouter: suporte a `cache_control` / caching automático e o
+  nome exato do campo de tokens cacheados na resposta.~~ **RESOLVIDO (ADR-052)**: a doc
+  confirma `cache_control: {type: "ephemeral"}` em blocos de conteúdo; o provedor traduz
+  para `prompt_cache_breakpoint` nos modelos que exigem. O campo de tokens cacheados é
+  `usage.prompt_tokens_details.cached_tokens` (dialeto OpenAI/OpenRouter) e
+  `usage.prompt_cache_hit_tokens` (compatíveis) — `openrouter.rs::cached_tokens_of`.
+- ~~`rex_tools::cache` diz (comentário, :5-6) que o cache cobre `web_fetch` cortado por
   `max_chars`, mas a chave (`cache::key`, :48-51) só tem nome+args — um `web_fetch` com
-  `max_chars` diferente é uma chave diferente. Verificar se o comentário ou o código certo.
+  `max_chars` diferente é uma chave diferente. Verificar se o comentário ou o código certo.~~
+  **RESOLVIDO (ADR-046)**: o código é que estava certo — `max_chars` faz parte dos
+  argumentos, logo já entrava na chave canônica; o teste
+  `max_chars_do_web_fetch_entra_na_chave` agora prova isso.
+
+## 8. Estado da execução
+
+**Nove fases implementadas, 481 testes verdes (49 suítes, 0 falhas).**
+
+| Fase | ADR | O que mudou | Onde |
+|---|---|---|---|
+| F8.1 | 044 | `Usage.cached_tokens` + `Metrics.prompt_cache_hits`; parse dos três dialetos; clamp `<= prompt_tokens` | `rex-core/ports.rs`, `rex-llm/openrouter.rs`, `rex-budget/meter.rs`, UI |
+| F8.2 | 046 | `ToolCache`: LRU (não `clear()`), versão `(mtime,size)` por arquivo, invalidação fina por escopo, **atravessa turnos** | `rex-tools/cache.rs`, `rex-service/service.rs`, `rex-agent/turn.rs` |
+| F8.3 | 045 | argumentos volumosos → marcador; `proteger_desde` (a volta em curso nunca é estigada) | `rex-budget/compaction.rs` |
+| F8.4 | 047 | pins por arquivo (recência + linhas entregues), **dentro** da cota `keep_full` | `rex-budget/compaction.rs` |
+| F8.5 | 048 | `context_budget` passou a valer: segunda régua por chars, solta pins quando estoura | `rex-budget/compaction.rs`, `rex-agent/turn.rs` |
+| F8.6 | 049 | arquivo em estudo: 2+ leituras **com linhas novas** e 25% → injeta inteiro em `messages[0]` | `rex-agent/study.rs` |
+| F8.7 | 050 | rank de verdade (score + fatias por bloco + reserva) e `prefetch_lines` deixou de ser knob morto | `rex-index/rank.rs`, `rex-index/planner.rs` |
+| F8.8 | 051 | memória de projeto durável, derivada do índice (`.rex/memory.md`) | `rex-index/memory.rs` |
+| F8.9 | 052 | prefixo estável (regras → memória → resume) + `cache_control` no payload | `rex-agent/turn.rs`, `rex-llm/openrouter.rs` |
+
+Métricas novas observáveis no painel: `prompt_cache_hits`, `compacted_args`,
+`pinned_results`, `budget_freed_chars`, `studied_files`, `studied_chars`, `memory_chars`.
