@@ -75,7 +75,9 @@ try {
 }
 
 # 5) Lista o que saiu.
-$bundleDir = Join-Path $appDir (if ($Target) { "target\$Target\release\bundle" } else { 'target\release\bundle' })
+$bundleSub = 'target\release\bundle'
+if ($Target) { $bundleSub = "target\$Target\release\bundle" }
+$bundleDir = Join-Path $appDir $bundleSub
 if (Test-Path $bundleDir) {
     Write-Host "[package] artefatos em $bundleDir" -ForegroundColor Green
     Get-ChildItem $bundleDir -Recurse -File |
