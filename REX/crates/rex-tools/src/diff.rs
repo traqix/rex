@@ -72,7 +72,10 @@ pub fn stats(before: &str, after: &str) -> DiffStats {
             added: ops.iter().filter(|(k, _)| *k == '+').count(),
             removed: ops.iter().filter(|(k, _)| *k == '-').count(),
         },
-        None => DiffStats { added: b.len(), removed: a.len() },
+        None => DiffStats {
+            added: b.len(),
+            removed: a.len(),
+        },
     }
 }
 
@@ -152,7 +155,13 @@ mod tests {
     fn sem_mudanca_nao_gera_diff() {
         let same = "a\nb\nc\n";
         assert_eq!(unified("x.txt", same, same, 2), "");
-        assert_eq!(stats(same, same), DiffStats { added: 0, removed: 0 });
+        assert_eq!(
+            stats(same, same),
+            DiffStats {
+                added: 0,
+                removed: 0
+            }
+        );
     }
 
     #[test]
@@ -163,14 +172,26 @@ mod tests {
         assert!(d.contains("-b"), "{d}");
         assert!(d.contains("+B"), "{d}");
         assert!(d.contains("@@ "), "{d}");
-        assert_eq!(stats("a\nb\nc\n", "a\nB\nc\n"), DiffStats { added: 1, removed: 1 });
+        assert_eq!(
+            stats("a\nb\nc\n", "a\nB\nc\n"),
+            DiffStats {
+                added: 1,
+                removed: 1
+            }
+        );
     }
 
     #[test]
     fn linha_somada_e_removida_contam_certo() {
         let before = "a\nb\n";
         let after = "a\nb\nc\nd\n";
-        assert_eq!(stats(before, after), DiffStats { added: 2, removed: 0 });
+        assert_eq!(
+            stats(before, after),
+            DiffStats {
+                added: 2,
+                removed: 0
+            }
+        );
         let d = unified("x.txt", before, after, 0);
         assert!(d.contains("+c") && d.contains("+d"), "{d}");
         assert!(!d.contains("-a"), "{d}");

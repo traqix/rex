@@ -25,7 +25,10 @@ struct RecordingLlm {
 
 impl RecordingLlm {
     fn new(script: Vec<LlmResponse>) -> Self {
-        Self { script: RefCell::new(script), prompts: RefCell::new(Vec::new()) }
+        Self {
+            script: RefCell::new(script),
+            prompts: RefCell::new(Vec::new()),
+        }
     }
 
     fn ultimo_prompt(&self) -> String {
@@ -76,7 +79,11 @@ fn workspace(nome: &str, n: usize) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src")).unwrap();
     for i in 0..n {
-        std::fs::write(dir.join("src").join(format!("f{i}.rs")), fonte(&format!("f{i}"))).unwrap();
+        std::fs::write(
+            dir.join("src").join(format!("f{i}.rs")),
+            fonte(&format!("f{i}")),
+        )
+        .unwrap();
     }
     dir
 }
@@ -128,16 +135,24 @@ fn releitura_de_faixa_estigada_vem_ampliada_ate_o_simbolo_inteiro() {
         rex_web::default_fetcher(),
         Arc::new(FakeShell::ok("ok")),
     );
-    let mut agent =
-        Agent::new(cfg, Box::new(LlmClonado(llm.clone())), tools).with_index(handle);
+    let mut agent = Agent::new(cfg, Box::new(LlmClonado(llm.clone())), tools).with_index(handle);
     let out = agent.run_turn("leia os arquivos").unwrap();
     let m = out.metrics;
 
-    assert!(m.compacted_results > 0, "a janela apertada tem de compactar: {m:?}");
-    assert_eq!(m.reread_resolved, 1, "a releitura foi ampliada uma vez: {m:?}");
+    assert!(
+        m.compacted_results > 0,
+        "a janela apertada tem de compactar: {m:?}"
+    );
+    assert_eq!(
+        m.reread_resolved, 1,
+        "a releitura foi ampliada uma vez: {m:?}"
+    );
     // 1-12 em vez de 1-8: quatro linhas a mais (9, 10, 11, 12).
     assert_eq!(m.reread_extra_lines, 4, "linhas a mais entregues: {m:?}");
-    assert_eq!(m.tool_blocked, 0, "resultado estigado nao bloqueia a releitura: {m:?}");
+    assert_eq!(
+        m.tool_blocked, 0,
+        "resultado estigado nao bloqueia a releitura: {m:?}"
+    );
 
     let prompt = llm.ultimo_prompt();
     assert!(
@@ -218,14 +233,16 @@ fn releitura_de_resultado_vivo_continua_sendo_bloqueada() {
         rex_web::default_fetcher(),
         Arc::new(FakeShell::ok("ok")),
     );
-    let mut agent =
-        Agent::new(cfg, Box::new(LlmClonado(llm.clone())), tools).with_index(handle);
+    let mut agent = Agent::new(cfg, Box::new(LlmClonado(llm.clone())), tools).with_index(handle);
     let out = agent.run_turn("leia").unwrap();
     let m = out.metrics;
 
     assert_eq!(m.compacted_results, 0, "nada foi compactado: {m:?}");
     assert_eq!(m.reread_resolved, 0, "resultado vivo nao e ampliado: {m:?}");
-    assert_eq!(m.tool_blocked, 1, "quem decide aqui e o gate de cobertura: {m:?}");
+    assert_eq!(
+        m.tool_blocked, 1,
+        "quem decide aqui e o gate de cobertura: {m:?}"
+    );
     let prompt = llm.ultimo_prompt();
     assert!(prompt.contains("LEITURA BLOQUEADA"), "{prompt}");
 
@@ -247,7 +264,10 @@ fn faixa_que_ja_cabe_no_simbolo_nao_e_reescrita() {
         ));
     }
     // limit=12 cobre a funcao inteira (1-12): nada a ampliar.
-    script.push(ScriptedLlm::tool_turn("", vec![call("r0", "src/f0.rs", 12)]));
+    script.push(ScriptedLlm::tool_turn(
+        "",
+        vec![call("r0", "src/f0.rs", 12)],
+    ));
     script.push(ScriptedLlm::answer("pronto"));
 
     let llm = Arc::new(RecordingLlm::new(script));
@@ -257,16 +277,21 @@ fn faixa_que_ja_cabe_no_simbolo_nao_e_reescrita() {
         rex_web::default_fetcher(),
         Arc::new(FakeShell::ok("ok")),
     );
-    let mut agent =
-        Agent::new(cfg, Box::new(LlmClonado(llm.clone())), tools).with_index(handle);
+    let mut agent = Agent::new(cfg, Box::new(LlmClonado(llm.clone())), tools).with_index(handle);
     let out = agent.run_turn("leia os arquivos").unwrap();
     let m = out.metrics;
 
     assert!(m.compacted_results > 0, "{m:?}");
-    assert_eq!(m.reread_resolved, 0, "faixa ja completa nao e reescrita: {m:?}");
+    assert_eq!(
+        m.reread_resolved, 0,
+        "faixa ja completa nao e reescrita: {m:?}"
+    );
     let prompt = llm.ultimo_prompt();
     // O conteudo chega (a faixa foi atendida), so nao houve ampliacao.
-    assert!(prompt.contains("miolo_f0"), "a leitura de 12 linhas entrega tudo: {prompt}");
+    assert!(
+        prompt.contains("miolo_f0"),
+        "a leitura de 12 linhas entrega tudo: {prompt}"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

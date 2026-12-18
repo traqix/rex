@@ -16,7 +16,10 @@ pub struct ScriptedLlm {
 
 impl ScriptedLlm {
     pub fn new(script: Vec<LlmResponse>) -> Self {
-        Self { script: RefCell::new(script), prompt_sizes: RefCell::new(Vec::new()) }
+        Self {
+            script: RefCell::new(script),
+            prompt_sizes: RefCell::new(Vec::new()),
+        }
     }
 
     /// Monta uma resposta que pede ferramentas (uma volta tipica).
@@ -24,7 +27,10 @@ impl ScriptedLlm {
         LlmResponse {
             content: content.to_string(),
             tool_calls: calls,
-            usage: Usage { prompt_tokens: 100, completion_tokens: 20 },
+            usage: Usage {
+                prompt_tokens: 100,
+                completion_tokens: 20,
+            },
         }
     }
 
@@ -33,7 +39,10 @@ impl ScriptedLlm {
         LlmResponse {
             content: content.to_string(),
             tool_calls: Vec::new(),
-            usage: Usage { prompt_tokens: 100, completion_tokens: 50 },
+            usage: Usage {
+                prompt_tokens: 100,
+                completion_tokens: 50,
+            },
         }
     }
 

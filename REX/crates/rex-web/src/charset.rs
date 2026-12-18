@@ -70,8 +70,14 @@ mod tests {
 
     #[test]
     fn le_charset_do_content_type() {
-        assert_eq!(charset_from_content_type("text/html; charset=ISO-8859-1").as_deref(), Some("ISO-8859-1"));
-        assert_eq!(charset_from_content_type("text/html; charset=\"utf-8\"").as_deref(), Some("utf-8"));
+        assert_eq!(
+            charset_from_content_type("text/html; charset=ISO-8859-1").as_deref(),
+            Some("ISO-8859-1")
+        );
+        assert_eq!(
+            charset_from_content_type("text/html; charset=\"utf-8\"").as_deref(),
+            Some("utf-8")
+        );
         assert_eq!(charset_from_content_type("text/html"), None);
     }
 
@@ -84,7 +90,8 @@ mod tests {
 
     #[test]
     fn meta_charset_e_usado_sem_header() {
-        let body = b"<html><head><meta charset=\"iso-8859-1\"></head><body>a\xe7\xe3o</body></html>";
+        let body =
+            b"<html><head><meta charset=\"iso-8859-1\"></head><body>a\xe7\xe3o</body></html>";
         let text = decode(body, "text/html");
         assert!(text.contains("ação"), "{text}");
     }

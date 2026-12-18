@@ -39,7 +39,10 @@ impl RangeSet {
 
     /// Quantas linhas distintas ja foram entregues.
     pub fn covered_lines(&self) -> u32 {
-        self.ranges.iter().map(|(f, t)| t.saturating_sub(*f) + 1).sum()
+        self.ranges
+            .iter()
+            .map(|(f, t)| t.saturating_sub(*f) + 1)
+            .sum()
     }
 
     pub fn ranges(&self) -> &[(u32, u32)] {
@@ -103,7 +106,10 @@ impl Coverage {
     }
 
     pub fn total_covered_lines(&self) -> u32 {
-        self.entries.values().map(|e| e.ranges.covered_lines()).sum()
+        self.entries
+            .values()
+            .map(|e| e.ranges.covered_lines())
+            .sum()
     }
 
     /// Esta completo (todas as linhas/blocos entregues e visiveis)?
@@ -127,7 +133,10 @@ pub fn gate_read(cov: &Coverage, key: &str, from: u32, to: u32, total: u32) -> G
             ));
         }
         if entry.total > 0 && entry.ranges.covers(1, entry.total) {
-            return Gate::Blocked(format!("{key} ja entregue por inteiro ({} linhas)", entry.total));
+            return Gate::Blocked(format!(
+                "{key} ja entregue por inteiro ({} linhas)",
+                entry.total
+            ));
         }
     }
     Gate::Allow
@@ -154,8 +163,14 @@ mod tests {
         // faixa ainda nao entregue: pedido legitimo
         assert_eq!(gate_read(&cov, "file:a.py", 60, 70, 200), Gate::Allow);
         // faixa ja visivel: bloqueada
-        assert!(matches!(gate_read(&cov, "file:a.py", 10, 20, 200), Gate::Blocked(_)));
-        assert!(matches!(gate_read(&cov, "file:a.py", 1, 50, 200), Gate::Blocked(_)));
+        assert!(matches!(
+            gate_read(&cov, "file:a.py", 10, 20, 200),
+            Gate::Blocked(_)
+        ));
+        assert!(matches!(
+            gate_read(&cov, "file:a.py", 1, 50, 200),
+            Gate::Blocked(_)
+        ));
     }
 
     #[test]
@@ -163,12 +178,20 @@ mod tests {
         let mut cov = Coverage::new();
         cov.record("web:https://x.test/", 1, 12, 12);
         assert!(cov.is_complete("web:https://x.test/"));
-        assert!(matches!(gate_read(&cov, "web:https://x.test/", 3, 5, 12), Gate::Blocked(_)));
+        assert!(matches!(
+            gate_read(&cov, "web:https://x.test/", 3, 5, 12),
+            Gate::Blocked(_)
+        ));
     }
 
     #[test]
     fn cobertura_vem_dos_grants() {
-        let grants = vec![Grant { key: "file:a.py".into(), from: 1, to: 40, total: 100 }];
+        let grants = vec![Grant {
+            key: "file:a.py".into(),
+            from: 1,
+            to: 40,
+            total: 100,
+        }];
         let cov = Coverage::from_grants(&grants);
         assert_eq!(cov.entry("file:a.py").unwrap().ranges.covered_lines(), 40);
     }

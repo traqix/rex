@@ -105,7 +105,9 @@ mod tests {
     fn ajuda_traz_versao_e_todos_os_subcomandos() {
         let h = help_text();
         assert!(h.starts_with(&format!("rex {}", env!("CARGO_PKG_VERSION"))));
-        for cmd in ["selftest", "index", "plan", "web", "turn", "sessions", "team", "doctor", "version"] {
+        for cmd in [
+            "selftest", "index", "plan", "web", "turn", "sessions", "team", "doctor", "version",
+        ] {
             assert!(h.contains(cmd), "ajuda sem o subcomando {cmd}");
         }
     }
@@ -181,7 +183,10 @@ fn cmd_index(args: &[String]) -> i32 {
     );
     if args.iter().any(|a| a == "--watch") {
         let watcher = handle.start_watch(1_500);
-        println!("vigia ligado (motor {}); Ctrl+C para sair", watcher.engine().as_str());
+        println!(
+            "vigia ligado (motor {}); Ctrl+C para sair",
+            watcher.engine().as_str()
+        );
         loop {
             if watcher.check() {
                 let d = handle.last_delta();
@@ -210,7 +215,10 @@ fn cmd_index(args: &[String]) -> i32 {
             Some(file) => {
                 println!("\nOUTLINE {path} ({} linhas)", file.lines);
                 for sym in &file.symbols {
-                    println!("  {:>5}-{:<5} {:?} {}", sym.line, sym.end_line, sym.kind, sym.name);
+                    println!(
+                        "  {:>5}-{:<5} {:?} {}",
+                        sym.line, sym.end_line, sym.kind, sym.name
+                    );
                 }
             }
             None => {
@@ -225,7 +233,9 @@ fn cmd_index(args: &[String]) -> i32 {
     if let Some(name) = graph_wanted {
         let graph = rex_index::RefGraph::build(&index);
         if args.iter().any(|a| a == "--impact") {
-            let depth = flag(args, "--depth").and_then(|v| v.parse::<usize>().ok()).unwrap_or(rex_index::refs::DEFAULT_IMPACT_DEPTH);
+            let depth = flag(args, "--depth")
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(rex_index::refs::DEFAULT_IMPACT_DEPTH);
             let imp = graph.impact(&name, depth);
             if imp.files.is_empty() {
                 println!("impacto de {name}: nenhum arquivo afetado (ate {depth} salto(s))");
@@ -251,7 +261,12 @@ fn cmd_index(args: &[String]) -> i32 {
             }
             println!("{name}: {} referencia(s)", sites.len());
             for s in &sites {
-                println!("  {}:{} {}", s.path, s.line, if s.call { "(chamada)" } else { "(acesso)" });
+                println!(
+                    "  {}:{} {}",
+                    s.path,
+                    s.line,
+                    if s.call { "(chamada)" } else { "(acesso)" }
+                );
             }
             let callees = graph.callees(&name);
             if !callees.is_empty() {
@@ -311,7 +326,11 @@ fn cmd_web(args: &[String]) -> i32 {
         }
     };
     let html = rex_web::charset::decode(&resp.body, &resp.content_type);
-    let base = if resp.final_url.is_empty() { valid } else { resp.final_url };
+    let base = if resp.final_url.is_empty() {
+        valid
+    } else {
+        resp.final_url
+    };
     let doc = rex_web::extract(&html, &base);
     let blocks = rex_web::to_blocks(&doc.text);
     let sel = rex_web::select(&blocks, max_chars, focus.as_deref());
@@ -365,7 +384,10 @@ fn cmd_selftest() -> i32 {
     };
     println!("parada: {:?}", outcome.stop);
     println!("resposta: {}", outcome.answer);
-    println!("metricas: {}", serde_json::to_string(&outcome.metrics).unwrap_or_default());
+    println!(
+        "metricas: {}",
+        serde_json::to_string(&outcome.metrics).unwrap_or_default()
+    );
     if outcome.stop != rex_budget::StopReason::Completed {
         eprintln!("selftest: esperava Completed, veio {:?}", outcome.stop);
         return 1;
@@ -381,8 +403,11 @@ fn cmd_turn(args: &[String]) -> i32 {
         return 2;
     };
     let client: Box<dyn LlmClient> = Box::new(OpenRouterClient::from_env());
-    let tools =
-        ToolContext::new(cfg.clone(), rex_web::default_fetcher(), rex_tools::default_shell(&cfg));
+    let tools = ToolContext::new(
+        cfg.clone(),
+        rex_web::default_fetcher(),
+        rex_tools::default_shell(&cfg),
+    );
     let mut agent = Agent::new(cfg.clone(), client, tools);
 
     // Historico (ADR-024): `--session new` abre uma nova; `--session ID` retoma; sem flag,
@@ -503,30 +528,42 @@ fn cmd_sessions(args: &[String]) -> i32 {
             match line {
                 rex_session::Line::Turn { n } => println!("--- turno {n} ---"),
                 rex_session::Line::User { text } => println!("  pedido: {text}"),
-                rex_session::Line::Tool { round, name, target, chars, blocked, action } => println!(
+                rex_session::Line::Tool {
+                    round,
+                    name,
+                    target,
+                    chars,
+                    blocked,
+                    action,
+                } => println!(
                     "  [volta {round}] {name}{} {chars} chars{}{}",
                     target.map(|t| format!(" -> {t}")).unwrap_or_default(),
                     if blocked { " (bloqueada)" } else { "" },
                     if action { " (acao)" } else { "" }
                 ),
                 rex_session::Line::Answer { text } => println!("  resposta: {text}"),
-                rex_session::Line::Stop { reason, rounds, tokens } => {
+                rex_session::Line::Stop {
+                    reason,
+                    rounds,
+                    tokens,
+                } => {
                     println!("  parada: {reason} · {rounds} volta(s) · {tokens} tokens")
                 }
-                rex_session::Line::Header { version, id, workspace, model, .. } => println!(
-                    "cabecalho v{version} id={id} workspace={workspace} modelo={model}"
-                ),
+                rex_session::Line::Header {
+                    version,
+                    id,
+                    workspace,
+                    model,
+                    ..
+                } => println!("cabecalho v{version} id={id} workspace={workspace} modelo={model}"),
             }
         }
         return 0;
     }
     if let Some(id) = flag(args, "--resume") {
         let path = rex_session::Session::path_of(root, &id);
-        let text = rex_session::resume_text(
-            &path,
-            cfg.session_resume_turns,
-            cfg.session_resume_chars,
-        );
+        let text =
+            rex_session::resume_text(&path, cfg.session_resume_turns, cfg.session_resume_chars);
         if text.is_empty() {
             println!("{id}: nada para retomar (sem turno fechado)");
             return 0;
@@ -536,7 +573,10 @@ fn cmd_sessions(args: &[String]) -> i32 {
     }
     let list = rex_session::list(root);
     if list.is_empty() {
-        println!("nenhuma sessao em {}", rex_session::Session::dir(root).display());
+        println!(
+            "nenhuma sessao em {}",
+            rex_session::Session::dir(root).display()
+        );
         return 0;
     }
     for s in &list {
@@ -564,7 +604,11 @@ fn cmd_doctor(args: &[String]) -> i32 {
         "\n{} falha(s), {} aviso(s) · {}",
         doc.fails,
         doc.warns,
-        if doc.healthy { "saudavel" } else { "pede atencao" }
+        if doc.healthy {
+            "saudavel"
+        } else {
+            "pede atencao"
+        }
     );
     0
 }

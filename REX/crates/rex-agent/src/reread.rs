@@ -43,7 +43,9 @@ impl Widen {
     /// Zero quando a faixa pedida nao tinha fim explicito: sem `limit` a chamada ja
     /// ia ate o fim do arquivo, entao nao ha "linha a mais" a contabilizar.
     pub fn extra_lines(&self) -> u32 {
-        let Some(pedido_to) = self.pedido_to else { return 0 };
+        let Some(pedido_to) = self.pedido_to else {
+            return 0;
+        };
         let antes = pedido_to.saturating_sub(self.pedido_from).saturating_add(1);
         let depois = self.to.saturating_sub(self.from).saturating_add(1);
         depois.saturating_sub(antes)
@@ -68,8 +70,12 @@ pub fn matched(messages: &[Message], call: &ToolCall) -> Option<QueryKey> {
         if msg.role != Role::Tool || !msg.compacted {
             continue;
         }
-        let Some(id) = msg.tool_call_id.as_deref() else { continue };
-        let Some((prev_name, prev_args)) = calls.get(id) else { continue };
+        let Some(id) = msg.tool_call_id.as_deref() else {
+            continue;
+        };
+        let Some((prev_name, prev_args)) = calls.get(id) else {
+            continue;
+        };
         if let Some(v) = resolve_range(prev_name, prev_args, &call.name, &call.args) {
             return Some(QueryKey::from_vec(&base.path, &v));
         }
@@ -96,15 +102,28 @@ fn widen_from(
     args: &serde_json::Value,
     ask: &dyn Fn(&QueryKey) -> QueryAnswer,
 ) -> Option<Widen> {
-    let sonda = ToolCall { id: String::new(), name: name.to_string(), args: args.clone() };
+    let sonda = ToolCall {
+        id: String::new(),
+        name: name.to_string(),
+        args: args.clone(),
+    };
     let key = matched(messages, &sonda)?;
     let ans = ask(&key);
     let (from, to) = expand_range(&key, &ans)?;
     let mut out = args.clone();
     let obj = out.as_object_mut()?;
     obj.insert("offset".into(), serde_json::Value::from(from));
-    obj.insert("limit".into(), serde_json::Value::from(to.saturating_sub(from).saturating_add(1)));
-    Some(Widen { args: out, from, to, pedido_from: key.from, pedido_to: key.to })
+    obj.insert(
+        "limit".into(),
+        serde_json::Value::from(to.saturating_sub(from).saturating_add(1)),
+    );
+    Some(Widen {
+        args: out,
+        from,
+        to,
+        pedido_from: key.from,
+        pedido_to: key.to,
+    })
 }
 
 /// Releitura de uma chamada de topo (`read_file` direto).
@@ -137,7 +156,10 @@ pub fn widen_batch(
     let mut extra = 0u32;
     for item in calls {
         let tool = item.get("tool").and_then(|v| v.as_str()).unwrap_or("");
-        let item_args = item.get("args").cloned().unwrap_or_else(|| serde_json::json!({}));
+        let item_args = item
+            .get("args")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({}));
         let tem_dep = item
             .get("depends_on")
             .and_then(|v| v.as_array())
@@ -175,7 +197,11 @@ mod tests {
     use rex_core::structure::StructSym;
 
     fn chamada(id: &str, args: serde_json::Value) -> ToolCall {
-        ToolCall { id: id.into(), name: "read_file".into(), args }
+        ToolCall {
+            id: id.into(),
+            name: "read_file".into(),
+            args,
+        }
     }
 
     /// Conversa com uma chamada de leitura ja estigada pela compactacao.
@@ -197,6 +223,8 @@ mod tests {
                 line: 1,
                 end_line: 12,
                 clipped: true,
+                calls_out: 0,
+                called_by: 0,
             }],
             total_lines: 12,
             lang: "rust".into(),
@@ -221,7 +249,10 @@ mod tests {
     fn faixa_diferente_nao_e_releitura() {
         let msgs = conversa(true);
         let outra = chamada("c2", serde_json::json!({"path": "src/x.rs", "limit": 10}));
-        assert!(matched(&msgs, &outra).is_none(), "argumento diferente e leitura nova");
+        assert!(
+            matched(&msgs, &outra).is_none(),
+            "argumento diferente e leitura nova"
+        );
     }
 
     #[test]
@@ -298,7 +329,10 @@ mod tests {
         assert_eq!((quantos, extra), (1, 4), "{novos}");
         let calls = novos.get("calls").and_then(|v| v.as_array()).unwrap();
         assert_eq!(calls[0]["args"]["offset"], 1);
-        assert_eq!(calls[0]["args"]["limit"], 12, "faixa ampliada ate o fim da funcao");
+        assert_eq!(
+            calls[0]["args"]["limit"], 12,
+            "faixa ampliada ate o fim da funcao"
+        );
         assert_eq!(calls[0]["id"], "a", "id preservado");
         // O outro item fica exatamente como veio.
         assert_eq!(calls[1]["tool"], "list_files");
@@ -322,7 +356,11 @@ mod tests {
              "depends_on": ["w"]}
         ]});
         let (novos, quantos, extra) = widen_batch(&msgs, &args, &ask_cortado());
-        assert_eq!((quantos, extra), (0, 0), "quem depende de escrita nao e ampliado");
+        assert_eq!(
+            (quantos, extra),
+            (0, 0),
+            "quem depende de escrita nao e ampliado"
+        );
         assert_eq!(novos, args, "argumentos intactos quando nada foi reescrito");
     }
 

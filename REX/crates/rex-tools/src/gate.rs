@@ -20,7 +20,11 @@ pub struct Gate {
 
 impl Gate {
     pub fn new(mode: ApprovalMode, approver: Option<Arc<dyn Approver>>) -> Self {
-        Self { mode, approver, seq: AtomicU64::new(0) }
+        Self {
+            mode,
+            approver,
+            seq: AtomicU64::new(0),
+        }
     }
 
     /// Nenhuma aprovacao pedida (modo `off`, sem aprovador).
@@ -44,7 +48,11 @@ impl Gate {
         let Risk::Destructive(motive) = classify(command) else {
             return Ok(());
         };
-        self.ask("command", format!("comando destrutivo: {motive}"), command.to_string())
+        self.ask(
+            "command",
+            format!("comando destrutivo: {motive}"),
+            command.to_string(),
+        )
     }
 
     /// Escrita/edicao: no modo `Always` toda mudanca de arquivo pede; nos outros nao.
@@ -111,7 +119,10 @@ mod tests {
 
     #[test]
     fn aprovador_nega_impede_a_acao() {
-        let g = Gate::new(ApprovalMode::Destructive, Some(Arc::new(Fixa(ApprovalDecision::Deny))));
+        let g = Gate::new(
+            ApprovalMode::Destructive,
+            Some(Arc::new(Fixa(ApprovalDecision::Deny))),
+        );
         let err = g.check_command("git reset --hard").unwrap_err();
         assert!(err.contains("APROVACAO NEGADA"), "{err}");
         assert!(err.contains("NAO foi executada"), "{err}");
@@ -119,15 +130,22 @@ mod tests {
 
     #[test]
     fn aprovador_permite_libera() {
-        let g =
-            Gate::new(ApprovalMode::Destructive, Some(Arc::new(Fixa(ApprovalDecision::Allow))));
+        let g = Gate::new(
+            ApprovalMode::Destructive,
+            Some(Arc::new(Fixa(ApprovalDecision::Allow))),
+        );
         assert!(g.check_command("git reset --hard").is_ok());
     }
 
     #[test]
     fn modo_always_pede_ate_escrita_inocente() {
-        let g = Gate::new(ApprovalMode::Always, Some(Arc::new(Fixa(ApprovalDecision::Deny))));
-        let err = g.check_write("write_file", "notas.md", "@@ -1 +1 @@").unwrap_err();
+        let g = Gate::new(
+            ApprovalMode::Always,
+            Some(Arc::new(Fixa(ApprovalDecision::Deny))),
+        );
+        let err = g
+            .check_write("write_file", "notas.md", "@@ -1 +1 @@")
+            .unwrap_err();
         assert!(err.contains("APROVACAO NEGADA"), "{err}");
     }
 }

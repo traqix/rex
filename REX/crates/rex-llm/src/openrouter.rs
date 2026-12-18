@@ -24,8 +24,8 @@ impl OpenRouterClient {
 
         let base_url = rex_core::dotenv::env_first(&["REX_BASE_URL", "OPENROUTER_BASE_URL"])
             .unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
-        let api_key = rex_core::dotenv::env_first(&["REX_API_KEY", "OPENROUTER_API_KEY"])
-            .unwrap_or_default();
+        let api_key =
+            rex_core::dotenv::env_first(&["REX_API_KEY", "OPENROUTER_API_KEY"]).unwrap_or_default();
         let model = rex_core::dotenv::env_first(&["REX_MODEL", "MODEL"])
             .unwrap_or_else(|| "openrouter/auto".to_string());
         let retries = std::env::var("REX_RATE_LIMIT_RETRIES")
@@ -36,7 +36,13 @@ impl OpenRouterClient {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(2_000);
-        Self { base_url, api_key, model, retries, retry_wait_ms }
+        Self {
+            base_url,
+            api_key,
+            model,
+            retries,
+            retry_wait_ms,
+        }
     }
 
     pub fn endpoint(&self) -> String {
@@ -112,8 +118,15 @@ impl OpenRouterClient {
             .get("choices")
             .and_then(|c| c.get(0))
             .ok_or_else(|| RexError::Llm("resposta sem choices".into()))?;
-        let message = choice.get("message").cloned().unwrap_or(serde_json::Value::Null);
-        let content = message.get("content").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let message = choice
+            .get("message")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
+        let content = message
+            .get("content")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         let mut tool_calls = Vec::new();
         for (i, call) in message
             .get("tool_calls")
@@ -123,27 +136,51 @@ impl OpenRouterClient {
             .iter()
             .enumerate()
         {
-            let id = call.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let func = call.get("function").cloned().unwrap_or(serde_json::Value::Null);
-            let name = func.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let id = call
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let func = call
+                .get("function")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
+            let name = func
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             let args = func
                 .get("arguments")
                 .and_then(|v| v.as_str())
                 .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
                 .unwrap_or(serde_json::Value::Null);
             tool_calls.push(ToolCall {
-                id: if id.is_empty() { format!("call_{i}") } else { id },
+                id: if id.is_empty() {
+                    format!("call_{i}")
+                } else {
+                    id
+                },
                 name,
                 args,
             });
         }
-        let usage = value.get("usage").cloned().unwrap_or(serde_json::Value::Null);
+        let usage = value
+            .get("usage")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
         Ok(LlmResponse {
             content,
             tool_calls,
             usage: Usage {
-                prompt_tokens: usage.get("prompt_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
-                completion_tokens: usage.get("completion_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
+                prompt_tokens: usage
+                    .get("prompt_tokens")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0),
+                completion_tokens: usage
+                    .get("completion_tokens")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0),
             },
         })
     }
@@ -180,7 +217,10 @@ impl LlmClient for OpenRouterClient {
                     }
                     Err(ureq::Error::Status(code, r)) => {
                         let text = r.into_string().unwrap_or_default();
-                        return Err(RexError::Http { status: code, message: text });
+                        return Err(RexError::Http {
+                            status: code,
+                            message: text,
+                        });
                     }
                     Err(e) => return Err(RexError::Llm(e.to_string())),
                 }
@@ -189,7 +229,9 @@ impl LlmClient for OpenRouterClient {
         #[cfg(not(feature = "http"))]
         {
             let _ = req;
-            Err(RexError::Llm("reexecute com a feature `http` para chamar o provedor".into()))
+            Err(RexError::Llm(
+                "reexecute com a feature `http` para chamar o provedor".into(),
+            ))
         }
     }
 }
@@ -211,7 +253,10 @@ mod tests {
 
     #[test]
     fn payload_leva_tools_e_tool_results() {
-        let mut req = LlmRequest { model: "m".into(), ..Default::default() };
+        let mut req = LlmRequest {
+            model: "m".into(),
+            ..Default::default()
+        };
         req.messages.push(Message::system("sys"));
         req.messages.push(Message::tool("c1", "resultado"));
         req.tools.push(ToolSchema {
@@ -243,7 +288,10 @@ mod tests {
 
     #[test]
     fn sem_api_key_erro_claro() {
-        let c = OpenRouterClient { api_key: String::new(), ..client() };
+        let c = OpenRouterClient {
+            api_key: String::new(),
+            ..client()
+        };
         let err = c.complete(&LlmRequest::default()).unwrap_err().to_string();
         assert!(err.contains("REX_API_KEY"), "{err}");
     }

@@ -52,7 +52,10 @@ fn fabrica(
             .find(|(n, _)| n == name)
             .map(|(_, s)| s.clone())
             .unwrap_or_default();
-        Box::new(Gravador { fila: Mutex::new(fila), prompts: Arc::clone(&prompts_for_factory) })
+        Box::new(Gravador {
+            fila: Mutex::new(fila),
+            prompts: Arc::clone(&prompts_for_factory),
+        })
     };
     (Arc::new(f), prompts)
 }
@@ -115,22 +118,37 @@ fn dev_escreve_o_revisor_le_o_arquivo_pela_mensagem_handoff() {
         ),
     ]);
 
-    let tools = ToolContext::new(cfg.clone(), rex_web::default_fetcher(), Arc::new(rex_tools::FakeShell::ok("ok")));
+    let tools = ToolContext::new(
+        cfg.clone(),
+        rex_web::default_fetcher(),
+        Arc::new(rex_tools::FakeShell::ok("ok")),
+    );
     // `revisor` vem ANTES de `dev` na lista: e isso que faz a mensagem do dev
     // chegar depois da vez do revisor e so acorda-lo na rodada seguinte
     // (mesma semantica do `team.py`: quem vem depois na mesma rodada ja le).
     let papeis: Vec<_> = default_team().into_iter().rev().collect();
     let team = Team::new(cfg, papeis, llm, tools).unwrap();
-    let res = team.run("escreva notas.md e peca revisao ao revisor").unwrap();
+    let res = team
+        .run("escreva notas.md e peca revisao ao revisor")
+        .unwrap();
 
-    assert!(res.completed(), "parada: {} · {}", res.stopped_reason, res.transcript());
+    assert!(
+        res.completed(),
+        "parada: {} · {}",
+        res.stopped_reason,
+        res.transcript()
+    );
     assert_eq!(res.rounds, 2, "rodada 1 todos, rodada 2 so o revisor");
     // O disco de verdade tem o arquivo escrito pelo dev.
     let escrito = std::fs::read_to_string(dir.join("notas.md")).expect("notas.md deveria existir");
     assert!(escrito.contains("o canal carrega a tarefa"), "{escrito}");
     // O canal registrou o handoff com tipo.
     assert!(res.transcript().contains("handoff"), "{}", res.transcript());
-    assert!(res.transcript().contains("dev -> revisor"), "{}", res.transcript());
+    assert!(
+        res.transcript().contains("dev -> revisor"),
+        "{}",
+        res.transcript()
+    );
     // O revisor recebeu a mensagem no prompt da rodada 2 (nao na rodada 1).
     let todos: Vec<String> = prompts.lock().unwrap().clone();
     let do_revisor: Vec<&String> = todos
@@ -178,12 +196,24 @@ fn so_quem_tem_mensagem_nao_lida_roda_na_rodada_seguinte() {
         ),
     ]);
 
-    let tools = ToolContext::new(cfg.clone(), rex_web::default_fetcher(), Arc::new(rex_tools::FakeShell::ok("ok")));
+    let tools = ToolContext::new(
+        cfg.clone(),
+        rex_web::default_fetcher(),
+        Arc::new(rex_tools::FakeShell::ok("ok")),
+    );
     // De novo: `revisor` primeiro para o recado do `dev` valer para a rodada 2.
     let papeis: Vec<_> = default_team().into_iter().rev().collect();
-    let res = Team::new(cfg, papeis, llm, tools).unwrap().run("pergunte e receba").unwrap();
+    let res = Team::new(cfg, papeis, llm, tools)
+        .unwrap()
+        .run("pergunte e receba")
+        .unwrap();
 
-    assert!(res.completed(), "parada: {} · {}", res.stopped_reason, res.transcript());
+    assert!(
+        res.completed(),
+        "parada: {} · {}",
+        res.stopped_reason,
+        res.transcript()
+    );
     // 2 agentes na rodada 1 + 1 revisor na rodada 2 = 3 turnos.
     assert_eq!(res.turns, 3, "turnos: {} · {}", res.turns, res.transcript());
     assert_eq!(res.rounds, 2);
@@ -198,35 +228,33 @@ fn bate_teto_de_rodadas_quando_o_canal_nunca_fica_vazio() {
     // Os dois falam para sempre: sem teto a equipe rodaria indefinidamente.
     let infindavel = || {
         vec![
-            resposta(vec![
-                ToolCall {
-                    id: "c1".into(),
-                    name: "send_message".into(),
-                    args: serde_json::json!({"to": ["*"], "kind": "note", "content": "ping"}),
-                },
-            ]),
+            resposta(vec![ToolCall {
+                id: "c1".into(),
+                name: "send_message".into(),
+                args: serde_json::json!({"to": ["*"], "kind": "note", "content": "ping"}),
+            }]),
             rex_llm::ScriptedLlm::answer("falei"),
-            resposta(vec![
-                ToolCall {
-                    id: "c2".into(),
-                    name: "send_message".into(),
-                    args: serde_json::json!({"to": ["*"], "kind": "note", "content": "pong"}),
-                },
-            ]),
+            resposta(vec![ToolCall {
+                id: "c2".into(),
+                name: "send_message".into(),
+                args: serde_json::json!({"to": ["*"], "kind": "note", "content": "pong"}),
+            }]),
             rex_llm::ScriptedLlm::answer("falei de novo"),
-            resposta(vec![
-                ToolCall {
-                    id: "c3".into(),
-                    name: "send_message".into(),
-                    args: serde_json::json!({"to": ["*"], "kind": "note", "content": "ping 2"}),
-                },
-            ]),
+            resposta(vec![ToolCall {
+                id: "c3".into(),
+                name: "send_message".into(),
+                args: serde_json::json!({"to": ["*"], "kind": "note", "content": "ping 2"}),
+            }]),
             rex_llm::ScriptedLlm::answer("falei mais"),
         ]
     };
     let (llm, _prompts) = fabrica(vec![("dev", infindavel()), ("revisor", infindavel())]);
 
-    let tools = ToolContext::new(cfg.clone(), rex_web::default_fetcher(), Arc::new(rex_tools::FakeShell::ok("ok")));
+    let tools = ToolContext::new(
+        cfg.clone(),
+        rex_web::default_fetcher(),
+        Arc::new(rex_tools::FakeShell::ok("ok")),
+    );
     let res = Team::new(cfg, default_team(), llm, tools)
         .unwrap()
         .with_max_rounds(Some(2))
@@ -234,7 +262,12 @@ fn bate_teto_de_rodadas_quando_o_canal_nunca_fica_vazio() {
         .run("converse para sempre")
         .unwrap();
 
-    assert_eq!(res.stopped_reason, STOP_MAX_ROUNDS, "{:?}", res.transcript());
+    assert_eq!(
+        res.stopped_reason,
+        STOP_MAX_ROUNDS,
+        "{:?}",
+        res.transcript()
+    );
     assert_eq!(res.rounds, 2);
     assert!(!res.completed());
     let _ = std::fs::remove_dir_all(&dir);

@@ -8,7 +8,17 @@ use crate::refs::{extract_refs, FileRef};
 use crate::symbols::{extract_symbols_ex, is_source_file, Lang, Symbol};
 
 /// Diretorios que nunca entram no indice.
-pub const SKIP_DIRS: [&str; 9] = [".git", "target", "node_modules", ".rex", ".venv", "venv", "dist", "build", ".probe"];
+pub const SKIP_DIRS: [&str; 9] = [
+    ".git",
+    "target",
+    "node_modules",
+    ".rex",
+    ".venv",
+    "venv",
+    "dist",
+    "build",
+    ".probe",
+];
 const MAX_FILES: usize = 4_000;
 const MAX_FILE_BYTES: usize = 2_000_000;
 
@@ -83,7 +93,10 @@ impl Index {
         prev: Option<&IndexCache>,
     ) -> (Self, Delta, IndexCache) {
         let root = root.as_ref().to_path_buf();
-        let mut idx = Index { root: root.clone(), ..Default::default() };
+        let mut idx = Index {
+            root: root.clone(),
+            ..Default::default()
+        };
         let mut delta = Delta::default();
         let mut entries: Vec<CachedFile> = Vec::new();
         let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -179,7 +192,14 @@ impl Index {
                     refs: refs.clone(),
                     ast,
                 });
-                idx.files.push(IndexedFile { path: rel, lang, lines, symbols, refs, ast });
+                idx.files.push(IndexedFile {
+                    path: rel,
+                    lang,
+                    lines,
+                    symbols,
+                    refs,
+                    ast,
+                });
             }
         }
         idx.files.sort_by(|a, b| a.path.cmp(&b.path));
@@ -188,7 +208,11 @@ impl Index {
             Some(c) => c.files.iter().filter(|f| !seen.contains(&f.path)).count(),
             None => 0,
         };
-        let next = IndexCache { version: CACHE_VERSION, root: cache::root_key(&root), files: entries };
+        let next = IndexCache {
+            version: CACHE_VERSION,
+            root: cache::root_key(&root),
+            files: entries,
+        };
         (idx, delta, next)
     }
 
@@ -199,7 +223,9 @@ impl Index {
 
     /// Todos os simbolos, com o caminho junto.
     pub fn symbols(&self) -> impl Iterator<Item = (&str, &Symbol)> {
-        self.files.iter().flat_map(|f| f.symbols.iter().map(move |s| (f.path.as_str(), s)))
+        self.files
+            .iter()
+            .flat_map(|f| f.symbols.iter().map(move |s| (f.path.as_str(), s)))
     }
 
     /// Busca por nome de simbolo (case-insensitive), com teto de resultados.
@@ -233,7 +259,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rex-idx-{}", rex_core::text::short_hash("t")));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("src")).unwrap();
-        std::fs::write(dir.join("src/lib.rs"), "pub fn alpha() {}\npub fn beta() {}\n").unwrap();
+        std::fs::write(
+            dir.join("src/lib.rs"),
+            "pub fn alpha() {}\npub fn beta() {}\n",
+        )
+        .unwrap();
         std::fs::write(dir.join("notas.txt"), "texto").unwrap();
         std::fs::create_dir_all(dir.join("target")).unwrap();
         std::fs::write(dir.join("target/skip.rs"), "fn ignorada() {}").unwrap();
@@ -267,7 +297,13 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(20));
         std::fs::write(dir.join("src/a.rs"), "pub fn gamma() {}\n").unwrap();
         let (idx3, d3, _) = Index::build_with_cache(&dir, Some(&cache));
-        let nomes: Vec<&str> = idx3.file("src/a.rs").unwrap().symbols.iter().map(|s| s.name.as_str()).collect();
+        let nomes: Vec<&str> = idx3
+            .file("src/a.rs")
+            .unwrap()
+            .symbols
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect();
         assert_eq!(d3.parsed, 1, "mtime diferente re-parseia: {d3:?}");
         assert!(nomes.contains(&"gamma") || nomes.contains(&"alpha"));
 

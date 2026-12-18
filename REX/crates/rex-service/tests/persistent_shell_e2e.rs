@@ -16,7 +16,11 @@ use rex_tools::pshell::PersistentShell;
 use rex_tools::registry::ToolContext;
 
 fn call(id: &str, name: &str, args: serde_json::Value) -> ToolCall {
-    ToolCall { id: id.to_string(), name: name.to_string(), args }
+    ToolCall {
+        id: id.to_string(),
+        name: name.to_string(),
+        args,
+    }
 }
 
 /// Turno com um `run_command` por comando pedido e uma resposta final.
@@ -89,9 +93,17 @@ fn variavel_de_ambiente_sobrevive_de_um_comando_ao_outro() {
 fn comando_que_falha_nao_derruba_a_sessao_do_turno() {
     let sh = Arc::new(PersistentShell::new());
     let cfg = RexConfig::new(workspace("falha"));
-    let built = turno(cfg, sh.clone(), vec!["rex_comando_inexistente_xyz", "echo ainda vivo"]);
+    let built = turno(
+        cfg,
+        sh.clone(),
+        vec!["rex_comando_inexistente_xyz", "echo ainda vivo"],
+    );
     assert_eq!(built, 2);
-    assert_eq!(sh.spawns(), 1, "o erro nao pode custar um interpretador novo");
+    assert_eq!(
+        sh.spawns(),
+        1,
+        "o erro nao pode custar um interpretador novo"
+    );
     let cwd = std::env::current_dir().unwrap();
     let out = sh.run("echo ainda vivo", &cwd, 10_000).unwrap();
     assert_eq!(out.status, 0, "{out:?}");
@@ -104,10 +116,7 @@ fn cd_de_um_comando_nao_vaza_para_o_seguinte() {
     let sh = Arc::new(PersistentShell::new());
     let cfg = RexConfig::new(workspace("cwd_turno"));
     let (cd_cmd, read_cmd) = if cfg!(target_os = "windows") {
-        (
-            format!("cd /d \"{}\"", dir.display()),
-            "cd".to_string(),
-        )
+        (format!("cd /d \"{}\"", dir.display()), "cd".to_string())
     } else {
         (format!("cd '{}'", dir.display()), "pwd".to_string())
     };

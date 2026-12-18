@@ -1,4 +1,4 @@
-﻿//! `webplan`: URL citada no pedido -> fetch -> limpeza -> blocos -> contexto antes do LLM.
+//! `webplan`: URL citada no pedido -> fetch -> limpeza -> blocos -> contexto antes do LLM.
 //!
 //! Espelha o `webplan.py` do harness Python: o harness **nao espera** o modelo pedir a
 //! pagina quando o usuario ja citou a URL no pedido.
@@ -56,7 +56,10 @@ pub fn extract_urls(query: &str, max: usize) -> Vec<String> {
             .unwrap_or(rest.len());
         let raw = &rest[..end_rel];
         let cleaned = raw.trim_end_matches(|c: char| {
-            matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '*' | ')' | ']' | '}' | '"' | '\'')
+            matches!(
+                c,
+                '.' | ',' | ';' | ':' | '!' | '?' | '*' | ')' | ']' | '}' | '"' | '\''
+            )
         });
         if cleaned.len() > 8 {
             let key = normalize_url(cleaned);
@@ -86,35 +89,50 @@ pub fn plan_web(query: &str, cfg: &RexConfig, fetcher: &dyn Fetcher) -> WebPlan 
     for (idx, url) in urls.iter().enumerate() {
         let slots = n - idx;
         if remaining < MIN_URL_CHARS {
-            plan.failures.push("[plano web cortado pelo orcamento]".to_string());
+            plan.failures
+                .push("[plano web cortado pelo orcamento]".to_string());
             break;
         }
         let per_url = (remaining / slots.max(1)).max(MIN_URL_CHARS);
         let valid = match validate_url(url, cfg.allow_private_hosts) {
             Ok(v) => v,
             Err(e) => {
-                plan.failures.push(format!("[web_plan] url recusada: {url} - {e}"));
+                plan.failures
+                    .push(format!("[web_plan] url recusada: {url} - {e}"));
                 continue;
             }
         };
-        let req = FetchRequest { url: valid.clone(), timeout_ms: cfg.web_timeout_ms, max_bytes: cfg.web_max_bytes };
+        let req = FetchRequest {
+            url: valid.clone(),
+            timeout_ms: cfg.web_timeout_ms,
+            max_bytes: cfg.web_max_bytes,
+        };
         let resp = match fetcher.fetch(&req) {
             Ok(r) => r,
             Err(e) => {
-                plan.failures.push(format!("[web_plan] falha ao baixar {url}: {e}"));
+                plan.failures
+                    .push(format!("[web_plan] falha ao baixar {url}: {e}"));
                 continue;
             }
         };
         let html = decode(&resp.body, &resp.content_type);
-        let base = if resp.final_url.is_empty() { valid.clone() } else { resp.final_url.clone() };
+        let base = if resp.final_url.is_empty() {
+            valid.clone()
+        } else {
+            resp.final_url.clone()
+        };
         let doc = extract(&html, &base);
         let blocks = to_blocks(&doc.text);
         if blocks.is_empty() {
-            plan.failures.push(format!("[web_plan] {url}: pagina sem texto util"));
+            plan.failures
+                .push(format!("[web_plan] {url}: pagina sem texto util"));
             continue;
         }
         let sel = select(&blocks, per_url, None);
-        let header = format!("[web_plan] url={url} blocos={} entregues={}\n", sel.total, sel.delivered);
+        let header = format!(
+            "[web_plan] url={url} blocos={} entregues={}\n",
+            sel.total, sel.delivered
+        );
         let rendered = format_for_llm(&doc.title, &sel, per_url);
         let added = header.chars().count() + rendered.chars().count();
         body.push_str(&header);
@@ -171,7 +189,8 @@ mod tests {
 
     impl Fetcher for FakeFetcher {
         fn fetch(&self, req: &FetchRequest) -> RexResult<FetchResponse> {
-            self.calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Ok(FetchResponse {
                 status: 200,
                 body: self.body.clone(),
@@ -213,8 +232,16 @@ mod tests {
         let f = FakeFetcher::new(HTML);
         let plan = plan_web("veja https://exemplo.com/doc", &cfg, &f);
         assert!(plan.text.contains("PAGINA(S) WEB CITADA"), "{}", plan.text);
-        assert!(plan.text.contains("conteudo util do artigo"), "{}", plan.text);
-        assert!(!plan.text.contains("var x=1"), "script ficou: {}", plan.text);
+        assert!(
+            plan.text.contains("conteudo util do artigo"),
+            "{}",
+            plan.text
+        );
+        assert!(
+            !plan.text.contains("var x=1"),
+            "script ficou: {}",
+            plan.text
+        );
         assert!(!plan.text.contains("rodape"), "footer ficou: {}", plan.text);
         assert!(plan.text.contains("§1"), "{}", plan.text);
         assert_eq!(plan.urls, vec!["https://exemplo.com/doc"]);
@@ -225,7 +252,10 @@ mod tests {
 
     #[test]
     fn web_desligado_nao_baixa_nada() {
-        let cfg = RexConfig { web_enabled: false, ..Default::default() };
+        let cfg = RexConfig {
+            web_enabled: false,
+            ..Default::default()
+        };
         let f = FakeFetcher::new(HTML);
         let plan = plan_web("veja https://exemplo.com/doc", &cfg, &f);
         assert!(plan.is_empty());
@@ -252,11 +282,18 @@ mod tests {
 
     #[test]
     fn orcamento_limita_tamanho_do_plano() {
-        let cfg = RexConfig { web_plan_chars: 700, ..Default::default() };
+        let cfg = RexConfig {
+            web_plan_chars: 700,
+            ..Default::default()
+        };
         let big = format!("<p>{}</p>", "palavra ".repeat(400));
         let f = FakeFetcher::new(&big);
         let plan = plan_web("https://exemplo.com/grande", &cfg, &f);
-        assert!(plan.chars <= 700 + 400, "chars={} \n{}", plan.chars, plan.text);
+        assert!(
+            plan.chars <= 700 + 400,
+            "chars={} \n{}",
+            plan.chars,
+            plan.text
+        );
     }
 }
-

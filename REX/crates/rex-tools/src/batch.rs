@@ -1,4 +1,4 @@
-﻿//! `batch` com dependencias e fan-out paralelo (ADR-015).
+//! `batch` com dependencias e fan-out paralelo (ADR-015).
 //!
 //! O modelo manda `calls` com `id`/`depends_on`. Chamadas independentes rodam em
 //! paralelo (mesma "onda"); quem depende de outra espera a onda da dependencia.
@@ -52,14 +52,28 @@ fn parse(calls: &[serde_json::Value]) -> Vec<Item> {
                 .filter(|s| !s.is_empty())
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| index.to_string());
-            let tool = call.get("tool").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let tool = call
+                .get("tool")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             let args = call.get("args").cloned().unwrap_or(serde_json::json!({}));
             let deps = call
                 .get("depends_on")
                 .and_then(|v| v.as_array())
-                .map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
                 .unwrap_or_default();
-            Item { index, id, tool, args, deps }
+            Item {
+                index,
+                id,
+                tool,
+                args,
+                deps,
+            }
         })
         .collect()
 }
@@ -72,13 +86,19 @@ fn plan_waves(items: &[Item]) -> Plan {
 
     for it in items {
         if let Some(prev) = id_of.insert(it.id.as_str(), it.index) {
-            errors.entry(prev).or_insert_with(|| format!("id '{}' repetido no batch", it.id));
-            errors.entry(it.index).or_insert_with(|| format!("id '{}' repetido no batch", it.id));
+            errors
+                .entry(prev)
+                .or_insert_with(|| format!("id '{}' repetido no batch", it.id));
+            errors
+                .entry(it.index)
+                .or_insert_with(|| format!("id '{}' repetido no batch", it.id));
         }
     }
     for it in items {
         if it.tool == "batch" {
-            errors.entry(it.index).or_insert_with(|| "batch aninhado recusado".to_string());
+            errors
+                .entry(it.index)
+                .or_insert_with(|| "batch aninhado recusado".to_string());
         }
         for d in &it.deps {
             if !id_of.contains_key(d.as_str()) {
@@ -134,7 +154,9 @@ fn wave_of(
     state[i] = 1;
     let mut best = 0usize;
     for d in &items[i].deps {
-        let Some(&j) = id_of.get(d.as_str()) else { continue };
+        let Some(&j) = id_of.get(d.as_str()) else {
+            continue;
+        };
         if j == i {
             errors
                 .entry(i)
@@ -194,7 +216,11 @@ fn run_parallel(
 /// Ponto de entrada do `batch`: planeja ondas, executa (paralelo quando seguro) e
 /// devolve tudo no formato `--- [i] tool ---`, na ordem em que o modelo pediu.
 pub fn run(ctx: &ToolContext, args: &serde_json::Value, cov: &Coverage) -> ToolOutput {
-    let calls = args.get("calls").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let calls = args
+        .get("calls")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
     if calls.is_empty() {
         return ToolOutput::failure("batch", "argumento 'calls' obrigatorio (lista nao vazia)");
     }
@@ -208,8 +234,7 @@ pub fn run(ctx: &ToolContext, args: &serde_json::Value, cov: &Coverage) -> ToolO
 
     let mut summary: Vec<String> = Vec::new();
     for (w, wave) in plan.waves.iter().enumerate() {
-        let parallel = wave.len() > 1
-            && wave.iter().all(|i| parallel_safe(&items[*i].tool));
+        let parallel = wave.len() > 1 && wave.iter().all(|i| parallel_safe(&items[*i].tool));
         if parallel {
             summary.push(format!("onda {w}: {} em paralelo", wave.len()));
             for (i, res) in run_parallel(ctx, cov, &items, wave) {
@@ -227,7 +252,11 @@ pub fn run(ctx: &ToolContext, args: &serde_json::Value, cov: &Coverage) -> ToolO
         "[batch] {} chamada(s), {} onda(s): {}\n",
         items.len(),
         plan.waves.len(),
-        if summary.is_empty() { "nenhuma execucao".to_string() } else { summary.join("; ") }
+        if summary.is_empty() {
+            "nenhuma execucao".to_string()
+        } else {
+            summary.join("; ")
+        }
     );
     let mut grants = Vec::new();
     let mut novelty = false;
@@ -255,7 +284,11 @@ pub fn run(ctx: &ToolContext, args: &serde_json::Value, cov: &Coverage) -> ToolO
         blocked: false,
         approval_denied: denied,
         cached: false,
-        diff: if diffs.is_empty() { None } else { Some(diffs.join("\n")) },
+        diff: if diffs.is_empty() {
+            None
+        } else {
+            Some(diffs.join("\n"))
+        },
     }
 }
 
@@ -300,7 +333,11 @@ mod tests {
             std::thread::sleep(Duration::from_millis(120));
             self.cur.fetch_sub(1, Ordering::SeqCst);
             self.calls.fetch_add(1, Ordering::SeqCst);
-            Ok(ShellOutput { status: 0, stdout: "ok".to_string(), ..Default::default() })
+            Ok(ShellOutput {
+                status: 0,
+                stdout: "ok".to_string(),
+                ..Default::default()
+            })
         }
     }
 
@@ -336,8 +373,16 @@ mod tests {
             {"tool": "run_command", "args": {"command": "x"}, "depends_on": ["nao_existe"]}
         ]));
         let out = run(&ctx, &args, &cov);
-        assert!(out.content.contains("id desconhecido: 'nao_existe'"), "{}", out.content);
-        assert_eq!(shell.calls.load(Ordering::SeqCst), 0, "nao podia ter rodado");
+        assert!(
+            out.content.contains("id desconhecido: 'nao_existe'"),
+            "{}",
+            out.content
+        );
+        assert_eq!(
+            shell.calls.load(Ordering::SeqCst),
+            0,
+            "nao podia ter rodado"
+        );
     }
 
     #[test]
@@ -392,7 +437,11 @@ mod tests {
         ]));
         let out = run(&ctx, &args, &cov);
         assert!(out.content.contains("2 onda(s)"), "{}", out.content);
-        assert!(out.content.contains("linha dois"), "o read nao viu o arquivo: {}", out.content);
+        assert!(
+            out.content.contains("linha dois"),
+            "o read nao viu o arquivo: {}",
+            out.content
+        );
         assert!(dir.join("notas.md").is_file());
     }
 
@@ -419,7 +468,11 @@ mod tests {
             {"tool": "batch", "args": {"calls": [{"tool": "list_files"}]}}
         ]));
         let out = run(&ctx, &args, &cov);
-        assert!(out.content.contains("batch aninhado recusado"), "{}", out.content);
+        assert!(
+            out.content.contains("batch aninhado recusado"),
+            "{}",
+            out.content
+        );
     }
 
     #[test]

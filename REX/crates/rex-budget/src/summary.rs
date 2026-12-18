@@ -198,7 +198,16 @@ pub fn structural_line(key: &QueryKey, ans: &QueryAnswer) -> Option<String> {
             .symbols
             .iter()
             .take(MAX_STRUCT)
-            .map(|s| format!("{} {} ({}-{})", s.kind, s.name, s.line, s.end_line))
+            .map(|s| {
+                format!(
+                    "{} {} ({}-{}){}",
+                    s.kind,
+                    s.name,
+                    s.line,
+                    s.end_line,
+                    role_of(s)
+                )
+            })
             .collect();
         out.push_str(&format!(" · {}", list.join(", ")));
         if total > MAX_STRUCT {
@@ -206,6 +215,24 @@ pub fn structural_line(key: &QueryKey, ans: &QueryAnswer) -> Option<String> {
         }
     }
     Some(clip(&out, MAX_STRUCT_CHARS))
+}
+
+/// Papel do simbolo no grafo, em texto curto (ADR-039).
+///
+/// Vazio quando o indice nao conhece chamada nenhuma para ele - o stub nao inventa
+/// papel. Ordem: quem ele chama, depois quem o usa.
+fn role_of(s: &rex_core::StructSym) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if s.calls_out > 0 {
+        parts.push(format!("chama {}", s.calls_out));
+    }
+    if s.called_by > 0 {
+        parts.push(format!("usado por {}", s.called_by));
+    }
+    if parts.is_empty() {
+        return String::new();
+    }
+    format!(" {}", parts.join(", "))
 }
 
 /// Traduz a releitura pos-compactacao em faixa de linhas (F7.20, ADR-037).
@@ -232,7 +259,9 @@ pub fn resolve_range(
     }
     // A faixa sai de `keys_of` (rex-core): a MESMA traducao que a antecipacao e a
     // consulta estrutural usam. Nada de reimplementar `offset`/`limit` aqui.
-    let key = rex_core::structure::keys_of(name, args).into_iter().next()?;
+    let key = rex_core::structure::keys_of(name, args)
+        .into_iter()
+        .next()?;
     Some(key.to_vec())
 }
 
@@ -326,7 +355,10 @@ mod tests {
         let args = serde_json::json!({"pattern": "retry_after", "path": "crates"});
         let lines = vec!["crates/x.rs:9: let retry_after = 5;".to_string()];
         let s = stub(Some(("search_text", &args)), 1234, &lines, &[]);
-        assert!(s.contains("[resultado compactado - 1234 chars liberados]"), "{s}");
+        assert!(
+            s.contains("[resultado compactado - 1234 chars liberados]"),
+            "{s}"
+        );
         assert!(s.contains("search_text("), "{s}");
         assert!(s.contains("pattern=\"retry_after\""), "{s}");
         assert!(s.contains("crates/x.rs:9:"), "{s}");
@@ -349,6 +381,8 @@ mod tests {
             line,
             end_line,
             clipped: false,
+            calls_out: 0,
+            called_by: 0,
         }
     }
 
@@ -377,16 +411,29 @@ mod tests {
     #[test]
     fn releitura_sem_limit_superior_vai_ate_o_fim() {
         let a = serde_json::json!({"path": "./src/x.rs"});
-        assert_eq!(resolve_range("read_file", &a, "read_file", &a), Some(vec![1, 0]));
+        assert_eq!(
+            resolve_range("read_file", &a, "read_file", &a),
+            Some(vec![1, 0])
+        );
         let com_offset = serde_json::json!({"path": "src/x.rs", "offset": 40, "limit": 25});
-        assert_eq!(resolve_range("read_file", &com_offset, "read_file", &com_offset), Some(vec![40, 64]));
+        assert_eq!(
+            resolve_range("read_file", &com_offset, "read_file", &com_offset),
+            Some(vec![40, 64])
+        );
     }
 
     #[test]
     fn estrutura_lista_os_simbolos_da_faixa_lida() {
-        let key = QueryKey { path: "src/x.rs".into(), from: 1, to: Some(40) };
+        let key = QueryKey {
+            path: "src/x.rs".into(),
+            from: 1,
+            to: Some(40),
+        };
         let ans = QueryAnswer {
-            symbols: vec![sym("retry_after", "function", 12, 30), sym("Caixa", "struct", 32, 40)],
+            symbols: vec![
+                sym("retry_after", "function", 12, 30),
+                sym("Caixa", "struct", 32, 40),
+            ],
             total_lines: 120,
             lang: "rust".into(),
         };
@@ -398,8 +445,16 @@ mod tests {
 
     #[test]
     fn faixa_sem_limite_superior_vai_ate_o_fim_do_arquivo() {
-        let key = QueryKey { path: "src/x.rs".into(), from: 1, to: None };
-        let ans = QueryAnswer { symbols: vec![], total_lines: 120, lang: "rust".into() };
+        let key = QueryKey {
+            path: "src/x.rs".into(),
+            from: 1,
+            to: None,
+        };
+        let ans = QueryAnswer {
+            symbols: vec![],
+            total_lines: 120,
+            lang: "rust".into(),
+        };
         let l = structural_line(&key, &ans).expect("tem linha");
         assert!(l.contains("linhas 1-120/120"), "{l}");
         // Sem simbolo: a linha existe (o arquivo e conhecido), mas nao inventa lista.
@@ -408,22 +463,42 @@ mod tests {
 
     #[test]
     fn arquivo_desconhecido_ou_faixa_alem_do_fim_nao_gera_linha() {
-        let key = QueryKey { path: "src/x.rs".into(), from: 1, to: None };
+        let key = QueryKey {
+            path: "src/x.rs".into(),
+            from: 1,
+            to: None,
+        };
         // `total_lines == 0` = indice nao conhece o arquivo.
         assert!(structural_line(&key, &QueryAnswer::default()).is_none());
         // Faixa comecando depois do fim: nada foi entregue.
-        let ans = QueryAnswer { symbols: vec![], total_lines: 10, lang: "rust".into() };
-        let depois = QueryKey { path: "src/x.rs".into(), from: 11, to: None };
+        let ans = QueryAnswer {
+            symbols: vec![],
+            total_lines: 10,
+            lang: "rust".into(),
+        };
+        let depois = QueryKey {
+            path: "src/x.rs".into(),
+            from: 11,
+            to: None,
+        };
         assert!(structural_line(&depois, &ans).is_none());
     }
 
     #[test]
     fn estrutura_respeita_o_teto_e_conta_o_resto() {
-        let key = QueryKey { path: "src/x.rs".into(), from: 1, to: None };
+        let key = QueryKey {
+            path: "src/x.rs".into(),
+            from: 1,
+            to: None,
+        };
         let symbols: Vec<_> = (0..(MAX_STRUCT + 3))
             .map(|i| sym(&format!("f{i}"), "function", i as u32 + 1, i as u32 + 2))
             .collect();
-        let ans = QueryAnswer { symbols, total_lines: 50, lang: "rust".into() };
+        let ans = QueryAnswer {
+            symbols,
+            total_lines: 50,
+            lang: "rust".into(),
+        };
         let l = structural_line(&key, &ans).unwrap();
         assert!(l.contains("(+3 outro(s))"), "{l}");
         assert!(l.chars().count() <= MAX_STRUCT_CHARS, "{l}");
@@ -442,5 +517,65 @@ mod tests {
         let pos_a = s.find("error[E0308]").expect("ancora no stub");
         assert!(pos_e < pos_a, "estrutura vem primeiro: {s}");
         assert!(s.contains("function foo (3-9)"), "{s}");
+    }
+
+    // --- papel do simbolo no grafo (ADR-039) -------------------------------
+
+    #[test]
+    fn estrutura_mostra_o_papel_do_simbolo() {
+        let key = QueryKey {
+            path: "src/x.rs".into(),
+            from: 1,
+            to: Some(40),
+        };
+        let ans = QueryAnswer {
+            symbols: vec![
+                rex_core::StructSym {
+                    name: "retry_after".into(),
+                    kind: "function".into(),
+                    line: 12,
+                    end_line: 30,
+                    clipped: false,
+                    calls_out: 2,
+                    called_by: 7,
+                },
+                sym("Caixa", "struct", 32, 40),
+            ],
+            total_lines: 120,
+            lang: "rust".into(),
+        };
+        let l = structural_line(&key, &ans).expect("tem linha estrutural");
+        assert!(
+            l.contains("function retry_after (12-30) chama 2, usado por 7"),
+            "{l}"
+        );
+        // Sem chamada conhecida, a linha continua como antes (nao inventa papel).
+        assert!(l.contains("struct Caixa (32-40)"), "{l}");
+        assert!(!l.contains("struct Caixa (32-40) chama"), "{l}");
+    }
+
+    #[test]
+    fn papel_so_com_um_lado_aparece() {
+        let key = QueryKey {
+            path: "src/x.rs".into(),
+            from: 1,
+            to: None,
+        };
+        let ans = QueryAnswer {
+            symbols: vec![rex_core::StructSym {
+                name: "api".into(),
+                kind: "function".into(),
+                line: 1,
+                end_line: 5,
+                clipped: false,
+                calls_out: 0,
+                called_by: 3,
+            }],
+            total_lines: 5,
+            lang: "rust".into(),
+        };
+        let l = structural_line(&key, &ans).unwrap();
+        assert!(l.contains("function api (1-5) usado por 3"), "{l}");
+        assert!(!l.contains("chama"), "zero de um lado nao vira texto: {l}");
     }
 }

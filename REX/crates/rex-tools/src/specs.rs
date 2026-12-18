@@ -220,14 +220,22 @@ mod tests {
             let props = s.parameters["properties"].as_object().expect("properties");
             for req in s.parameters["required"].as_array().unwrap() {
                 let k = req.as_str().unwrap();
-                assert!(props.contains_key(k), "{}: required '{}' nao existe", s.name, k);
+                assert!(
+                    props.contains_key(k),
+                    "{}: required '{}' nao existe",
+                    s.name,
+                    k
+                );
             }
         }
     }
 
     #[test]
     fn web_fetch_ensina_a_nao_usar_shell() {
-        let spec = tool_specs().into_iter().find(|s| s.name == "web_fetch").unwrap();
+        let spec = tool_specs()
+            .into_iter()
+            .find(|s| s.name == "web_fetch")
+            .unwrap();
         assert!(spec.description.contains("Use em vez de run_command"));
     }
 }

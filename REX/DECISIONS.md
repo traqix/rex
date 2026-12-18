@@ -1095,3 +1095,57 @@ intacto; releitura de topo continua funcionando) e 3 e2e em `reread_batch_e2e` (
 dentro do `batch` chega ampliado e traz a linha 11; item com `depends_on` não é ampliado; faixa
 que já cobre o símbolo não é reescrita) — **386 no workspace, 44 binários de teste, 0 falhas, 0
 warnings** (era 378).
+
+## ADR-039 — Compactação ancorada no `RefGraph`: o papel do símbolo no stub (F7.22)
+
+**Contexto.** A âncora estrutural do ADR-036 diz *o que* estava na faixa lida:
+`function retry_after (12-30)`. Isso já é muito melhor que nada, mas responde só
+"o quê" e "onde". Quem lê o stub não sabe **quanto aquilo importa**: uma função
+folha que ninguém chama e uma função-hub usada por vinte arquivos aparecem com a
+mesma cara — e a decisão de reler (ou de mexer) é justamente sobre isso. O
+`RefGraph` do ADR-020 já responde `callees` e `referencers` em memória; a
+informação existia e o resumo a jogava fora.
+
+**Decisão.** O stub passa a carregar o **papel** de cada símbolo, vindo do grafo:
+
+```
+estrutura: src/x.rs linhas 1-40/120 · function retry_after (12-30) chama 3, usado por 7
+```
+
+1. **De onde sai.** `rex_index::structure::answer_with(index, graph, key)` preenche
+   `StructSym::calls_out` (quantos símbolos distintos do projeto o corpo dele chama
+   — `RefGraph::callees`) e `StructSym::called_by` (quantos sites o referenciam —
+   `RefGraph::referencers`). `answer(index, key)` continua existindo e devolve os
+   dois em zero (equivalente a `RefGraph::default()`): quem não tem o grafo não
+   ganha papel, em vez de ganhar papel errado.
+2. **Texto é do `rex-budget`.** `summary::role_of` formata: primeiro quem ele chama,
+   depois quem o usa; **zero em ambos → string vazia** (nada é impresso). O
+   símbolo isolado continua saindo exatamente como antes — sem parêntese, sem
+   "0 chamada", sem ruído. É a regra do ADR-021: o stub não inventa.
+3. **O grafo não é reconstruído a cada compactação.** `IndexHandle::read_graph`
+   constrói o `RefGraph` sob demanda e o reaproveita enquanto a **geração** do
+   índice não muda (`graph_for: Option<u64>`). Um turno compacta dezenas de vezes
+   contra o mesmo índice; antes cada consulta pagaria um `RefGraph::build` linear
+   sobre todas as referências guardadas.
+4. **O lado do agente** é `SupportedStructure`, que já existia: passou a usar
+   `read_graph` em vez de `read`, então o mesmo handle serve índice e grafo sob o
+   mesmo lock, e o `Agent` continua sem saber que existe grafo (a trait
+   `CompactStructure` não mudou).
+5. **Nada de nova travessia de disco.** O papel vem do índice em memória: arquivo
+   indexado antes do turno ganha papel; arquivo criado *no* turno pode sair sem —
+   mesma política registrada no ADR-036.
+
+**Consequência.** `StructSym` ganhou `calls_out`/`called_by` (campos públicos,
+preenchidos só pelo índice — o resto do código os lê); `RefGraph::role(&self, name) -> (u32, u32)` expõe o
+par de uma vez; `IndexHandle::read_graph` é a leitura recomendada para quem precisa
+de índice + grafo; `rex-budget` **não** passou a depender de `rex-index` (recebe
+números, formata). O `MAX_STRUCT_CHARS` (240) e o teto de 4 símbolos do stub
+continuam valendo: o papel entra no mesmo orçamento da linha estrutural e o corte
+é o mesmo `clip`.
+
+**Não feito (de propósito).** Não se imprime *quem* chama (nomes): em hub com 20
+referências a linha estouraria o teto por causa de um símbolo e os outros três
+sairiam do resumo. Número + o `IMPACTO` que já vai em `messages[0]` (ADR-020)
+cobrem o caso.
+
+**Testes: 5 unit + 3 e2e (`role_stub_e2e`). Total no workspace: 394 passed, 0 failed.**

@@ -29,12 +29,18 @@ fn indice_le_js_com_ast_e_nao_com_lexico() {
 
     let idx = rex_index::Index::build(&dir).unwrap();
     assert_eq!(idx.stats.source_files, 1);
-    assert_eq!(idx.stats.ast_files, 1, "o .js valido foi parseado pelo tree-sitter");
+    assert_eq!(
+        idx.stats.ast_files, 1,
+        "o .js valido foi parseado pelo tree-sitter"
+    );
 
     let file = idx.file("src/app.js").expect("indexado");
     assert!(file.ast, "a entrada marca AST");
-    let nomes: Vec<(&str, rex_index::SymbolKind)> =
-        file.symbols.iter().map(|s| (s.name.as_str(), s.kind)).collect();
+    let nomes: Vec<(&str, rex_index::SymbolKind)> = file
+        .symbols
+        .iter()
+        .map(|s| (s.name.as_str(), s.kind))
+        .collect();
     assert_eq!(
         nomes,
         vec![
@@ -46,7 +52,11 @@ fn indice_le_js_com_ast_e_nao_com_lexico() {
         "sem `falsa` (comentario) e sem `dentro` (aninhada): {nomes:?}"
     );
     let soma = &file.symbols[0];
-    assert_eq!((soma.line, soma.end_line), (2, 4), "linhas vem do AST: {soma:?}");
+    assert_eq!(
+        (soma.line, soma.end_line),
+        (2, 4),
+        "linhas vem do AST: {soma:?}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -62,8 +72,11 @@ fn typescript_ve_interface_tipo_e_enum() {
     let idx = rex_index::Index::build(&dir).unwrap();
     assert_eq!(idx.stats.ast_files, 1);
     let file = idx.file("src/tipos.ts").unwrap();
-    let nomes: Vec<(&str, rex_index::SymbolKind)> =
-        file.symbols.iter().map(|s| (s.name.as_str(), s.kind)).collect();
+    let nomes: Vec<(&str, rex_index::SymbolKind)> = file
+        .symbols
+        .iter()
+        .map(|s| (s.name.as_str(), s.kind))
+        .collect();
     assert_eq!(
         nomes,
         vec![
@@ -85,7 +98,11 @@ fn js_quebrado_cai_no_lexico_sem_perder_o_arquivo() {
 
     let idx = rex_index::Index::build(&dir).unwrap();
     assert_eq!(idx.stats.source_files, 2, "os dois arquivos entram");
-    assert_eq!(idx.stats.ast_files, 1, "so o valido teve AST: {:?}", idx.stats);
+    assert_eq!(
+        idx.stats.ast_files, 1,
+        "so o valido teve AST: {:?}",
+        idx.stats
+    );
     let quebrado = idx.file("src/quebrado.js").unwrap();
     assert!(!quebrado.ast, "marcado como lexico");
     assert!(!quebrado.symbols.is_empty(), "o lexico ainda acha o que da");
@@ -119,14 +136,21 @@ fn referencias_do_js_saem_do_ast_e_alimentam_o_impacto() {
     );
     let m = graph.impact("Molde", 1);
     let arquivos_m: Vec<&str> = m.files.iter().map(|f| f.path.as_str()).collect();
-    assert!(arquivos_m.contains(&"src/app.js"), "`new Molde()` e' uso: {arquivos_m:?}");
+    assert!(
+        arquivos_m.contains(&"src/app.js"),
+        "`new Molde()` e' uso: {arquivos_m:?}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn ast_do_js_atravessa_o_cache_em_disco() {
     let dir = temp("cache");
-    std::fs::write(dir.join("src/app.js"), "function a() {}\nconst b = () => 1;\n").unwrap();
+    std::fs::write(
+        dir.join("src/app.js"),
+        "function a() {}\nconst b = () => 1;\n",
+    )
+    .unwrap();
 
     let (idx, d1, cache) = rex_index::Index::build_with_cache(&dir, None);
     assert_eq!(d1.parsed, 1);

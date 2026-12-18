@@ -144,13 +144,19 @@ pub fn diagnose_with(cfg: &RexConfig, loader: &dyn Fn(&[&str]) -> Option<String>
         ),
         Level::Ok,
     ));
-    checks.push(Check::new(
-        "ambiente",
-        "workspace",
-        cfg.workspace.display().to_string(),
-        if cfg.workspace.is_dir() { Level::Ok } else { Level::Fail },
-    )
-    .hint("--root DIR aponta para o projeto que o chassi deve inspecionar"));
+    checks.push(
+        Check::new(
+            "ambiente",
+            "workspace",
+            cfg.workspace.display().to_string(),
+            if cfg.workspace.is_dir() {
+                Level::Ok
+            } else {
+                Level::Fail
+            },
+        )
+        .hint("--root DIR aponta para o projeto que o chassi deve inspecionar"),
+    );
 
     // --- modelo -------------------------------------------------------------
     match loader(&["REX_API_KEY", "OPENROUTER_API_KEY"]).filter(|v| !v.trim().is_empty()) {
@@ -160,7 +166,12 @@ pub fn diagnose_with(cfg: &RexConfig, loader: &dyn Fn(&[&str]) -> Option<String>
             } else {
                 "OPENROUTER_API_KEY"
             };
-            checks.push(Check::new("modelo", "api_key", format!("{} ({from})", mask(&key)), Level::Ok));
+            checks.push(Check::new(
+                "modelo",
+                "api_key",
+                format!("{} ({from})", mask(&key)),
+                Level::Ok,
+            ));
         }
         None => checks.push(
             Check::new("modelo", "api_key", "ausente", Level::Fail).hint(
@@ -168,7 +179,12 @@ pub fn diagnose_with(cfg: &RexConfig, loader: &dyn Fn(&[&str]) -> Option<String>
             ),
         ),
     }
-    checks.push(Check::new("modelo", "modelo", cfg.model.clone(), Level::Info));
+    checks.push(Check::new(
+        "modelo",
+        "modelo",
+        cfg.model.clone(),
+        Level::Info,
+    ));
 
     // --- indice -------------------------------------------------------------
     let handle = rex_index::IndexHandle::new(&cfg.workspace);
@@ -181,11 +197,16 @@ pub fn diagnose_with(cfg: &RexConfig, loader: &dyn Fn(&[&str]) -> Option<String>
             "{} arquivo(s), {} fonte(s), {} simbolo(s), {} referencia(s)",
             stats.files, stats.source_files, stats.symbols, stats.refs
         ),
-        if stats.source_files > 0 { Level::Ok } else { Level::Warn },
+        if stats.source_files > 0 {
+            Level::Ok
+        } else {
+            Level::Warn
+        },
     );
     // A dica so aparece quando ha o que fazer: indice saudavel nao pede acao.
     if stats.source_files == 0 {
-        arquivos = arquivos.hint("sem arquivo-fonte reconhecido: confira se --root e a raiz do projeto");
+        arquivos =
+            arquivos.hint("sem arquivo-fonte reconhecido: confira se --root e a raiz do projeto");
     }
     checks.push(arquivos);
     checks.push(Check::new(
@@ -233,7 +254,12 @@ pub fn diagnose_with(cfg: &RexConfig, loader: &dyn Fn(&[&str]) -> Option<String>
     });
     per.sort_by_key(|(l, _, _)| l.name());
     if per.is_empty() {
-        checks.push(Check::new("indice", "ast", "nenhuma linguagem-fonte", Level::Warn));
+        checks.push(Check::new(
+            "indice",
+            "ast",
+            "nenhuma linguagem-fonte",
+            Level::Warn,
+        ));
     }
     for (lang, total, ast) in per {
         let level = if ast == total { Level::Ok } else { Level::Warn };
@@ -258,7 +284,11 @@ pub fn diagnose_with(cfg: &RexConfig, loader: &dyn Fn(&[&str]) -> Option<String>
     checks.push(Check::new(
         "chassi",
         "shell",
-        if cfg.persistent_shell { "persistente" } else { "processo por comando" },
+        if cfg.persistent_shell {
+            "persistente"
+        } else {
+            "processo por comando"
+        },
         Level::Info,
     ));
     checks.push(Check::new(
@@ -270,7 +300,11 @@ pub fn diagnose_with(cfg: &RexConfig, loader: &dyn Fn(&[&str]) -> Option<String>
     checks.push(Check::new(
         "chassi",
         "historico",
-        if cfg.sessions_enabled { "ligado" } else { "desligado" },
+        if cfg.sessions_enabled {
+            "ligado"
+        } else {
+            "desligado"
+        },
         Level::Info,
     ));
     checks.push(Check::new(
@@ -301,13 +335,22 @@ pub fn diagnose_with(cfg: &RexConfig, loader: &dyn Fn(&[&str]) -> Option<String>
     checks.push(Check::new(
         "sessoes",
         "gravadas",
-        format!("{} em {}", sessions.len(), rex_session::Session::dir(&cfg.workspace).display()),
+        format!(
+            "{} em {}",
+            sessions.len(),
+            rex_session::Session::dir(&cfg.workspace).display()
+        ),
         Level::Info,
     ));
 
     let fails = checks.iter().filter(|c| c.level == Level::Fail).count();
     let warns = checks.iter().filter(|c| c.level == Level::Warn).count();
-    Doctor { checks, healthy: fails == 0, fails, warns }
+    Doctor {
+        checks,
+        healthy: fails == 0,
+        fails,
+        warns,
+    }
 }
 
 /// Diagnostico com o ambiente real do processo (o que a CLI usa).
@@ -369,7 +412,10 @@ mod tests {
             .find(|c| c.name == "api_key")
             .expect("linha da chave");
         assert_eq!(c.level, Level::Fail);
-        assert!(c.hint.as_deref().unwrap_or("").contains("REX_API_KEY"), "{c:?}");
+        assert!(
+            c.hint.as_deref().unwrap_or("").contains("REX_API_KEY"),
+            "{c:?}"
+        );
     }
 
     #[test]
@@ -382,7 +428,11 @@ mod tests {
         let c = d.checks.iter().find(|c| c.name == "api_key").unwrap();
         assert!(!c.value.contains("0123456789abcdef"), "{}", c.value);
         assert!(c.value.contains("(25 chars)"), "{}", c.value);
-    assert!(c.value.contains("REX_API_KEY"), "esperava a origem: {}", c.value);
+        assert!(
+            c.value.contains("REX_API_KEY"),
+            "esperava a origem: {}",
+            c.value
+        );
     }
 
     #[test]
@@ -402,10 +452,18 @@ mod tests {
         std::fs::write(dir.join("b.py"), "def gama():\n    return 1\n").unwrap();
         let cfg = RexConfig::new(&dir);
         let d = diagnose_with(&cfg, &com_chave("sk-or-v1-0123456789abcdef"));
-        let rust = d.checks.iter().find(|c| c.name == "ast.rust").expect("linha do rust");
+        let rust = d
+            .checks
+            .iter()
+            .find(|c| c.name == "ast.rust")
+            .expect("linha do rust");
         assert_eq!(rust.value, "1/1");
         assert_eq!(rust.level, Level::Ok);
-        let py = d.checks.iter().find(|c| c.name == "ast.python").expect("linha do python");
+        let py = d
+            .checks
+            .iter()
+            .find(|c| c.name == "ast.python")
+            .expect("linha do python");
         assert_eq!(py.value, "1/1");
     }
 

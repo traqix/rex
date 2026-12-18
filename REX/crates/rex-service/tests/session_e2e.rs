@@ -49,7 +49,10 @@ impl LlmClient for Grava {
         Ok(LlmResponse {
             content: "anotado".into(),
             tool_calls: vec![],
-            usage: Usage { prompt_tokens: 10, completion_tokens: 5 },
+            usage: Usage {
+                prompt_tokens: 10,
+                completion_tokens: 5,
+            },
         })
     }
 }
@@ -83,9 +86,13 @@ fn turno_grava_sessao_e_o_seguinte_recebe_a_retomada() {
     let path = rex_session::Session::path_of(&dir, &sid);
     assert!(path.exists(), "arquivo da sessao: {path:?}");
     let linhas = rex_session::read(&path);
-    assert!(linhas.iter().any(|l| matches!(l, rex_session::Line::User { text } if text == "leia a.rs")));
+    assert!(linhas
+        .iter()
+        .any(|l| matches!(l, rex_session::Line::User { text } if text == "leia a.rs")));
     assert!(linhas.iter().any(|l| matches!(l, rex_session::Line::Tool { name, target, .. } if name == "read_file" && target.as_deref() == Some("a.rs"))));
-    assert!(linhas.iter().any(|l| matches!(l, rex_session::Line::Stop { reason, .. } if reason == "completed")));
+    assert!(linhas
+        .iter()
+        .any(|l| matches!(l, rex_session::Line::Stop { reason, .. } if reason == "completed")));
 
     // Turno 2: o prompt tem de carregar o resumo do turno 1.
     let vistos = Arc::new(Mutex::new(Vec::new()));
@@ -93,7 +100,9 @@ fn turno_grava_sessao_e_o_seguinte_recebe_a_retomada() {
     let svc2 = TurnService::new(
         cfg,
         Arc::new(move || -> Box<dyn LlmClient> {
-            Box::new(Grava { vistos: Arc::clone(&bag) })
+            Box::new(Grava {
+                vistos: Arc::clone(&bag),
+            })
         }),
         Arc::new(FakeShell::ok("ok")),
     );
@@ -105,9 +114,15 @@ fn turno_grava_sessao_e_o_seguinte_recebe_a_retomada() {
     let p = prompts.first().expect("uma chamada ao modelo");
     assert!(p.contains("HISTORICO DA SESSAO"), "{p}");
     assert!(p.contains("leia a.rs"), "o pedido anterior volta: {p}");
-    assert!(p.contains("li a.rs e ele tem hello"), "a resposta anterior volta: {p}");
+    assert!(
+        p.contains("li a.rs e ele tem hello"),
+        "a resposta anterior volta: {p}"
+    );
     // Retomada e resumo: resultado de ferramenta NAO volta (o disco mudou).
-    assert!(!p.contains("[read_file]"), "resultado de ferramenta nao entra: {p}");
+    assert!(
+        !p.contains("[read_file]"),
+        "resultado de ferramenta nao entra: {p}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -133,7 +148,9 @@ fn sessao_nova_nao_herda_a_anterior() {
     let svc2 = TurnService::new(
         cfg,
         Arc::new(move || -> Box<dyn LlmClient> {
-            Box::new(Grava { vistos: Arc::clone(&bag) })
+            Box::new(Grava {
+                vistos: Arc::clone(&bag),
+            })
         }),
         Arc::new(FakeShell::ok("ok")),
     );
@@ -143,7 +160,11 @@ fn sessao_nova_nao_herda_a_anterior() {
     assert_eq!(r2.metrics.resumed_chars, 0, "sessao nova nao tem historico");
 
     let prompts = vistos.lock().unwrap();
-    assert!(!prompts[0].contains("HISTORICO DA SESSAO"), "{}", prompts[0]);
+    assert!(
+        !prompts[0].contains("HISTORICO DA SESSAO"),
+        "{}",
+        prompts[0]
+    );
     assert!(!prompts[0].contains("sessao antiga"), "{}", prompts[0]);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -196,7 +217,10 @@ fn cancelamento_tambem_fecha_o_turno_no_historico() {
                     name: "list_files".into(),
                     args: serde_json::json!({"path": "."}),
                 }],
-                usage: Usage { prompt_tokens: 1, completion_tokens: 1 },
+                usage: Usage {
+                    prompt_tokens: 1,
+                    completion_tokens: 1,
+                },
             })
         }
     }
@@ -204,7 +228,10 @@ fn cancelamento_tambem_fecha_o_turno_no_historico() {
     let svc = TurnService::new(
         cfg,
         Arc::new(move || -> Box<dyn LlmClient> {
-            Box::new(Cancela { flag: Arc::clone(&f), n: std::sync::atomic::AtomicUsize::new(0) })
+            Box::new(Cancela {
+                flag: Arc::clone(&f),
+                n: std::sync::atomic::AtomicUsize::new(0),
+            })
         }),
         Arc::new(FakeShell::ok("ok")),
     )

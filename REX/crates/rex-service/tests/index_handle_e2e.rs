@@ -23,15 +23,21 @@ fn workspace(nome: &str) -> std::path::PathBuf {
 }
 
 /// Um dois-turnos: cada turno pede so a resposta (sem ferramenta).
-fn dois_turnos(cfg: &RexConfig, handle: Arc<IndexHandle>) -> (rex_agent::Metrics, rex_agent::Metrics) {
+fn dois_turnos(
+    cfg: &RexConfig,
+    handle: Arc<IndexHandle>,
+) -> (rex_agent::Metrics, rex_agent::Metrics) {
     let tools = ToolContext::new(
         cfg.clone(),
         rex_web::default_fetcher(),
         Arc::new(FakeShell::ok("ok")),
     );
-    let script = vec![ScriptedLlm::answer("turno 1"), ScriptedLlm::answer("turno 2")];
-    let mut agent = Agent::new(cfg.clone(), Box::new(ScriptedLlm::new(script)), tools)
-        .with_index(handle);
+    let script = vec![
+        ScriptedLlm::answer("turno 1"),
+        ScriptedLlm::answer("turno 2"),
+    ];
+    let mut agent =
+        Agent::new(cfg.clone(), Box::new(ScriptedLlm::new(script)), tools).with_index(handle);
     let m1 = agent.run_turn("explique alpha").unwrap().metrics;
     let m2 = agent.run_turn("explique beta").unwrap().metrics;
     (m1, m2)
@@ -82,7 +88,11 @@ fn cache_em_disco_vale_entre_sessoes() {
     // Sessao 2: processo novo, cache em disco -> zero leitura de fonte.
     let handle = Arc::new(IndexHandle::new(&dir));
     let (m1, _) = dois_turnos(&cfg, handle);
-    assert_eq!(m1.index_parsed, 0, "sessao nova reaproveita o cache: {:?}", m1);
+    assert_eq!(
+        m1.index_parsed, 0,
+        "sessao nova reaproveita o cache: {:?}",
+        m1
+    );
     assert_eq!(m1.index_reused, 1, "{:?}", m1);
     let _ = std::fs::remove_dir_all(&dir);
 }

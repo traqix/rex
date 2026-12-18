@@ -27,13 +27,23 @@ impl Intent {
 }
 
 const CREATE_VERBS: [&str; 12] = [
-    "crie", "criar", "cria", "escreva", "escrever", "gere", "gerar", "novo", "nova",
-    "adicione", "adicionar", "implemente",
+    "crie",
+    "criar",
+    "cria",
+    "escreva",
+    "escrever",
+    "gere",
+    "gerar",
+    "novo",
+    "nova",
+    "adicione",
+    "adicionar",
+    "implemente",
 ];
 
 const EDIT_VERBS: [&str; 12] = [
-    "edite", "editar", "corrija", "corrigir", "altere", "alterar", "mude", "mudar",
-    "ajuste", "ajustar", "refatore", "conserte",
+    "edite", "editar", "corrija", "corrigir", "altere", "alterar", "mude", "mudar", "ajuste",
+    "ajustar", "refatore", "conserte",
 ];
 
 /// Plano pronto para entrar em `messages[0]`.
@@ -115,9 +125,7 @@ pub fn plan_action(cfg: &RexConfig, query: &str) -> ActionPlan {
         out.push_str(" 3. os passos sao independentes: mande-os numa unica chamada `batch`\n");
     }
     if exists && matches!(intent, Intent::Edit) {
-        out.push_str(
-            "    o alvo ja esta no contexto antecipado - nao chame read_file para ele\n",
-        );
+        out.push_str("    o alvo ja esta no contexto antecipado - nao chame read_file para ele\n");
     }
 
     ActionPlan {
@@ -150,7 +158,11 @@ pub fn detect_intent(query: &str) -> Option<Intent> {
 /// Primeiro token do pedido com cara de caminho de arquivo.
 fn target_from(query: &str, root: &Path) -> Option<String> {
     for raw in query.split(|c: char| {
-        c.is_whitespace() || matches!(c, ',' | ';' | ':' | '(' | ')' | '[' | ']' | '"' | '\'' | '`')
+        c.is_whitespace()
+            || matches!(
+                c,
+                ',' | ';' | ':' | '(' | ')' | '[' | ']' | '"' | '\'' | '`'
+            )
     }) {
         let t = raw.trim_matches(|c: char| matches!(c, '.' | '!' | '?' | '*'));
         if t.is_empty() || t.contains("://") || t.starts_with('/') {
@@ -266,7 +278,11 @@ mod tests {
         let cfg = RexConfig::new(&dir);
         let plan = plan_action(&cfg, "escreva lib.rs");
         assert!(plan.text.contains("cargo test"), "{}", plan.text);
-        assert!(plan.steps.iter().any(|s| s.contains("cargo test")), "{:?}", plan.steps);
+        assert!(
+            plan.steps.iter().any(|s| s.contains("cargo test")),
+            "{:?}",
+            plan.steps
+        );
         assert!(plan.text.contains("batch"), "{}", plan.text);
 
         let py = ws("pytest");
@@ -282,7 +298,11 @@ mod tests {
         std::fs::write(go.join("go.mod"), "module exemplo\n").unwrap();
         let plan = plan_action(&RexConfig::new(&go), "crie main.go");
         assert!(plan.text.contains("go test ./..."), "{}", plan.text);
-        assert!(plan.steps.iter().any(|s| s.contains("go test")), "{:?}", plan.steps);
+        assert!(
+            plan.steps.iter().any(|s| s.contains("go test")),
+            "{:?}",
+            plan.steps
+        );
 
         let mvn = ws("maven");
         std::fs::write(mvn.join("pom.xml"), "<project/>\n").unwrap();
@@ -290,8 +310,7 @@ mod tests {
         assert!(plan.text.contains("mvn -q test"), "{}", plan.text);
 
         let gradle = ws("gradle");
-        std::fs::write(gradle.join("build.gradle.kts"), "")
-            .unwrap();
+        std::fs::write(gradle.join("build.gradle.kts"), "").unwrap();
         let plan = plan_action(&RexConfig::new(&gradle), "crie App.kt");
         assert!(plan.text.contains("gradle test"), "{}", plan.text);
     }

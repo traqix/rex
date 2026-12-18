@@ -46,7 +46,11 @@ struct PedeDestrutivo {
 impl LlmClient for PedeDestrutivo {
     fn complete(&self, req: &LlmRequest) -> rex_core::RexResult<LlmResponse> {
         self.vistos.lock().unwrap().push(
-            req.messages.iter().map(|m| m.content.clone()).collect::<Vec<_>>().join("\n"),
+            req.messages
+                .iter()
+                .map(|m| m.content.clone())
+                .collect::<Vec<_>>()
+                .join("\n"),
         );
         if self.chamadas.fetch_add(1, Ordering::SeqCst) == 0 {
             return Ok(LlmResponse {
@@ -56,13 +60,19 @@ impl LlmClient for PedeDestrutivo {
                     name: "run_command".into(),
                     args: serde_json::json!({"command": self.comando}),
                 }],
-                usage: Usage { prompt_tokens: 10, completion_tokens: 5 },
+                usage: Usage {
+                    prompt_tokens: 10,
+                    completion_tokens: 5,
+                },
             });
         }
         Ok(LlmResponse {
             content: "encerrei".into(),
             tool_calls: vec![],
-            usage: Usage { prompt_tokens: 5, completion_tokens: 2 },
+            usage: Usage {
+                prompt_tokens: 5,
+                completion_tokens: 2,
+            },
         })
     }
 }
@@ -90,7 +100,11 @@ struct PedeEscrita {
 impl LlmClient for PedeEscrita {
     fn complete(&self, req: &LlmRequest) -> rex_core::RexResult<LlmResponse> {
         self.vistos.lock().unwrap().push(
-            req.messages.iter().map(|m| m.content.clone()).collect::<Vec<_>>().join("\n"),
+            req.messages
+                .iter()
+                .map(|m| m.content.clone())
+                .collect::<Vec<_>>()
+                .join("\n"),
         );
         if self.chamadas.fetch_add(1, Ordering::SeqCst) == 0 {
             return Ok(LlmResponse {
@@ -100,13 +114,19 @@ impl LlmClient for PedeEscrita {
                     name: self.tool.clone(),
                     args: self.args.clone(),
                 }],
-                usage: Usage { prompt_tokens: 10, completion_tokens: 5 },
+                usage: Usage {
+                    prompt_tokens: 10,
+                    completion_tokens: 5,
+                },
             });
         }
         Ok(LlmResponse {
             content: "encerrei".into(),
             tool_calls: vec![],
-            usage: Usage { prompt_tokens: 5, completion_tokens: 2 },
+            usage: Usage {
+                prompt_tokens: 5,
+                completion_tokens: 2,
+            },
         })
     }
 }
@@ -142,15 +162,25 @@ fn ninguem_responde_no_prazo_nega_e_informa_o_modelo() {
     // Default: ApprovalMode::Destructive. A janela existe (mesa), mas ninguem responde:
     // o prazo de espera e encurtado para zero, que e o mesmo que "sem janela".
     let cfg = RexConfig::new(&dir);
-    let svc = TurnService::new(cfg, fonte_destrutiva(Arc::clone(&vistos), "rm -rf build"), shell.clone());
+    let svc = TurnService::new(
+        cfg,
+        fonte_destrutiva(Arc::clone(&vistos), "rm -rf build"),
+        shell.clone(),
+    );
     svc.approval().set_timeout(std::time::Duration::ZERO);
 
     let report = svc.run_turn("apague build", |_| {}).expect("turno");
-    assert_eq!(shell.calls.load(Ordering::SeqCst), 0, "o shell nao podia ser executado");
+    assert_eq!(
+        shell.calls.load(Ordering::SeqCst),
+        0,
+        "o shell nao podia ser executado"
+    );
     assert_eq!(report.stop.as_str(), "completed");
     let prompts = vistos.lock().unwrap();
     assert!(
-        prompts.iter().any(|p| p.contains("APROVACAO NEGADA") || p.contains("APROVACAO NECESSARIA")),
+        prompts
+            .iter()
+            .any(|p| p.contains("APROVACAO NEGADA") || p.contains("APROVACAO NECESSARIA")),
         "o modelo devia ver que faltou aprovacao: {:?}",
         prompts
     );
@@ -174,7 +204,13 @@ fn permitir_na_janela_deixa_o_comando_rodar() {
     let svc_reply = svc.clone();
     let report = svc
         .run_turn("apague build", move |ev| {
-            if let TurnEvent::ApprovalRequested { id, what, summary, detail } = ev {
+            if let TurnEvent::ApprovalRequested {
+                id,
+                what,
+                summary,
+                detail,
+            } = ev
+            {
                 assert_eq!(what, "command");
                 assert!(summary.contains("rm recursivo"), "{summary}");
                 assert!(detail.contains("rm -rf build"), "{detail}");
@@ -183,8 +219,16 @@ fn permitir_na_janela_deixa_o_comando_rodar() {
             }
         })
         .expect("turno");
-    assert_eq!(pedidos.load(Ordering::SeqCst), 1, "a janela recebeu exatamente um pedido");
-    assert_eq!(shell.calls.load(Ordering::SeqCst), 1, "o comando aprovado rodou");
+    assert_eq!(
+        pedidos.load(Ordering::SeqCst),
+        1,
+        "a janela recebeu exatamente um pedido"
+    );
+    assert_eq!(
+        shell.calls.load(Ordering::SeqCst),
+        1,
+        "o comando aprovado rodou"
+    );
     assert_eq!(report.stop.as_str(), "completed");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -251,8 +295,16 @@ fn approval_off_desliga_o_gate_por_completo() {
             }
         })
         .expect("turno");
-    assert_eq!(pedidos.load(Ordering::SeqCst), 0, "modo off nunca pede aprovacao");
-    assert_eq!(shell.calls.load(Ordering::SeqCst), 1, "o comando roda direto");
+    assert_eq!(
+        pedidos.load(Ordering::SeqCst),
+        0,
+        "modo off nunca pede aprovacao"
+    );
+    assert_eq!(
+        shell.calls.load(Ordering::SeqCst),
+        1,
+        "o comando roda direto"
+    );
     assert_eq!(report.answer, "apagado");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -284,8 +336,14 @@ fn modo_always_pede_aprovacao_de_escrita_com_diff() {
     let svc_reply = svc.clone();
     let _ = svc
         .run_turn("crie notas.md", move |ev| {
-            if let TurnEvent::ApprovalRequested { id, what, detail, .. } = ev {
-                assert_eq!(what, "write_file", "o pedido diz qual ferramenta quer escrever");
+            if let TurnEvent::ApprovalRequested {
+                id, what, detail, ..
+            } = ev
+            {
+                assert_eq!(
+                    what, "write_file",
+                    "o pedido diz qual ferramenta quer escrever"
+                );
                 *bag.lock().unwrap() = detail.clone();
                 svc_reply.respond_approval(id, true);
             }
@@ -295,7 +353,10 @@ fn modo_always_pede_aprovacao_de_escrita_com_diff() {
     let d = detalhe.lock().unwrap();
     assert!(d.contains("notas.md"), "o pedido identifica o arquivo: {d}");
     assert!(d.contains("+linha nova"), "o pedido traz o diff: {d}");
-    assert!(dir.join("notas.md").exists(), "aprovado, o arquivo foi criado");
+    assert!(
+        dir.join("notas.md").exists(),
+        "aprovado, o arquivo foi criado"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -314,11 +375,17 @@ fn write_e_edit_devolvem_o_diff_no_resultado_ao_modelo() {
         Arc::new(FakeShell::ok("ok")),
     );
     let _ = svc.run_turn("crie notas.md", |_| {}).expect("turno 1");
-    assert_eq!(std::fs::read_to_string(dir.join("notas.md")).unwrap(), "a\nb\n");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("notas.md")).unwrap(),
+        "a\nb\n"
+    );
     {
         let prompts = vistos.lock().unwrap();
         let ultimo = prompts.last().expect("prompt do turno 1");
-        assert!(ultimo.contains("escrito notas.md"), "resultado da escrita: {ultimo}");
+        assert!(
+            ultimo.contains("escrito notas.md"),
+            "resultado da escrita: {ultimo}"
+        );
         assert!(ultimo.contains("+a"), "o diff traz a linha nova: {ultimo}");
     }
 
@@ -329,10 +396,16 @@ fn write_e_edit_devolvem_o_diff_no_resultado_ao_modelo() {
         Arc::new(FakeShell::ok("ok")),
     );
     let _ = svc2.run_turn("troque a por A", |_| {}).expect("turno 2");
-    assert_eq!(std::fs::read_to_string(dir.join("notas.md")).unwrap(), "A\nb\n");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("notas.md")).unwrap(),
+        "A\nb\n"
+    );
     let prompts = vistos.lock().unwrap();
     let ultimo = prompts.last().expect("prompt do turno 2");
-    assert!(ultimo.contains("-a"), "o diff traz a linha removida: {ultimo}");
+    assert!(
+        ultimo.contains("-a"),
+        "o diff traz a linha removida: {ultimo}"
+    );
     assert!(ultimo.contains("+A"), "o diff traz a linha nova: {ultimo}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -363,7 +436,11 @@ fn cancelar_nega_pedidos_pendentes_em_vez_de_esperar_o_prazo() {
             }
         })
         .expect("turno");
-    assert_eq!(shell.calls.load(Ordering::SeqCst), 0, "cancelado nao executa");
+    assert_eq!(
+        shell.calls.load(Ordering::SeqCst),
+        0,
+        "cancelado nao executa"
+    );
     assert!(!svc.is_running(), "o turno soltou a thread");
     let _ = std::fs::remove_dir_all(&dir);
 }

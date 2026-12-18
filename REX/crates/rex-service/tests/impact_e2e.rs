@@ -47,8 +47,14 @@ fn workspace(nome: &str) -> std::path::PathBuf {
 
 fn rodar(dir: &std::path::Path, query: &str) -> (rex_agent::Metrics, Vec<String>, StopReason) {
     let cfg = RexConfig::new(dir);
-    let llm = Arc::new(Captura { prompts: Mutex::new(Vec::new()) });
-    let tools = ToolContext::new(cfg.clone(), rex_web::default_fetcher(), Arc::new(FakeShell::ok("ok")));
+    let llm = Arc::new(Captura {
+        prompts: Mutex::new(Vec::new()),
+    });
+    let tools = ToolContext::new(
+        cfg.clone(),
+        rex_web::default_fetcher(),
+        Arc::new(FakeShell::ok("ok")),
+    );
     let mut agent = Agent::new(cfg, Box::new(Sharing(Arc::clone(&llm))), tools);
     let out = agent.run_turn(query).expect("turno roda");
     let prompts = llm.prompts.lock().unwrap().clone();
@@ -96,7 +102,11 @@ fn pedido_que_nomeia_simbolo_chega_com_quem_o_usa() {
 #[test]
 fn impacto_entra_antes_da_primeira_volta_sem_gastar_chamada() {
     let dir = workspace("sem-volta");
-    std::fs::write(dir.join("src/a.rs"), "pub fn calcular() -> i32 {\n    1\n}\n").unwrap();
+    std::fs::write(
+        dir.join("src/a.rs"),
+        "pub fn calcular() -> i32 {\n    1\n}\n",
+    )
+    .unwrap();
     std::fs::write(
         dir.join("src/b.rs"),
         "pub fn run() {\n    let _ = calcular();\n}\n",
@@ -106,7 +116,11 @@ fn impacto_entra_antes_da_primeira_volta_sem_gastar_chamada() {
     let (metrics, prompts, _stop) = rodar(&dir, "mostre calcular");
 
     // Uma unica chamada: o impacto veio de graca junto do prompt.
-    assert_eq!(prompts.len(), 1, "nao devia gastar volta para descobrir o impacto");
+    assert_eq!(
+        prompts.len(),
+        1,
+        "nao devia gastar volta para descobrir o impacto"
+    );
     assert_eq!(metrics.tool_calls, 0);
     assert!(prompts[0].contains("src/b.rs"), "{}", prompts[0]);
     let _ = std::fs::remove_dir_all(&dir);
@@ -121,9 +135,16 @@ fn indice_vivo_reflete_impacto_novo_depois_de_editar_com_vigia() {
     handle.refresh();
 
     let cfg = RexConfig::new(&dir);
-    let llm = Arc::new(Captura { prompts: Mutex::new(Vec::new()) });
-    let tools = ToolContext::new(cfg.clone(), rex_web::default_fetcher(), Arc::new(FakeShell::ok("ok")));
-    let mut agent = Agent::new(cfg, Box::new(Sharing(Arc::clone(&llm))), tools).with_index(Arc::clone(&handle));
+    let llm = Arc::new(Captura {
+        prompts: Mutex::new(Vec::new()),
+    });
+    let tools = ToolContext::new(
+        cfg.clone(),
+        rex_web::default_fetcher(),
+        Arc::new(FakeShell::ok("ok")),
+    );
+    let mut agent =
+        Agent::new(cfg, Box::new(Sharing(Arc::clone(&llm))), tools).with_index(Arc::clone(&handle));
     let _ = agent.run_turn("mude o alvo").expect("turno roda");
     let antes = llm.prompts.lock().unwrap().clone();
     assert!(
@@ -134,11 +155,17 @@ fn indice_vivo_reflete_impacto_novo_depois_de_editar_com_vigia() {
     // Agora um arquivo novo passa a usar o simbolo.
     std::fs::write(dir.join("src/y.rs"), "pub fn chama() {\n    alvo();\n}\n").unwrap();
 
-    let llm2 = Arc::new(Captura { prompts: Mutex::new(Vec::new()) });
+    let llm2 = Arc::new(Captura {
+        prompts: Mutex::new(Vec::new()),
+    });
     let cfg2 = RexConfig::new(&dir);
-    let tools2 = ToolContext::new(cfg2.clone(), rex_web::default_fetcher(), Arc::new(FakeShell::ok("ok")));
-    let mut agent2 =
-        Agent::new(cfg2, Box::new(Sharing(Arc::clone(&llm2))), tools2).with_index(Arc::clone(&handle));
+    let tools2 = ToolContext::new(
+        cfg2.clone(),
+        rex_web::default_fetcher(),
+        Arc::new(FakeShell::ok("ok")),
+    );
+    let mut agent2 = Agent::new(cfg2, Box::new(Sharing(Arc::clone(&llm2))), tools2)
+        .with_index(Arc::clone(&handle));
     let out = agent2.run_turn("mude o alvo").expect("turno roda");
 
     let depois = llm2.prompts.lock().unwrap().clone();

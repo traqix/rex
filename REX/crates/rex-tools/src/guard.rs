@@ -109,8 +109,7 @@ fn check_segment(seg: &[String]) -> Option<String> {
     match verb {
         "rm" => {
             let recursive = args.iter().any(|f| {
-                f.starts_with('-') && !f.starts_with("--") && f.contains('r')
-                    || *f == "--recursive"
+                f.starts_with('-') && !f.starts_with("--") && f.contains('r') || *f == "--recursive"
             });
             let glob = args.iter().any(|t| *t == "~" || t.contains('*'));
             if recursive || glob {
@@ -161,7 +160,8 @@ fn check_segment(seg: &[String]) -> Option<String> {
         _ => {
             // `drop table` / `drop database` / `truncate table` em SQL solto.
             let joined = seg.join(" ");
-            if joined.starts_with("drop ") && (joined.contains("table") || joined.contains("database"))
+            if joined.starts_with("drop ")
+                && (joined.contains("table") || joined.contains("database"))
             {
                 return Some("DDL destrutivo (DROP)".to_string());
             }
@@ -264,7 +264,10 @@ mod tests {
         assert!(motivo("rm -fr /tmp/x").is_some());
         assert!(motivo("rm --recursive pasta").is_some());
         assert!(motivo("rm *.log").is_some());
-        assert!(motivo("rm -f arquivo.txt").is_none(), "apagar um arquivo nomeado nao pede");
+        assert!(
+            motivo("rm -f arquivo.txt").is_none(),
+            "apagar um arquivo nomeado nao pede"
+        );
     }
 
     #[test]
@@ -281,7 +284,10 @@ mod tests {
         assert!(motivo("git clean -fd").is_some());
         assert!(motivo("git push --force origin main").is_some());
         assert!(motivo("git push -f").is_some());
-        assert!(motivo("git push --force-with-lease").is_none(), "lease e mais seguro");
+        assert!(
+            motivo("git push --force-with-lease").is_none(),
+            "lease e mais seguro"
+        );
     }
 
     #[test]

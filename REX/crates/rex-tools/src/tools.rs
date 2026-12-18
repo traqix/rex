@@ -1,4 +1,4 @@
-﻿//! Handlers das ferramentas. Cada um devolve `ToolOutput`: texto + grants + sinais de
+//! Handlers das ferramentas. Cada um devolve `ToolOutput`: texto + grants + sinais de
 //! novidade/acao. Nenhum handler devolve `Err` (ADR-011).
 
 use std::path::Path;
@@ -23,7 +23,12 @@ const MAX_FILE_BYTES: u64 = 2_000_000;
 /// Ponto de entrada: despacha uma chamada do modelo.
 ///
 /// Erro de argumento/arquivo/rede vira texto em `ToolOutput.content`.
-pub fn dispatch(ctx: &ToolContext, name: &str, args: &serde_json::Value, cov: &Coverage) -> ToolOutput {
+pub fn dispatch(
+    ctx: &ToolContext,
+    name: &str,
+    args: &serde_json::Value,
+    cov: &Coverage,
+) -> ToolOutput {
     match name {
         "list_files" => list_files(ctx, args),
         "read_file" => read_file(ctx, args, cov),
@@ -94,7 +99,10 @@ fn list_files(ctx: &ToolContext, args: &serde_json::Value) -> ToolOutput {
             }
             count += 1;
             let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-            out.push_str(&format!("FILE {} ({size} bytes)\n", relative_path(ctx.root(), &path)));
+            out.push_str(&format!(
+                "FILE {} ({size} bytes)\n",
+                relative_path(ctx.root(), &path)
+            ));
             if count >= 400 {
                 out.push_str("[lista truncada em 400 arquivos]\n");
                 break;
@@ -126,22 +134,29 @@ fn read_file(ctx: &ToolContext, args: &serde_json::Value, cov: &Coverage) -> Too
     let key = file_key(rel);
     match read_coverage(cov, &key, u(args, "offset"), u(args, "limit"), total) {
         Gate::Blocked(_) => {
-            return ToolOutput::blocked(gate_message(&Gate::Blocked(
-                read_block_reason(cov, &key, args, total),
-            ))
-            .unwrap_or_else(|| format!("LEITURA BLOQUEADA: {key} ja entregue")));
+            return ToolOutput::blocked(
+                gate_message(&Gate::Blocked(read_block_reason(cov, &key, args, total)))
+                    .unwrap_or_else(|| format!("LEITURA BLOQUEADA: {key} ja entregue")),
+            );
         }
         Gate::Allow => {}
     }
     let from = u(args, "offset").unwrap_or(1).max(1);
     let to = match u(args, "limit") {
-        Some(l) => from.saturating_add(l.saturating_sub(1)).min(total.max(from)),
+        Some(l) => from
+            .saturating_add(l.saturating_sub(1))
+            .min(total.max(from)),
         None => total.max(from),
     };
     let (content, delivered_to) = render_range(&lines, from, to, ctx.cfg.max_result_chars);
     ToolOutput {
         content,
-        grants: vec![Grant { key, from, to: delivered_to, total }],
+        grants: vec![Grant {
+            key,
+            from,
+            to: delivered_to,
+            total,
+        }],
         novelty: true,
         action: false,
         blocked: false,
@@ -154,7 +169,9 @@ fn read_file(ctx: &ToolContext, args: &serde_json::Value, cov: &Coverage) -> Too
 fn read_block_reason(cov: &Coverage, key: &str, args: &serde_json::Value, total: u32) -> String {
     let from = u(args, "offset").unwrap_or(1).max(1);
     let to = match u(args, "limit") {
-        Some(l) => from.saturating_add(l.saturating_sub(1)).min(total.max(from)),
+        Some(l) => from
+            .saturating_add(l.saturating_sub(1))
+            .min(total.max(from)),
         None => total.max(from),
     };
     match rex_readstate::gate_read(cov, key, from, to, total) {
@@ -168,9 +185,14 @@ fn render_range(lines: &[&str], from: u32, to: u32, max_chars: usize) -> (String
     let mut out = String::new();
     let mut delivered_to = from;
     for n in from..=to {
-        let Some(line) = lines.get((n - 1) as usize) else { break };
+        let Some(line) = lines.get((n - 1) as usize) else {
+            break;
+        };
         let row = format!("{n:>5} | {line}\n");
-        if char_count(&out) + char_count(&row) > max_chars && delivered_to >= from && !out.is_empty() {
+        if char_count(&out) + char_count(&row) > max_chars
+            && delivered_to >= from
+            && !out.is_empty()
+        {
             out.push_str(&format!(
                 "[cortado em {n} de {to}; use offset={n} para continuar]\n"
             ));
@@ -186,7 +208,11 @@ fn read_files(ctx: &ToolContext, args: &serde_json::Value, cov: &Coverage) -> To
     let paths: Vec<String> = args
         .get("paths")
         .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(|x| x.to_string())).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(|x| x.to_string()))
+                .collect()
+        })
         .unwrap_or_default();
     if paths.is_empty() {
         return ToolOutput::failure("read_files", "argumento 'paths' obrigatorio");
@@ -234,17 +260,27 @@ fn search_text(ctx: &ToolContext, args: &serde_json::Value) -> ToolOutput {
     let ignore_case = b(args, "ignore_case");
     let ctx_lines = u(args, "context").unwrap_or(0) as usize;
     let max_results = u(args, "max_results").unwrap_or(200) as usize;
-    let needle = if ignore_case { pattern.to_lowercase() } else { pattern.clone() };
+    let needle = if ignore_case {
+        pattern.to_lowercase()
+    } else {
+        pattern.clone()
+    };
 
     let mut files = Vec::new();
     collect_files(&base, &mut files);
     let mut out = String::new();
     let mut hits = 0usize;
     for path in files {
-        let Ok(content) = std::fs::read_to_string(&path) else { continue };
+        let Ok(content) = std::fs::read_to_string(&path) else {
+            continue;
+        };
         let lines: Vec<&str> = content.lines().collect();
         for (i, line) in lines.iter().enumerate() {
-            let hay = if ignore_case { line.to_lowercase() } else { line.to_string() };
+            let hay = if ignore_case {
+                line.to_lowercase()
+            } else {
+                line.to_string()
+            };
             if !hay.contains(&needle) {
                 continue;
             }
@@ -277,7 +313,9 @@ fn collect_files(base: &Path, out: &mut Vec<std::path::PathBuf>) {
     }
     let mut stack = vec![base.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         for entry in entries.flatten() {
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().to_string();
@@ -319,10 +357,7 @@ fn write_file(ctx: &ToolContext, args: &serde_json::Value) -> ToolOutput {
     }
     match std::fs::write(&abs, content) {
         Ok(_) => ToolOutput {
-            content: format!(
-                "escrito {rel} ({} chars)\n{excerpt}",
-                char_count(content)
-            ),
+            content: format!("escrito {rel} ({} chars)\n{excerpt}", char_count(content)),
             grants: Vec::new(),
             novelty: true,
             action: true,
@@ -341,7 +376,11 @@ const DIFF_CHARS: usize = 4_000;
 /// Acao barrada pelo gate de aprovacao (ADR-025): nao mudou o disco, entao **nao**
 /// conta como acao para a maratona de leitura.
 fn approval_denied(why: String) -> ToolOutput {
-    ToolOutput { content: why, approval_denied: true, ..Default::default() }
+    ToolOutput {
+        content: why,
+        approval_denied: true,
+        ..Default::default()
+    }
 }
 
 fn edit_file(ctx: &ToolContext, args: &serde_json::Value) -> ToolOutput {
@@ -400,7 +439,9 @@ fn run_command(ctx: &ToolContext, args: &serde_json::Value) -> ToolOutput {
     if let Err(why) = ctx.gate.check_command(command) {
         return approval_denied(why);
     }
-    let timeout = u(args, "timeout_ms").map(|v| v as u64).unwrap_or(ctx.cfg.web_timeout_ms);
+    let timeout = u(args, "timeout_ms")
+        .map(|v| v as u64)
+        .unwrap_or(ctx.cfg.web_timeout_ms);
     let out = match ctx.shell.run(command, ctx.root(), timeout) {
         Ok(o) => o,
         Err(e) => return ToolOutput::failure("run_command", e),
@@ -457,13 +498,22 @@ fn web_fetch(ctx: &ToolContext, args: &serde_json::Value, cov: &Coverage) -> Too
         Err(e) => return ToolOutput::failure("web_fetch", e),
     };
     let html = decode_charset(&resp.body, &resp.content_type);
-    let base = if resp.final_url.is_empty() { url.clone() } else { resp.final_url.clone() };
+    let base = if resp.final_url.is_empty() {
+        url.clone()
+    } else {
+        resp.final_url.clone()
+    };
     let doc = extract(&html, &base);
     let blocks = to_blocks(&doc.text);
     if blocks.is_empty() {
-        return ToolOutput::text(format!("{raw_url}: pagina sem texto util (html={} chars)", char_count(&html)));
+        return ToolOutput::text(format!(
+            "{raw_url}: pagina sem texto util (html={} chars)",
+            char_count(&html)
+        ));
     }
-    let budget = u(args, "max_chars").map(|v| v as usize).unwrap_or(ctx.cfg.web_default_chars);
+    let budget = u(args, "max_chars")
+        .map(|v| v as usize)
+        .unwrap_or(ctx.cfg.web_default_chars);
     let sel = select(&blocks, budget, s(args, "focus"));
     let raw_path = spill_web_raw(ctx.root(), &url, &html);
 
@@ -479,7 +529,11 @@ fn web_fetch(ctx: &ToolContext, args: &serde_json::Value, cov: &Coverage) -> Too
             .take(8)
             .map(|l| format!("- {} -> {}", l.text, l.href))
             .collect();
-        content.push_str(&format!("\nLINKS ENCONTRADOS ({})\n{}\n", doc.links.len(), links.join("\n")));
+        content.push_str(&format!(
+            "\nLINKS ENCONTRADOS ({})\n{}\n",
+            doc.links.len(),
+            links.join("\n")
+        ));
     }
     let grants = vec![Grant {
         key,

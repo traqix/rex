@@ -58,7 +58,12 @@ pub fn anticipate(index: &Index, cfg: &RexConfig, query: &str) -> Anticipation {
         budget -= block_chars;
         out.text.push_str(&block);
         out.files.push(path.clone());
-        out.grants.push(Grant { key: file_key(path), from: 1, to: lines.max(1), total: lines.max(1) });
+        out.grants.push(Grant {
+            key: file_key(path),
+            from: 1,
+            to: lines.max(1),
+            total: lines.max(1),
+        });
     }
     out.text.push_str(&plan.text);
 
@@ -103,10 +108,18 @@ mod tests {
         let index = Index::build(&dir).unwrap();
         let cfg = RexConfig::new(&dir);
         let ant = anticipate(&index, &cfg, "explique alvo.rs");
-        assert!(ant.text.contains("ARQUIVO EM ESTUDO: alvo.rs"), "{}", ant.text);
+        assert!(
+            ant.text.contains("ARQUIVO EM ESTUDO: alvo.rs"),
+            "{}",
+            ant.text
+        );
         assert!(ant.text.contains("fn dois"), "{}", ant.text);
         assert_eq!(ant.files, vec!["alvo.rs".to_string()]);
-        let g = ant.grants.iter().find(|g| g.key == "file:alvo.rs").expect("grant do arquivo");
+        let g = ant
+            .grants
+            .iter()
+            .find(|g| g.key == "file:alvo.rs")
+            .expect("grant do arquivo");
         assert_eq!(g.total, 2);
     }
 
@@ -123,7 +136,10 @@ mod tests {
     fn web_desligado_nao_gera_bloco() {
         let dir = workspace("c");
         let index = Index::build(&dir).unwrap();
-        let cfg = RexConfig { web_enabled: false, ..RexConfig::new(&dir) };
+        let cfg = RexConfig {
+            web_enabled: false,
+            ..RexConfig::new(&dir)
+        };
         let ant = anticipate(&index, &cfg, "leia https://example.com/x");
         assert!(ant.web_urls.is_empty(), "{:?}", ant.web_urls);
         assert!(!ant.text.contains("PAGINA"), "{}", ant.text);

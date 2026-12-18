@@ -12,12 +12,18 @@ use rex_core::{RexError, RexResult};
 pub fn host_of(url: &str) -> Option<String> {
     let rest = url.split_once("://")?.1;
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let hostport = authority.rsplit_once('@').map(|(_, h)| h).unwrap_or(authority);
+    let hostport = authority
+        .rsplit_once('@')
+        .map(|(_, h)| h)
+        .unwrap_or(authority);
     if hostport.starts_with('[') {
         let end = hostport.find(']')?;
         return Some(hostport[..=end].to_string());
     }
-    let host = hostport.rsplit_once(':').map(|(h, _)| h).unwrap_or(hostport);
+    let host = hostport
+        .rsplit_once(':')
+        .map(|(h, _)| h)
+        .unwrap_or(hostport);
     if host.is_empty() {
         return None;
     }
@@ -28,7 +34,10 @@ pub fn host_of(url: &str) -> Option<String> {
 pub fn port_of(url: &str) -> Option<u16> {
     let rest = url.split_once("://")?.1;
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let hostport = authority.rsplit_once('@').map(|(_, h)| h).unwrap_or(authority);
+    let hostport = authority
+        .rsplit_once('@')
+        .map(|(_, h)| h)
+        .unwrap_or(authority);
     let (_, port) = hostport.rsplit_once(':')?;
     port.parse::<u16>().ok()
 }
@@ -46,7 +55,9 @@ pub fn validate_url(raw: &str, allow_private: bool) -> RexResult<String> {
     let host = host_of(url).ok_or_else(|| RexError::Url(format!("host ausente: {url}")))?;
     if !allow_private {
         if let Some(why) = private_reason(&host) {
-            return Err(RexError::Url(format!("{why} ({host}) - use REX_ALLOW_PRIVATE_HOSTS=1")));
+            return Err(RexError::Url(format!(
+                "{why} ({host}) - use REX_ALLOW_PRIVATE_HOSTS=1"
+            )));
         }
     }
     Ok(rex_core::keys::normalize_url(url))
@@ -63,15 +74,25 @@ fn private_reason(host: &str) -> Option<&'static str> {
     }
     if let Some(rest) = h.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
         if let Ok(ip) = rest.parse::<Ipv6Addr>() {
-            return if is_private_v6(&ip) { Some("IPv6 privado/loopback") } else { None };
+            return if is_private_v6(&ip) {
+                Some("IPv6 privado/loopback")
+            } else {
+                None
+            };
         }
         return Some("IPv6 literal invalido");
     }
     if let Ok(ip) = h.parse::<Ipv4Addr>() {
-        return if is_private_v4(&ip) { Some("IPv4 privado/loopback") } else { None };
+        return if is_private_v4(&ip) {
+            Some("IPv4 privado/loopback")
+        } else {
+            None
+        };
     }
     // Host so com digitos e pontos (ex.: 2130706433, 0177.0.0.1) e tentativa de bypass.
-    if h.chars().all(|c| c.is_ascii_digit() || c == '.' || c == 'x') {
+    if h.chars()
+        .all(|c| c.is_ascii_digit() || c == '.' || c == 'x')
+    {
         return Some("host numerico ambiguo");
     }
     None
@@ -102,7 +123,12 @@ fn is_private_v6(ip: &Ipv6Addr) -> bool {
     let link_local = (seg[0] & 0xffc0) == 0xfe80; // fe80::/10
     let mapped_v4 = seg[0..5] == [0, 0, 0, 0, 0] && seg[5] == 0xffff;
     if mapped_v4 {
-        let v4 = Ipv4Addr::new((seg[6] >> 8) as u8, seg[6] as u8, (seg[7] >> 8) as u8, seg[7] as u8);
+        let v4 = Ipv4Addr::new(
+            (seg[6] >> 8) as u8,
+            seg[6] as u8,
+            (seg[7] >> 8) as u8,
+            seg[7] as u8,
+        );
         return is_private_v4(&v4);
     }
     unique_local || link_local

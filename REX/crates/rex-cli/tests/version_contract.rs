@@ -39,7 +39,10 @@ fn first_version(text: &str) -> Option<String> {
 fn versao_da_cli_bate_com_o_workspace() {
     let ws = first_version(&read("Cargo.toml")).expect("versao do workspace");
     let cli_crate = env!("CARGO_PKG_VERSION");
-    assert_eq!(ws, cli_crate, "Cargo.toml do workspace e crate rex-cli divergem");
+    assert_eq!(
+        ws, cli_crate,
+        "Cargo.toml do workspace e crate rex-cli divergem"
+    );
 }
 
 #[test]
@@ -47,7 +50,9 @@ fn versao_do_app_tauri_bate_com_o_workspace() {
     let ws = first_version(&read("Cargo.toml")).expect("versao do workspace");
     let conf = read("apps/rex-desktop/tauri.conf.json");
     let json: serde_json::Value = serde_json::from_str(&conf).expect("tauri.conf.json valido");
-    let v = json["version"].as_str().expect("campo version no tauri.conf.json");
+    let v = json["version"]
+        .as_str()
+        .expect("campo version no tauri.conf.json");
     assert_eq!(ws, v, "tauri.conf.json e workspace divergem");
     let app = first_version(&read("apps/rex-desktop/Cargo.toml")).expect("versao do app");
     assert_eq!(ws, app, "Cargo.toml do app e workspace divergem");
@@ -62,12 +67,25 @@ fn icones_declarados_no_bundle_existem() {
     for icon in icons {
         let rel = icon.as_str().expect("caminho de icone");
         let p = root().join("apps/rex-desktop").join(rel);
-        assert!(p.exists(), "icone ausente: {} (rode icons/make-icons.ps1)", p.display());
+        assert!(
+            p.exists(),
+            "icone ausente: {} (rode icons/make-icons.ps1)",
+            p.display()
+        );
     }
     // macOS exige .icns e Windows .ico no mesmo bundle.
-    let names: Vec<String> = icons.iter().filter_map(|v| v.as_str().map(String::from)).collect();
-    assert!(names.iter().any(|n| n.ends_with(".icns")), "falta o .icns do macOS");
-    assert!(names.iter().any(|n| n.ends_with(".ico")), "falta o .ico do Windows");
+    let names: Vec<String> = icons
+        .iter()
+        .filter_map(|v| v.as_str().map(String::from))
+        .collect();
+    assert!(
+        names.iter().any(|n| n.ends_with(".icns")),
+        "falta o .icns do macOS"
+    );
+    assert!(
+        names.iter().any(|n| n.ends_with(".ico")),
+        "falta o .ico do Windows"
+    );
 }
 
 #[test]
@@ -75,7 +93,13 @@ fn metadados_do_instalador_estao_preenchidos() {
     let json: serde_json::Value =
         serde_json::from_str(&read("apps/rex-desktop/tauri.conf.json")).expect("json");
     let b = &json["bundle"];
-    for campo in ["publisher", "copyright", "category", "shortDescription", "longDescription"] {
+    for campo in [
+        "publisher",
+        "copyright",
+        "category",
+        "shortDescription",
+        "longDescription",
+    ] {
         let v = b[campo].as_str().unwrap_or("");
         assert!(!v.is_empty(), "bundle.{campo} vazio");
     }
@@ -84,7 +108,10 @@ fn metadados_do_instalador_estao_preenchidos() {
     let lic = b["licenseFile"].as_str().expect("bundle.licenseFile");
     let p = root().join("apps/rex-desktop").join(lic);
     assert!(p.exists(), "LICENSE ausente em {}", p.display());
-    assert!(std::fs::read_to_string(&p).unwrap().contains("MIT"), "LICENSE nao e MIT");
+    assert!(
+        std::fs::read_to_string(&p).unwrap().contains("MIT"),
+        "LICENSE nao e MIT"
+    );
 }
 
 #[test]
@@ -94,8 +121,8 @@ fn config_por_plataforma_e_json_valido() {
         "apps/rex-desktop/tauri.macos.conf.json",
     ] {
         let raw = read(rel);
-        let json: serde_json::Value = serde_json::from_str(&raw)
-            .unwrap_or_else(|e| panic!("{rel} nao e JSON valido: {e}"));
+        let json: serde_json::Value =
+            serde_json::from_str(&raw).unwrap_or_else(|e| panic!("{rel} nao e JSON valido: {e}"));
         assert!(json["bundle"].is_object(), "{rel} sem secao bundle");
     }
 }

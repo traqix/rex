@@ -22,9 +22,17 @@ pub enum TurnEvent {
     RoundStarted { round: u32 },
     /// A compactacao estigou resultados antigos (ADR-021: o stub leva linhas-ancora;
     /// ADR-036: e a linha estrutural, com os simbolos do indice na faixa lida).
-    Compacted { dropped: usize, anchors: usize, structural: usize },
+    Compacted {
+        dropped: usize,
+        anchors: usize,
+        structural: usize,
+    },
     /// Uma tool call vai ser despachada.
-    ToolCalled { round: u32, name: String, args_chars: usize },
+    ToolCalled {
+        round: u32,
+        name: String,
+        args_chars: usize,
+    },
     /// Uma tool call terminou.
     ToolDone {
         round: u32,
@@ -38,7 +46,12 @@ pub enum TurnEvent {
     Stopped { reason: String },
     /// Uma acao destrutiva espera resposta humana (ADR-025): o turno fica bloqueado
     /// ate a casca responder (`respond_approval`). `detail` e o diff ou o comando.
-    ApprovalRequested { id: String, what: String, summary: String, detail: String },
+    ApprovalRequested {
+        id: String,
+        what: String,
+        summary: String,
+        detail: String,
+    },
     /// Rodada da equipe (ADR-027): `active` sao os participantes que vao falar agora.
     TeamRound { round: usize, active: Vec<String> },
     /// Mensagem nova no canal da equipe (`msg_kind` = note/handoff/ask/done).
@@ -52,5 +65,8 @@ pub enum TurnEvent {
     },
     /// Evento de UM participante: a janela sabe de quem e a linha (o front desce
     /// recursivamente em `inner`). Assim `describe` nao precisa de caso por papel.
-    TeamAgent { agent: String, inner: Box<TurnEvent> },
+    TeamAgent {
+        agent: String,
+        inner: Box<TurnEvent>,
+    },
 }

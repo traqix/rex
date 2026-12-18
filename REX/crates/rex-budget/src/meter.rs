@@ -179,7 +179,10 @@ mod tests {
         for _ in 0..10 {
             m.next_round(&limits(), false, true).unwrap();
         }
-        let err = m.next_round(&limits(), false, true).unwrap_err().to_string();
+        let err = m
+            .next_round(&limits(), false, true)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("sem novidade"), "{err}");
     }
 
@@ -187,7 +190,10 @@ mod tests {
     fn uma_escrita_zera_a_maratona() {
         // Sem teto total: o que se mede aqui e so a maratona (15+1+16 = 32 voltas
         // cruzaria `turn_ceiling = 30` do default e mascararia o motivo real).
-        let l = Limits { turn_ceiling: None, ..limits() };
+        let l = Limits {
+            turn_ceiling: None,
+            ..limits()
+        };
         let mut m = BudgetMeter::new();
         for _ in 0..15 {
             m.next_round(&l, true, false).unwrap();

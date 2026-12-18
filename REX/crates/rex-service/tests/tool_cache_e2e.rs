@@ -9,9 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use rex_agent::turn::Agent;
-use rex_core::{
-    FetchRequest, FetchResponse, Fetcher, LlmResponse, RexConfig, RexResult, ToolCall,
-};
+use rex_core::{FetchRequest, FetchResponse, Fetcher, LlmResponse, RexConfig, RexResult, ToolCall};
 use rex_llm::scripted::ScriptedLlm;
 use rex_tools::registry::ToolContext;
 use rex_tools::shell::FakeShell;
@@ -56,7 +54,11 @@ fn workspace(nome: &str) -> std::path::PathBuf {
 }
 
 fn call(id: &str, name: &str, args: serde_json::Value) -> ToolCall {
-    ToolCall { id: id.to_string(), name: name.to_string(), args }
+    ToolCall {
+        id: id.to_string(),
+        name: name.to_string(),
+        args,
+    }
 }
 
 fn agente(cfg: RexConfig, script: Vec<LlmResponse>, fetcher: Arc<dyn Fetcher>) -> Agent {
@@ -69,7 +71,10 @@ fn agente(cfg: RexConfig, script: Vec<LlmResponse>, fetcher: Arc<dyn Fetcher>) -
 fn web_fetch_parcial_repetido_nao_baixa_duas_vezes() {
     let mut cfg = RexConfig::default();
     cfg.workspace = workspace("parcial");
-    let fetcher = Arc::new(CountingFetcher { calls: AtomicUsize::new(0), html: pagina_grande() });
+    let fetcher = Arc::new(CountingFetcher {
+        calls: AtomicUsize::new(0),
+        html: pagina_grande(),
+    });
     let args = serde_json::json!({"url": "https://example.com/doc", "max_chars": 120});
     let script = vec![
         ScriptedLlm::tool_turn("primeira", vec![call("c1", "web_fetch", args.clone())]),
@@ -84,7 +89,11 @@ fn web_fetch_parcial_repetido_nao_baixa_duas_vezes() {
         "a 2a chamada identica tem de sair do cache: {:?}",
         out.metrics
     );
-    assert_eq!(out.metrics.tool_blocked, 0, "entrega parcial nao e bloqueio: {:?}", out.metrics);
+    assert_eq!(
+        out.metrics.tool_blocked, 0,
+        "entrega parcial nao e bloqueio: {:?}",
+        out.metrics
+    );
     assert_eq!(
         fetcher.calls.load(Ordering::SeqCst),
         1,
@@ -96,7 +105,10 @@ fn web_fetch_parcial_repetido_nao_baixa_duas_vezes() {
 fn ordem_dos_argumentos_nao_muda_a_chave() {
     let mut cfg = RexConfig::default();
     cfg.workspace = workspace("ordem");
-    let fetcher = Arc::new(CountingFetcher { calls: AtomicUsize::new(0), html: pagina_grande() });
+    let fetcher = Arc::new(CountingFetcher {
+        calls: AtomicUsize::new(0),
+        html: pagina_grande(),
+    });
     let a1 = serde_json::json!({"url": "https://example.com/doc", "max_chars": 120});
     let a2 = serde_json::json!({"max_chars": 120, "url": "https://example.com/doc"});
     let script = vec![
@@ -106,7 +118,11 @@ fn ordem_dos_argumentos_nao_muda_a_chave() {
     ];
     let mut a = agente(cfg, script, fetcher.clone());
     let out = a.run_turn("baixe https://example.com/doc").unwrap();
-    assert_eq!(out.metrics.tool_cache_hits, 1, "chave canonica: {:?}", out.metrics);
+    assert_eq!(
+        out.metrics.tool_cache_hits, 1,
+        "chave canonica: {:?}",
+        out.metrics
+    );
     assert_eq!(fetcher.calls.load(Ordering::SeqCst), 1);
 }
 
@@ -126,8 +142,16 @@ fn pagina_completa_repetida_vira_cache_hit_sem_rede() {
     ];
     let mut a = agente(cfg, script, fetcher.clone());
     let out = a.run_turn("baixe https://example.com/curta").unwrap();
-    assert_eq!(out.metrics.tool_cache_hits, 1, "chamada identica sai do cache: {:?}", out.metrics);
-    assert_eq!(fetcher.calls.load(Ordering::SeqCst), 1, "zero rede na repeticao");
+    assert_eq!(
+        out.metrics.tool_cache_hits, 1,
+        "chamada identica sai do cache: {:?}",
+        out.metrics
+    );
+    assert_eq!(
+        fetcher.calls.load(Ordering::SeqCst),
+        1,
+        "zero rede na repeticao"
+    );
 }
 
 #[test]
@@ -141,7 +165,11 @@ fn argumento_diferente_nao_e_cache_e_ainda_cai_no_gate() {
     let script = vec![
         ScriptedLlm::tool_turn(
             "",
-            vec![call("c1", "web_fetch", serde_json::json!({"url": "https://example.com/curta"}))],
+            vec![call(
+                "c1",
+                "web_fetch",
+                serde_json::json!({"url": "https://example.com/curta"}),
+            )],
         ),
         ScriptedLlm::tool_turn(
             "",
@@ -155,7 +183,10 @@ fn argumento_diferente_nao_e_cache_e_ainda_cai_no_gate() {
     ];
     let mut a = agente(cfg, script, fetcher.clone());
     let out = a.run_turn("baixe https://example.com/curta").unwrap();
-    assert_eq!(out.metrics.tool_cache_hits, 0, "argumento diferente nao casa a chave");
+    assert_eq!(
+        out.metrics.tool_cache_hits, 0,
+        "argumento diferente nao casa a chave"
+    );
     assert_eq!(
         out.metrics.tool_blocked, 1,
         "pagina inteira ja entregue: o gate de cobertura barra: {:?}",
@@ -169,7 +200,10 @@ fn escrita_invalida_o_cache() {
     let mut cfg = RexConfig::default();
     cfg.workspace = workspace("escrita");
     std::fs::write(cfg.workspace.join("a.txt"), "contem a agulha\n").unwrap();
-    let fetcher = Arc::new(CountingFetcher { calls: AtomicUsize::new(0), html: pagina_grande() });
+    let fetcher = Arc::new(CountingFetcher {
+        calls: AtomicUsize::new(0),
+        html: pagina_grande(),
+    });
     let busca = serde_json::json!({"pattern": "agulha"});
     let script = vec![
         ScriptedLlm::tool_turn(
@@ -201,7 +235,10 @@ fn busca_repetida_sem_acao_no_meio_e_hit() {
     let mut cfg = RexConfig::default();
     cfg.workspace = workspace("busca");
     std::fs::write(cfg.workspace.join("a.txt"), "contem a agulha\n").unwrap();
-    let fetcher = Arc::new(CountingFetcher { calls: AtomicUsize::new(0), html: pagina_grande() });
+    let fetcher = Arc::new(CountingFetcher {
+        calls: AtomicUsize::new(0),
+        html: pagina_grande(),
+    });
     let busca = serde_json::json!({"pattern": "agulha"});
     let script = vec![
         ScriptedLlm::tool_turn("", vec![call("c1", "search_text", busca.clone())]),
@@ -210,7 +247,11 @@ fn busca_repetida_sem_acao_no_meio_e_hit() {
     ];
     let mut a = agente(cfg, script, fetcher);
     let out = a.run_turn("procure a agulha").unwrap();
-    assert_eq!(out.metrics.tool_cache_hits, 1, "busca pura: {:?}", out.metrics);
+    assert_eq!(
+        out.metrics.tool_cache_hits, 1,
+        "busca pura: {:?}",
+        out.metrics
+    );
     assert_eq!(out.metrics.tool_calls, 2);
 }
 
@@ -218,7 +259,10 @@ fn busca_repetida_sem_acao_no_meio_e_hit() {
 fn ferramenta_de_acao_nunca_e_cacheada() {
     let mut cfg = RexConfig::default();
     cfg.workspace = workspace("acao");
-    let fetcher = Arc::new(CountingFetcher { calls: AtomicUsize::new(0), html: pagina_grande() });
+    let fetcher = Arc::new(CountingFetcher {
+        calls: AtomicUsize::new(0),
+        html: pagina_grande(),
+    });
     let cmd = serde_json::json!({"command": "echo oi"});
     let script = vec![
         ScriptedLlm::tool_turn("", vec![call("c1", "run_command", cmd.clone())]),
@@ -227,6 +271,10 @@ fn ferramenta_de_acao_nunca_e_cacheada() {
     ];
     let mut a = agente(cfg, script, fetcher);
     let out = a.run_turn("rode echo oi").unwrap();
-    assert_eq!(out.metrics.tool_cache_hits, 0, "comando tem efeito colateral: {:?}", out.metrics);
+    assert_eq!(
+        out.metrics.tool_cache_hits, 0,
+        "comando tem efeito colateral: {:?}",
+        out.metrics
+    );
     assert_eq!(out.metrics.tool_calls, 2);
 }

@@ -30,12 +30,18 @@ fn indice_le_go_com_ast_e_nao_com_lexico() {
 
     let idx = rex_index::Index::build(&dir).unwrap();
     assert_eq!(idx.stats.source_files, 1);
-    assert_eq!(idx.stats.ast_files, 1, "o .go valido foi parseado pelo tree-sitter");
+    assert_eq!(
+        idx.stats.ast_files, 1,
+        "o .go valido foi parseado pelo tree-sitter"
+    );
 
     let file = idx.file("src/conta.go").expect("indexado");
     assert!(file.ast, "a entrada marca AST");
-    let nomes: Vec<(&str, rex_index::SymbolKind)> =
-        file.symbols.iter().map(|s| (s.name.as_str(), s.kind)).collect();
+    let nomes: Vec<(&str, rex_index::SymbolKind)> = file
+        .symbols
+        .iter()
+        .map(|s| (s.name.as_str(), s.kind))
+        .collect();
     assert_eq!(
         nomes,
         vec![
@@ -47,7 +53,11 @@ fn indice_le_go_com_ast_e_nao_com_lexico() {
         "sem `Falsa` (comentario): {nomes:?}"
     );
     let soma = &file.symbols[0];
-    assert_eq!((soma.line, soma.end_line), (4, 6), "linhas vem do AST: {soma:?}");
+    assert_eq!(
+        (soma.line, soma.end_line),
+        (4, 6),
+        "linhas vem do AST: {soma:?}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -64,8 +74,11 @@ fn indice_le_java_com_ast_e_nao_com_lexico() {
     assert_eq!(idx.stats.ast_files, 1);
     let file = idx.file("src/Conta.java").expect("indexado");
     assert!(file.ast);
-    let nomes: Vec<(&str, rex_index::SymbolKind)> =
-        file.symbols.iter().map(|s| (s.name.as_str(), s.kind)).collect();
+    let nomes: Vec<(&str, rex_index::SymbolKind)> = file
+        .symbols
+        .iter()
+        .map(|s| (s.name.as_str(), s.kind))
+        .collect();
     assert!(
         nomes.contains(&("Conta", rex_index::SymbolKind::Class)),
         "classe: {nomes:?}"
@@ -82,12 +95,20 @@ fn indice_le_java_com_ast_e_nao_com_lexico() {
 #[test]
 fn go_quebrado_cai_no_lexico_sem_perder_o_arquivo() {
     let dir = temp("broken");
-    std::fs::write(dir.join("src/quebrado.go"), "package main\nfunc quebrada( {\n").unwrap();
+    std::fs::write(
+        dir.join("src/quebrado.go"),
+        "package main\nfunc quebrada( {\n",
+    )
+    .unwrap();
     std::fs::write(dir.join("src/ok.go"), "package main\n\nfunc inteira() {}\n").unwrap();
 
     let idx = rex_index::Index::build(&dir).unwrap();
     assert_eq!(idx.stats.source_files, 2, "os dois arquivos entram");
-    assert_eq!(idx.stats.ast_files, 1, "so o valido teve AST: {:?}", idx.stats);
+    assert_eq!(
+        idx.stats.ast_files, 1,
+        "so o valido teve AST: {:?}",
+        idx.stats
+    );
     let quebrado = idx.file("src/quebrado.go").unwrap();
     assert!(!quebrado.ast, "marcado como lexico");
     let _ = std::fs::remove_dir_all(&dir);
@@ -133,7 +154,10 @@ fn ast_de_go_e_java_atravessa_o_cache_em_disco() {
 
     let (idx2, d2, _) = rex_index::Index::build_with_cache(&dir, Some(&cache));
     assert_eq!(d2.parsed, 0, "nada mudou: {d2:?}");
-    assert_eq!(idx2.stats.ast_files, 2, "o ast de go/java sobrevive ao cache");
+    assert_eq!(
+        idx2.stats.ast_files, 2,
+        "o ast de go/java sobrevive ao cache"
+    );
     assert!(idx2.file("src/a.go").unwrap().ast);
     assert!(idx2.file("src/B.java").unwrap().ast);
     let _ = std::fs::remove_dir_all(&dir);

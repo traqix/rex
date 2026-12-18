@@ -335,12 +335,14 @@ pub fn extract_refs(path: &str, content: &str) -> Vec<FileRef> {
             return refs;
         }
     }
-    // Go e Java tambem tem AST (ADR-033).
-    if lang == Lang::Go || lang == Lang::Java {
-        if let Some(refs) = crate::gojava::refs(path, content) {
-            return refs;
-        }
-    }
+    // Go e Java tambem tem AST (ADR-033).
+
+    if lang == Lang::Go || lang == Lang::Java {
+        if let Some(refs) = crate::gojava::refs(path, content) {
+            return refs;
+        }
+    }
+
     // JS/TS tambem tem AST (ADR-032): `tree-sitter` da chamada/acesso de verdade.
     if lang == Lang::JsTs {
         if let Some(refs) = crate::jsast::refs(path, content) {
@@ -367,7 +369,11 @@ pub fn extract_refs(path: &str, content: &str) -> Vec<FileRef> {
             continue;
         }
         if seen.insert((name.clone(), *line)) {
-            out.push(FileRef { name: name.clone(), line: *line, call: called });
+            out.push(FileRef {
+                name: name.clone(),
+                line: *line,
+                call: called,
+            });
             if out.len() >= MAX_REFS_PER_FILE {
                 break;
             }
@@ -401,10 +407,11 @@ impl RefGraph {
         for f in &index.files {
             let entry = g.file_symbols.entry(f.path.clone()).or_default();
             for s in &f.symbols {
-                g.decls
-                    .entry(s.name.clone())
-                    .or_default()
-                    .push(Decl { path: f.path.clone(), line: s.line, end_line: s.end_line });
+                g.decls.entry(s.name.clone()).or_default().push(Decl {
+                    path: f.path.clone(),
+                    line: s.line,
+                    end_line: s.end_line,
+                });
                 entry.push(s.name.clone());
             }
         }
@@ -422,10 +429,11 @@ impl RefGraph {
                 if on_decl && !r.call {
                     continue;
                 }
-                g.uses
-                    .entry(r.name.clone())
-                    .or_default()
-                    .push(Site { path: f.path.clone(), line: r.line, call: r.call });
+                g.uses.entry(r.name.clone()).or_default().push(Site {
+                    path: f.path.clone(),
+                    line: r.line,
+                    call: r.call,
+                });
                 local.push(r.clone());
             }
             g.by_file.insert(f.path.clone(), local);
@@ -455,6 +463,21 @@ impl RefGraph {
         out.into_iter().collect()
     }
 
+    /// Papel do simbolo no grafo: `(chama, usado por)` (ADR-039).
+    ///
+    /// `chama` = quantos simbolos distintos do projeto o corpo dele chama;
+    /// `usado por` = quantos sites o referenciam (fora da propria declaracao).
+    ///
+    /// E o que a compactacao usa para o stub dizer o *papel* do simbolo, nao so o
+    /// nome e a linha: quem le o resumo sabe se aquela funcao e folha (nao chama
+    /// ninguem) ou hub (usada por muitos) antes de decidir se relê.
+    pub fn role(&self, name: &str) -> (u32, u32) {
+        (
+            self.callees(name).len() as u32,
+            self.referencers(name).len() as u32,
+        )
+    }
+
     /// Usos, em **outros** arquivos, de simbolos declarados em `rel`.
     pub fn callers_of_file(&self, rel: &str) -> Vec<(String, Site)> {
         let mut out: Vec<(String, Site)> = Vec::new();
@@ -481,7 +504,10 @@ impl RefGraph {
     /// nivel 1 = arquivos que referenciam o simbolo; nivel 2 = arquivos que referenciam
     /// simbolos declarados nos arquivos do nivel 1; ...
     pub fn impact(&self, symbol: &str, depth: usize) -> Impact {
-        let mut impact = Impact { symbol: symbol.to_string(), ..Default::default() };
+        let mut impact = Impact {
+            symbol: symbol.to_string(),
+            ..Default::default()
+        };
         let mut seen: BTreeSet<String> = BTreeSet::new();
         for d in self.decls.get(symbol).into_iter().flatten() {
             seen.insert(d.path.clone());
@@ -502,7 +528,10 @@ impl RefGraph {
             let mut next: Vec<String> = Vec::new();
             for f in &new_files {
                 seen.insert(f.clone());
-                impact.files.push(ImpactFile { path: f.clone(), depth: level });
+                impact.files.push(ImpactFile {
+                    path: f.clone(),
+                    depth: level,
+                });
                 for sym in self.file_symbols.get(f).into_iter().flatten() {
                     if !next.contains(sym) {
                         next.push(sym.clone());
@@ -547,7 +576,10 @@ mod tests {
     fn pula_string_e_comentario() {
         let src = "// foo()\n/* foo() */\nconst S: &str = \"foo()\";\nfn real() {}\n";
         let refs = extract_refs("a.rs", src);
-        assert!(refs.is_empty(), "nada de comentario/string pode virar referencia: {refs:?}");
+        assert!(
+            refs.is_empty(),
+            "nada de comentario/string pode virar referencia: {refs:?}"
+        );
     }
 
     #[test]
@@ -565,7 +597,10 @@ mod tests {
         let refs = extract_refs("a.rs", src);
         let nomes: Vec<&str> = refs.iter().map(|r| r.name.as_str()).collect();
         assert!(nomes.contains(&"foo"), "acesso qualificado p.foo: {refs:?}");
-        assert!(nomes.contains(&"Foo"), "caminho qualificado Foo::new: {refs:?}");
+        assert!(
+            nomes.contains(&"Foo"),
+            "caminho qualificado Foo::new: {refs:?}"
+        );
         assert!(nomes.contains(&"new"), "{refs:?}");
         assert!(nomes.contains(&"bar"), "chamada bar(): {refs:?}");
         let bar = refs.iter().find(|r| r.name == "bar").unwrap();
@@ -583,7 +618,10 @@ mod tests {
         );
         let idx = Index::build(&dir).unwrap();
         let g = RefGraph::build(&idx);
-        assert!(g.referencers("retry").is_empty(), "comparacao e por identificador inteiro");
+        assert!(
+            g.referencers("retry").is_empty(),
+            "comparacao e por identificador inteiro"
+        );
         let sites = g.referencers("retry_after");
         assert_eq!(sites.len(), 1, "{sites:?}");
         assert_eq!(sites[0].path, "b.rs");
@@ -622,7 +660,10 @@ mod tests {
         let idx = Index::build(&dir).unwrap();
         let g = RefGraph::build(&idx);
         let imp = g.impact("um", 3);
-        assert_eq!(imp.max_depth, 1, "o ciclo volta ao arquivo ja visto: {imp:?}");
+        assert_eq!(
+            imp.max_depth, 1,
+            "o ciclo volta ao arquivo ja visto: {imp:?}"
+        );
         assert_eq!(imp.files.len(), 1);
         assert_eq!(imp.files[0].path, "b.rs");
         let _ = std::fs::remove_dir_all(&dir);
@@ -647,18 +688,32 @@ mod tests {
         assert_eq!(por("c.rs"), Some(2), "{imp:?}");
         assert!(imp.symbols.contains(&"raiz".to_string()));
         let fundo = g.impact("raiz", 1);
-        assert_eq!(fundo.files.len(), 1, "profundidade 1 nao alcanca c.rs: {fundo:?}");
+        assert_eq!(
+            fundo.files.len(),
+            1,
+            "profundidade 1 nao alcanca c.rs: {fundo:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn refs_atravessam_o_cache_em_disco() {
-        let dir = temp("cache", &[("a.rs", "pub fn alvo() {}\npub fn usa() { alvo(); }\n")]);
+        let dir = temp(
+            "cache",
+            &[("a.rs", "pub fn alvo() {}\npub fn usa() { alvo(); }\n")],
+        );
         let (idx, _d, cache) = Index::build_with_cache(&dir, None);
-        assert!(!idx.file("a.rs").unwrap().refs.is_empty(), "refs saem do parse");
+        assert!(
+            !idx.file("a.rs").unwrap().refs.is_empty(),
+            "refs saem do parse"
+        );
         let (idx2, d2, _) = Index::build_with_cache(&dir, Some(&cache));
         assert_eq!(d2.parsed, 0, "veio do cache: {d2:?}");
-        assert_eq!(idx2.file("a.rs").unwrap().refs, idx.file("a.rs").unwrap().refs, "refs sobrevivem ao cache");
+        assert_eq!(
+            idx2.file("a.rs").unwrap().refs,
+            idx.file("a.rs").unwrap().refs,
+            "refs sobrevivem ao cache"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -673,5 +728,32 @@ mod tests {
         let refs = extract_refs("a.js", js);
         let nomes: Vec<&str> = refs.iter().map(|r| r.name.as_str()).collect();
         assert!(nomes.contains(&"b") && nomes.contains(&"a"), "js: {refs:?}");
+    }
+
+    #[test]
+    fn papel_do_simbolo_conta_chamadas_e_usos() {
+        let dir = temp(
+            "papel",
+            &[
+                (
+                    "a.rs",
+                    "pub fn folha() -> u32 { 1 }\npub fn meio() { folha(); }\n",
+                ),
+                (
+                    "b.rs",
+                    "pub fn usa() { meio(); }\npub fn usa2() { meio(); }\n",
+                ),
+            ],
+        );
+        let idx = Index::build(&dir).unwrap();
+        let g = RefGraph::build(&idx);
+
+        // `folha` nao chama ninguem do projeto e e usada por um site.
+        assert_eq!(g.role("folha"), (0, 1), "folha e folha: {g:?}");
+        // `meio` chama `folha` e e usada por dois sites (dois arquivos/linhas).
+        assert_eq!(g.role("meio"), (1, 2), "meio e hub: {g:?}");
+        // Simbolo desconhecido: zero dos dois lados (o stub nao inventa papel).
+        assert_eq!(g.role("nao_existe"), (0, 0));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

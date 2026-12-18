@@ -290,11 +290,15 @@ impl Bus {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        Self { inner: Mutex::new(Channel::new(participants)) }
+        Self {
+            inner: Mutex::new(Channel::new(participants)),
+        }
     }
 
     pub fn from_channel(channel: Channel) -> Self {
-        Self { inner: Mutex::new(channel) }
+        Self {
+            inner: Mutex::new(channel),
+        }
     }
 
     /// Lock tolerante a veneno: se um participante entrou em panico segurando o
@@ -367,7 +371,10 @@ pub struct Member {
 
 impl Member {
     pub fn new(name: impl Into<String>, bus: Arc<Bus>) -> Self {
-        Self { name: name.into(), bus }
+        Self {
+            name: name.into(),
+            bus,
+        }
     }
 }
 
@@ -382,7 +389,9 @@ mod tests {
     #[test]
     fn asterisco_resolve_para_todos_menos_o_remetente() {
         let mut c = canal();
-        let m = c.send("dev", &[ALL.to_string()], MessageKind::Note, "oi").unwrap();
+        let m = c
+            .send("dev", &[ALL.to_string()], MessageKind::Note, "oi")
+            .unwrap();
         assert_eq!(m.recipients, vec!["revisor".to_string(), "qa".to_string()]);
         assert_eq!(m.id, 1);
     }
@@ -397,22 +406,32 @@ mod tests {
     #[test]
     fn destinatario_desconhecido_e_erro_previsto() {
         let mut c = canal();
-        let err = c.send("dev", &["ninguem".into()], MessageKind::Note, "x").unwrap_err();
+        let err = c
+            .send("dev", &["ninguem".into()], MessageKind::Note, "x")
+            .unwrap_err();
         assert!(err.to_string().contains("desconhecido"), "{err}");
     }
 
     #[test]
     fn remetente_nao_registrado_e_mensagem_vazia_sao_recusados() {
         let mut c = canal();
-        assert!(c.send("intruso", &[ALL.into()], MessageKind::Note, "x").is_err());
-        assert!(c.send("dev", &[ALL.into()], MessageKind::Note, "   ").is_err());
-        assert!(c.history().is_empty(), "nada entra no canal quando o envio falha");
+        assert!(c
+            .send("intruso", &[ALL.into()], MessageKind::Note, "x")
+            .is_err());
+        assert!(c
+            .send("dev", &[ALL.into()], MessageKind::Note, "   ")
+            .is_err());
+        assert!(
+            c.history().is_empty(),
+            "nada entra no canal quando o envio falha"
+        );
     }
 
     #[test]
     fn cursor_por_participante_ler_nao_rouba_do_colega() {
         let mut c = canal();
-        c.send("dev", &[ALL.into()], MessageKind::Note, "para os dois").unwrap();
+        c.send("dev", &[ALL.into()], MessageKind::Note, "para os dois")
+            .unwrap();
         let do_revisor = c.drain("revisor").unwrap();
         assert_eq!(do_revisor.len(), 1);
         // O qa ainda tem a mesma mensagem pendente.
@@ -427,17 +446,25 @@ mod tests {
     #[test]
     fn remetente_nao_recebe_a_propria_mensagem_coletiva() {
         let mut c = canal();
-        c.send("dev", &[ALL.into()], MessageKind::Note, "oi").unwrap();
+        c.send("dev", &[ALL.into()], MessageKind::Note, "oi")
+            .unwrap();
         assert!(!c.pending_for("dev"));
     }
 
     #[test]
     fn recem_chegado_com_start_after_nao_e_inundado() {
         let mut c = canal();
-        c.send("dev", &[ALL.into()], MessageKind::Note, "historico").unwrap();
+        c.send("dev", &[ALL.into()], MessageKind::Note, "historico")
+            .unwrap();
         c.register("novo", c.last_id()).unwrap();
         assert!(c.drain("novo").unwrap().is_empty());
-        c.send("dev", &["novo".into()], MessageKind::Handoff, "agora e com voce").unwrap();
+        c.send(
+            "dev",
+            &["novo".into()],
+            MessageKind::Handoff,
+            "agora e com voce",
+        )
+        .unwrap();
         let recebidas = c.drain("novo").unwrap();
         assert_eq!(recebidas.len(), 1);
         assert_eq!(recebidas[0].kind, MessageKind::Handoff);
@@ -461,19 +488,32 @@ mod tests {
     #[test]
     fn transcript_mostra_remetente_destinatarios_e_tipo() {
         let mut c = canal();
-        c.send("dev", &["revisor".into()], MessageKind::Handoff, "implementei X").unwrap();
+        c.send(
+            "dev",
+            &["revisor".into()],
+            MessageKind::Handoff,
+            "implementei X",
+        )
+        .unwrap();
         let t = c.transcript();
-        assert!(t.contains("#1 dev -> revisor [handoff]: implementei X"), "{t}");
+        assert!(
+            t.contains("#1 dev -> revisor [handoff]: implementei X"),
+            "{t}"
+        );
     }
 
     #[test]
     fn canal_serializa_e_volta_com_cursores() {
         let mut c = canal();
-        c.send("dev", &[ALL.into()], MessageKind::Ask, "pergunta").unwrap();
+        c.send("dev", &[ALL.into()], MessageKind::Ask, "pergunta")
+            .unwrap();
         c.drain("revisor").unwrap();
         let json = serde_json::to_string(&c).unwrap();
         let voltou: Channel = serde_json::from_str(&json).unwrap();
-        assert!(voltou.pending_for("qa"), "cursor do qa devia estar preservado");
+        assert!(
+            voltou.pending_for("qa"),
+            "cursor do qa devia estar preservado"
+        );
         assert!(!voltou.pending_for("revisor"));
         assert_eq!(voltou.last_id(), 1);
     }
@@ -483,7 +523,13 @@ mod tests {
         let bus = Arc::new(Bus::new(["dev", "revisor"]));
         let b2 = Arc::clone(&bus);
         let t = std::thread::spawn(move || {
-            b2.send("dev", &["revisor".into()], MessageKind::Handoff, "de outra thread").unwrap();
+            b2.send(
+                "dev",
+                &["revisor".into()],
+                MessageKind::Handoff,
+                "de outra thread",
+            )
+            .unwrap();
         });
         t.join().unwrap();
         let recebidas = bus.drain("revisor").unwrap();

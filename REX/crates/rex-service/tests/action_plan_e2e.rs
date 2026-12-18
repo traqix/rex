@@ -42,8 +42,14 @@ fn workspace(nome: &str) -> std::path::PathBuf {
 
 fn rodar(dir: &std::path::Path, query: &str) -> (rex_agent::Metrics, Vec<String>, StopReason) {
     let cfg = RexConfig::new(dir);
-    let llm = Arc::new(Captura { prompts: Mutex::new(Vec::new()) });
-    let tools = ToolContext::new(cfg.clone(), rex_web::default_fetcher(), Arc::new(FakeShell::ok("ok")));
+    let llm = Arc::new(Captura {
+        prompts: Mutex::new(Vec::new()),
+    });
+    let tools = ToolContext::new(
+        cfg.clone(),
+        rex_web::default_fetcher(),
+        Arc::new(FakeShell::ok("ok")),
+    );
     let mut agent = Agent::new(cfg, Box::new(Sharing(Arc::clone(&llm))), tools);
     let out = agent.run_turn(query).expect("turno roda");
     let prompts = llm.prompts.lock().unwrap().clone();
@@ -68,14 +74,27 @@ fn pedido_de_criar_arquivo_chega_ao_modelo_com_plano_de_acao_na_primeira_volta()
     // O modelo resolveu em UMA volta: nao gastou chamada para descobrir o alvo.
     assert_eq!(prompts.len(), 1, "uma unica chamada ao modelo");
     let primeiro = &prompts[0];
-    assert!(primeiro.contains("PLANO DE ACAO SUGERIDO"), "sem plano no prompt");
+    assert!(
+        primeiro.contains("PLANO DE ACAO SUGERIDO"),
+        "sem plano no prompt"
+    );
     assert!(primeiro.contains("write_file"), "sem o passo de escrita");
     assert!(primeiro.contains("notas.md"), "sem o alvo resolvido");
-    assert!(primeiro.contains("cargo test"), "sem o comando de teste do projeto");
-    assert!(primeiro.contains("batch"), "sem a orientacao de mandar tudo num batch");
+    assert!(
+        primeiro.contains("cargo test"),
+        "sem o comando de teste do projeto"
+    );
+    assert!(
+        primeiro.contains("batch"),
+        "sem a orientacao de mandar tudo num batch"
+    );
 
     // E as metricas contam o que foi antecipado.
-    assert_eq!(metrics.anticipated_actions, 2, "write_file + run_command: {:?}", metrics);
+    assert_eq!(
+        metrics.anticipated_actions, 2,
+        "write_file + run_command: {:?}",
+        metrics
+    );
     assert_eq!(metrics.action_target.as_deref(), Some("notas.md"));
     assert_eq!(metrics.rounds, 1);
     let _ = std::fs::remove_dir_all(&dir);
@@ -88,7 +107,10 @@ fn pedido_de_editar_arquivo_existente_avisa_que_o_conteudo_ja_esta_no_contexto()
 
     let (metrics, prompts, _stop) = rodar(&dir, "corrija lib.rs");
     let primeiro = &prompts[0];
-    assert!(primeiro.contains("ARQUIVO EM ESTUDO: lib.rs"), "o alvo devia entrar inteiro");
+    assert!(
+        primeiro.contains("ARQUIVO EM ESTUDO: lib.rs"),
+        "o alvo devia entrar inteiro"
+    );
     assert!(primeiro.contains("edit_file"), "{}", primeiro);
     assert!(primeiro.contains("nao chame read_file"), "{}", primeiro);
     assert_eq!(metrics.action_target.as_deref(), Some("lib.rs"));

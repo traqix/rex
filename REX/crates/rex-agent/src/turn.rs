@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use rex_budget::compaction::{compact_history_with, Structure as CompactStructure};
-use rex_core::structure::QueryKey;
 use rex_budget::meter::{BudgetMeter, Limits, StopReason};
 use rex_core::message::{Grant, Message, Role, ToolCall};
+use rex_core::structure::QueryKey;
 use rex_core::{LlmClient, LlmRequest, RexConfig, RexResult};
 use rex_index::handle::IndexHandle;
 use rex_index::index::Index;
@@ -163,7 +163,9 @@ impl Agent {
     }
 
     fn cancelled(&self) -> bool {
-        self.cancel.as_ref().is_some_and(|f| f.load(Ordering::SeqCst))
+        self.cancel
+            .as_ref()
+            .is_some_and(|f| f.load(Ordering::SeqCst))
     }
 
     /// Roda um turno completo para `query`. Erros de teto voltam como `TurnOutcome`
@@ -192,7 +194,8 @@ impl Agent {
     /// Guarda o par user/assistant e corta em `HISTORY_LIMIT` mensagens.
     fn remember(&mut self, query: &str, answer: &str) {
         self.history.push(Message::user(query.to_string()));
-        self.history.push(Message::assistant(answer.to_string(), Vec::new()));
+        self.history
+            .push(Message::assistant(answer.to_string(), Vec::new()));
         while self.history.len() > HISTORY_LIMIT {
             // Descarta o par mais antigo (nunca deixa comecar em `assistant`).
             let drop = if self.history.len() >= 2 { 2 } else { 1 };
@@ -214,7 +217,11 @@ impl Agent {
                 metrics.index_reused = delta.reused;
                 handle.read(|idx| anticipate(idx, &self.cfg, query))
             }
-            None => anticipate(&Index::build(&self.cfg.workspace).unwrap_or_default(), &self.cfg, query),
+            None => anticipate(
+                &Index::build(&self.cfg.workspace).unwrap_or_default(),
+                &self.cfg,
+                query,
+            ),
         };
         metrics.anticipated_chars = ant.chars;
         metrics.anticipated_files = ant.files.len();
@@ -276,7 +283,9 @@ impl Agent {
         loop {
             // 1b) cancelamento pedido pela casca (botao parar)
             if self.cancelled() {
-                self.emit(TurnEvent::Stopped { reason: "cancelado".to_string() });
+                self.emit(TurnEvent::Stopped {
+                    reason: "cancelado".to_string(),
+                });
                 return Ok(TurnOutcome {
                     answer: "turno cancelado pelo usuario".to_string(),
                     stop: StopReason::Cancelled,
@@ -286,14 +295,18 @@ impl Agent {
 
             // 2) tetos (teto total, max_turns, estagnacao, maratona)
             if let Some(stop) = meter.step(&limits, had_novelty, had_action) {
-                self.emit(TurnEvent::Stopped { reason: stop.message().to_string() });
+                self.emit(TurnEvent::Stopped {
+                    reason: stop.message().to_string(),
+                });
                 return Ok(TurnOutcome {
                     answer: stop.message().to_string(),
                     stop,
                     metrics: finish(metrics, &meter),
                 });
             }
-            self.emit(TurnEvent::RoundStarted { round: meter.rounds });
+            self.emit(TurnEvent::RoundStarted {
+                round: meter.rounds,
+            });
 
             // 3) compactacao antes de chamar o modelo
             //
@@ -358,7 +371,10 @@ impl Agent {
             }
 
             // 6) executa as ferramentas da volta e devolve os resultados
-            messages.push(Message::assistant(resp.content.clone(), resp.tool_calls.clone()));
+            messages.push(Message::assistant(
+                resp.content.clone(),
+                resp.tool_calls.clone(),
+            ));
             let mut any_novelty = false;
             let mut any_action = false;
             for call in &resp.tool_calls {
@@ -435,7 +451,9 @@ impl Agent {
         call: &ToolCall,
         metrics: &mut Metrics,
     ) -> ToolCall {
-        let Some(handle) = &self.index else { return call.clone() };
+        let Some(handle) = &self.index else {
+            return call.clone();
+        };
         // Consulta ao indice em memoria, sob lock: uma funcao so, usada pelos dois
         // caminhos (chamada de topo e item de batch).
         let ask = |key: &QueryKey| handle.read(|idx| rex_index::structure::answer(idx, key));
@@ -447,13 +465,21 @@ impl Agent {
             }
             metrics.reread_resolved += quantos;
             metrics.reread_extra_lines += extra;
-            return ToolCall { args, ..call.clone() };
+            return ToolCall {
+                args,
+                ..call.clone()
+            };
         }
 
-        let Some(w) = crate::reread::widen_call(messages, call, &ask) else { return call.clone() };
+        let Some(w) = crate::reread::widen_call(messages, call, &ask) else {
+            return call.clone();
+        };
         metrics.reread_resolved += 1;
         metrics.reread_extra_lines += w.extra_lines();
-        ToolCall { args: w.args, ..call.clone() }
+        ToolCall {
+            args: w.args,
+            ..call.clone()
+        }
     }
     /// Despacha com cache por argumento canonico (ADR-016). So ferramentas puras
     /// entram; acao (escrita/comando) limpa o cache porque o disco mudou.
@@ -497,7 +523,9 @@ pub struct SupportedStructure<'a>(pub &'a Arc<IndexHandle>);
 
 impl CompactStructure for SupportedStructure<'_> {
     fn answer(&self, key: &QueryKey) -> rex_core::structure::QueryAnswer {
-        self.0.read(|idx| rex_index::structure::answer(idx, key))
+        // Com o grafo junto: o stub ganha o **papel** do simbolo (ADR-039).
+        self.0
+            .read_graph(|idx, graph| rex_index::structure::answer_with(idx, graph, key))
     }
 }
 
@@ -507,7 +535,10 @@ pub fn live_coverage(
     messages: &[Message],
     grants_by_call: &std::collections::BTreeMap<String, Vec<Grant>>,
 ) -> Coverage {
-    let mut all: Vec<Grant> = grants_by_call.get(SYSTEM_GRANTS).cloned().unwrap_or_default();
+    let mut all: Vec<Grant> = grants_by_call
+        .get(SYSTEM_GRANTS)
+        .cloned()
+        .unwrap_or_default();
     for msg in messages {
         if msg.role != Role::Tool || msg.compacted {
             continue;
@@ -534,5 +565,8 @@ fn finish(mut metrics: Metrics, meter: &BudgetMeter) -> Metrics {
 
 /// Helper publico para registrar grants vivos (usado por testes e pelo `rex-cli`).
 pub fn grant_records(grants: &[rex_core::Grant]) -> Vec<GrantRecord> {
-    grants.iter().map(|g| GrantRecord::new(g.key.clone(), g.from, g.to, g.total)).collect()
+    grants
+        .iter()
+        .map(|g| GrantRecord::new(g.key.clone(), g.from, g.to, g.total))
+        .collect()
 }

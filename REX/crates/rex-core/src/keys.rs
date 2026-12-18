@@ -61,7 +61,13 @@ pub fn normalize_url(raw: &str) -> String {
         Some(u) => format!("{u}@{host_out}"),
         None => host_out,
     };
-    format!("{}://{}{}{}", scheme.to_lowercase(), auth, clean_path, query)
+    format!(
+        "{}://{}{}{}",
+        scheme.to_lowercase(),
+        auth,
+        clean_path,
+        query
+    )
 }
 
 pub fn web_key(url: &str) -> String {
@@ -74,14 +80,23 @@ mod tests {
 
     #[test]
     fn file_key_normaliza_barras_e_caixa() {
-        assert_eq!(file_key("./Crates\\Rex-Core\\src\\Lib.rs"), "file:crates/rex-core/src/lib.rs");
+        assert_eq!(
+            file_key("./Crates\\Rex-Core\\src\\Lib.rs"),
+            "file:crates/rex-core/src/lib.rs"
+        );
     }
 
     #[test]
     fn url_perde_fragmento_e_porta_implicita() {
-        assert_eq!(normalize_url("HTTPS://Exemplo.COM:443/Page?a=1#topo"), "https://exemplo.com/Page?a=1");
+        assert_eq!(
+            normalize_url("HTTPS://Exemplo.COM:443/Page?a=1#topo"),
+            "https://exemplo.com/Page?a=1"
+        );
         assert_eq!(normalize_url("http://exemplo.com"), "http://exemplo.com/");
-        assert_eq!(normalize_url("https://exemplo.com:8443/x"), "https://exemplo.com:8443/x");
+        assert_eq!(
+            normalize_url("https://exemplo.com:8443/x"),
+            "https://exemplo.com:8443/x"
+        );
     }
 
     #[test]

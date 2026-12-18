@@ -9,9 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use rex_agent::turn::Agent;
-use rex_core::{
-    LlmClient, LlmRequest, LlmResponse, RexConfig, RexResult, ToolCall,
-};
+use rex_core::{LlmClient, LlmRequest, LlmResponse, RexConfig, RexResult, ToolCall};
 use rex_llm::scripted::ScriptedLlm;
 use rex_tools::registry::ToolContext;
 use rex_tools::shell::FakeShell;
@@ -24,14 +22,16 @@ struct RecordingLlm {
 
 impl RecordingLlm {
     fn new(script: Vec<LlmResponse>) -> Self {
-        Self { script: RefCell::new(script), prompts: RefCell::new(Vec::new()) }
+        Self {
+            script: RefCell::new(script),
+            prompts: RefCell::new(Vec::new()),
+        }
     }
 
     /// Todo o texto que foi para o modelo na ultima chamada (system + mensagens).
     fn ultimo_prompt(&self) -> String {
         self.prompts.borrow().last().cloned().unwrap_or_default()
     }
-
 }
 
 impl LlmClient for RecordingLlm {
@@ -98,8 +98,10 @@ fn fontes(n: usize) -> Vec<(String, String)> {
 #[test]
 fn stub_carrega_ancora_da_compilacao_e_o_resumo_da_chamada() {
     let fontes = fontes(6);
-    let pares: Vec<(&str, &str)> =
-        fontes.iter().map(|(n, c)| (n.as_str(), c.as_str())).collect();
+    let pares: Vec<(&str, &str)> = fontes
+        .iter()
+        .map(|(n, c)| (n.as_str(), c.as_str()))
+        .collect();
     let dir = workspace("ancora", &pares);
     let cfg = cfg_apertada(&dir);
 
@@ -119,29 +121,33 @@ fn stub_carrega_ancora_da_compilacao_e_o_resumo_da_chamada() {
         rex_web::default_fetcher(),
         Arc::new(FakeShell::ok("ok")),
     );
-    let mut agent = Agent::new(
-        cfg,
-        Box::new(llm),
-        tools,
-    );
+    let mut agent = Agent::new(cfg, Box::new(llm), tools);
     let out = agent.run_turn("leia os arquivos").unwrap();
     let metrics = out.metrics;
 
-    assert!(metrics.compacted_results > 0, "a janela apertada tem de compactar: {metrics:?}");
+    assert!(
+        metrics.compacted_results > 0,
+        "a janela apertada tem de compactar: {metrics:?}"
+    );
     assert!(
         metrics.compacted_anchors > 0,
         "as linhas-ancora tem de sobreviver no stub: {metrics:?}"
     );
     // 6 resultados vivos, keep_full=2, slack=2 -> gatilho 4: sobram 2 vivos.
-    assert_eq!(metrics.tool_blocked, 0, "nenhuma leitura foi bloqueada: {metrics:?}");
+    assert_eq!(
+        metrics.tool_blocked, 0,
+        "nenhuma leitura foi bloqueada: {metrics:?}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn o_prompt_que_vai_ao_modelo_tem_o_stub_e_nao_o_texto() {
     let fontes = fontes(6);
-    let pares: Vec<(&str, &str)> =
-        fontes.iter().map(|(n, c)| (n.as_str(), c.as_str())).collect();
+    let pares: Vec<(&str, &str)> = fontes
+        .iter()
+        .map(|(n, c)| (n.as_str(), c.as_str()))
+        .collect();
     let dir = workspace("stub", &pares);
     let cfg = cfg_apertada(&dir);
 
@@ -164,7 +170,10 @@ fn o_prompt_que_vai_ao_modelo_tem_o_stub_e_nao_o_texto() {
     agent.run_turn("leia os arquivos").unwrap();
 
     let prompt = llm.ultimo_prompt();
-    assert!(prompt.contains("resultado compactado"), "a ultima volta ve o stub: {prompt}");
+    assert!(
+        prompt.contains("resultado compactado"),
+        "a ultima volta ve o stub: {prompt}"
+    );
     assert!(
         prompt.contains("error[E0425]"),
         "a ancora (erro de compilador) tem de chegar ao modelo: {prompt}"
@@ -204,8 +213,10 @@ impl LlmClient for LlmClonado {
 fn rea_leitura_depois_de_compactar_volta_a_ser_permitida() {
     // Estigar tira o resultado do contexto -> o grant sai com ele -> reler e legitimo.
     let fontes = fontes(6);
-    let pares: Vec<(&str, &str)> =
-        fontes.iter().map(|(n, c)| (n.as_str(), c.as_str())).collect();
+    let pares: Vec<(&str, &str)> = fontes
+        .iter()
+        .map(|(n, c)| (n.as_str(), c.as_str()))
+        .collect();
     let dir = workspace("reler", &pares);
     let cfg = cfg_apertada(&dir);
 
@@ -232,7 +243,15 @@ fn rea_leitura_depois_de_compactar_volta_a_ser_permitida() {
     let mut agent = Agent::new(cfg, Box::new(LlmClonado(llm.clone())), tools);
     let out = agent.run_turn("leia os arquivos").unwrap();
 
-    assert_eq!(out.metrics.tool_blocked, 0, "reler o que foi estigado e permitido: {:?}", out.metrics);
-    assert_eq!(out.metrics.tool_calls, 7, "7 chamadas atendidas: {:?}", out.metrics);
+    assert_eq!(
+        out.metrics.tool_blocked, 0,
+        "reler o que foi estigado e permitido: {:?}",
+        out.metrics
+    );
+    assert_eq!(
+        out.metrics.tool_calls, 7,
+        "7 chamadas atendidas: {:?}",
+        out.metrics
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -39,8 +39,12 @@ pub enum Line {
         model: String,
     },
     /// Inicio de um turno (numeracao 1-based, monotonica dentro da sessao).
-    Turn { n: u32 },
-    User { text: String },
+    Turn {
+        n: u32,
+    },
+    User {
+        text: String,
+    },
     Tool {
         round: u32,
         name: String,
@@ -50,7 +54,9 @@ pub enum Line {
         blocked: bool,
         action: bool,
     },
-    Answer { text: String },
+    Answer {
+        text: String,
+    },
     Stop {
         reason: String,
         rounds: u32,
@@ -104,7 +110,11 @@ impl Session {
             let _ = append_line(&path, &header);
             0
         };
-        Session { id: id.to_string(), path, turns }
+        Session {
+            id: id.to_string(),
+            path,
+            turns,
+        }
     }
 
     /// Cria uma sessao nova (id por tempo + pid) ja com o `Header` gravado.
@@ -134,7 +144,12 @@ impl Session {
         let n = no_disco.max(self.turns) + 1;
         self.turns = n;
         append_line(&self.path, &Line::Turn { n })?;
-        append_line(&self.path, &Line::User { text: clip(query, MAX_TEXT) })?;
+        append_line(
+            &self.path,
+            &Line::User {
+                text: clip(query, MAX_TEXT),
+            },
+        )?;
         Ok(n)
     }
 
@@ -169,11 +184,17 @@ impl Session {
     ) -> std::io::Result<()> {
         append_line(
             &self.path,
-            &Line::Answer { text: clip(answer, MAX_TEXT) },
+            &Line::Answer {
+                text: clip(answer, MAX_TEXT),
+            },
         )?;
         append_line(
             &self.path,
-            &Line::Stop { reason: reason.to_string(), rounds, tokens },
+            &Line::Stop {
+                reason: reason.to_string(),
+                rounds,
+                tokens,
+            },
         )
     }
 
@@ -237,7 +258,10 @@ fn append_line(path: &Path, line: &Line) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
     let raw = serde_json::to_string(line).map_err(std::io::Error::other)?;
     writeln!(f, "{raw}")
 }
@@ -252,7 +276,10 @@ fn digests(lines: &[Line]) -> Vec<TurnDigest> {
                 if let Some(c) = cur.take() {
                     out.push(c);
                 }
-                cur = Some(TurnDigest { n: *n, ..Default::default() });
+                cur = Some(TurnDigest {
+                    n: *n,
+                    ..Default::default()
+                });
             }
             Line::User { text } => {
                 if let Some(c) = cur.as_mut() {
@@ -277,7 +304,11 @@ fn digests(lines: &[Line]) -> Vec<TurnDigest> {
                     c.answer = text.clone();
                 }
             }
-            Line::Stop { reason, rounds, tokens } => {
+            Line::Stop {
+                reason,
+                rounds,
+                tokens,
+            } => {
                 if let Some(c) = cur.as_mut() {
                     c.stop = reason.clone();
                     c.rounds = *rounds;
@@ -438,17 +469,29 @@ mod tests {
         assert_eq!(s.turns(), 0);
         let n = s.begin_turn("crie notas.md").unwrap();
         assert_eq!(n, 1);
-        s.tool(1, "write_file", Some("notas.md"), 120, false, true).unwrap();
+        s.tool(1, "write_file", Some("notas.md"), 120, false, true)
+            .unwrap();
         s.end_turn("criei notas.md", "completed", 2, 900).unwrap();
 
         let lines = s.lines();
         assert!(matches!(&lines[0], Line::Header { version, .. } if *version == VERSION));
         assert_eq!(lines[1], Line::Turn { n: 1 });
-        assert_eq!(lines[2], Line::User { text: "crie notas.md".into() });
-        assert!(matches!(&lines[3], Line::Tool { name, action, .. } if name == "write_file" && *action));
+        assert_eq!(
+            lines[2],
+            Line::User {
+                text: "crie notas.md".into()
+            }
+        );
+        assert!(
+            matches!(&lines[3], Line::Tool { name, action, .. } if name == "write_file" && *action)
+        );
         assert!(matches!(&lines[5], Line::Stop { reason, .. } if reason == "completed"));
         assert!(s.path().ends_with(format!("{}.jsonl", s.id())));
-        assert!(s.path().to_string_lossy().replace('\\', "/").contains(".rex/sessions"));
+        assert!(s
+            .path()
+            .to_string_lossy()
+            .replace('\\', "/")
+            .contains(".rex/sessions"));
     }
 
     #[test]
@@ -464,12 +507,18 @@ mod tests {
         assert_eq!(again.begin_turn("dois").unwrap(), 2);
         let linhas = again.lines();
         assert_eq!(
-            linhas.iter().filter(|l| matches!(l, Line::Turn { .. })).count(),
+            linhas
+                .iter()
+                .filter(|l| matches!(l, Line::Turn { .. }))
+                .count(),
             2
         );
         // O header nao e reescrito.
         assert_eq!(
-            linhas.iter().filter(|l| matches!(l, Line::Header { .. })).count(),
+            linhas
+                .iter()
+                .filter(|l| matches!(l, Line::Header { .. }))
+                .count(),
             1
         );
     }
@@ -480,8 +529,17 @@ mod tests {
         let mut s = Session::create(&dir, "ws", "m");
         for i in 1..=4 {
             s.begin_turn(&format!("pedido {i}")).unwrap();
-            s.tool(1, "read_file", Some(&format!("src/f{i}.rs")), 10, false, false).unwrap();
-            s.end_turn(&format!("resposta {i}"), "completed", i, 100).unwrap();
+            s.tool(
+                1,
+                "read_file",
+                Some(&format!("src/f{i}.rs")),
+                10,
+                false,
+                false,
+            )
+            .unwrap();
+            s.end_turn(&format!("resposta {i}"), "completed", i, 100)
+                .unwrap();
         }
         // Turno aberto sem Stop: nao entra na retomada.
         let mut aberto = Session::open(&dir, s.id(), "ws", "m");
@@ -516,7 +574,8 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(5));
         let mut b = Session::create(&dir, "ws", "m");
         b.begin_turn("novo").unwrap();
-        b.tool(1, "write_file", Some("x.md"), 5, false, true).unwrap();
+        b.tool(1, "write_file", Some("x.md"), 5, false, true)
+            .unwrap();
         b.end_turn("feito", "turn_ceiling", 3, 42).unwrap();
 
         let listed = list(&dir);

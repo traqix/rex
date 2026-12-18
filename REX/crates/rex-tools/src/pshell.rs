@@ -58,7 +58,10 @@ struct Session {
 impl PersistentShell {
     pub fn new() -> Self {
         Self {
-            state: Mutex::new(Inner { session: None, degraded: false }),
+            state: Mutex::new(Inner {
+                session: None,
+                degraded: false,
+            }),
             seq: AtomicU64::new(0),
             spawns: AtomicUsize::new(0),
         }
@@ -137,7 +140,9 @@ impl ShellRunner for PersistentShell {
             }
             return res;
         }
-        Err(RexError::Tool("shell persistente nao respondeu".to_string()))
+        Err(RexError::Tool(
+            "shell persistente nao respondeu".to_string(),
+        ))
     }
 }
 
@@ -156,9 +161,7 @@ impl Session {
 fn wrap(command: &str, cwd: &Path, n: u64) -> String {
     let dir = cwd.display().to_string();
     if cfg!(target_os = "windows") {
-        format!(
-            "cd /d \"{dir}\" >nul & {command} 2>&1 & echo. & echo {MARK}{n}:!ERRORLEVEL!"
-        )
+        format!("cd /d \"{dir}\" >nul & {command} 2>&1 & echo. & echo {MARK}{n}:!ERRORLEVEL!")
     } else {
         let dir = dir.replace('\'', "'\\''");
         format!(
@@ -189,10 +192,17 @@ fn spawn_session(cwd: &Path) -> RexResult<Session> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
 
-    let mut child = cmd.spawn().map_err(|e| RexError::Tool(format!("spawn do shell: {e}")))?;
-    let stdin = child.stdin.take().ok_or_else(|| RexError::Tool("shell sem stdin".to_string()))?;
-    let stdout =
-        child.stdout.take().ok_or_else(|| RexError::Tool("shell sem stdout".to_string()))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| RexError::Tool(format!("spawn do shell: {e}")))?;
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| RexError::Tool("shell sem stdin".to_string()))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| RexError::Tool("shell sem stdout".to_string()))?;
 
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
     std::thread::Builder::new()
@@ -248,8 +258,10 @@ fn read_until_marker(
                 let trimmed = text.trim_end_matches(['\r', '\n']);
                 if let Some(pos) = trimmed.find(marker) {
                     push_line(&mut out, &trimmed[..pos], &mut truncated);
-                    let code =
-                        trimmed[pos + marker.len()..].trim().parse::<i32>().unwrap_or(-1);
+                    let code = trimmed[pos + marker.len()..]
+                        .trim()
+                        .parse::<i32>()
+                        .unwrap_or(-1);
                     return (
                         Ok(ShellOutput {
                             status: code,
@@ -323,7 +335,11 @@ mod tests {
         let sh = PersistentShell::new();
         let ok = sh.run("echo ok", &cwd(), 5000).unwrap();
         assert_eq!(ok.status, 0, "{ok:?}");
-        let failing = if cfg!(target_os = "windows") { "cmd /c exit 3" } else { "sh -c 'exit 3'" };
+        let failing = if cfg!(target_os = "windows") {
+            "cmd /c exit 3"
+        } else {
+            "sh -c 'exit 3'"
+        };
         let bad = sh.run(failing, &cwd(), 5000).unwrap();
         assert_eq!(bad.status, 3, "{bad:?}");
         assert!(!bad.timed_out);
@@ -343,11 +359,13 @@ mod tests {
     fn estado_do_interpretador_sobrevive_entre_comandos() {
         let sh = PersistentShell::new();
         if cfg!(target_os = "windows") {
-            sh.run("set REX_SHELL_TESTE=persistiu", &cwd(), 5000).unwrap();
+            sh.run("set REX_SHELL_TESTE=persistiu", &cwd(), 5000)
+                .unwrap();
             let out = sh.run("echo %REX_SHELL_TESTE%", &cwd(), 5000).unwrap();
             assert!(out.stdout.contains("persistiu"), "{out:?}");
         } else {
-            sh.run("export REX_SHELL_TESTE=persistiu", &cwd(), 5000).unwrap();
+            sh.run("export REX_SHELL_TESTE=persistiu", &cwd(), 5000)
+                .unwrap();
             let out = sh.run("echo $REX_SHELL_TESTE", &cwd(), 5000).unwrap();
             assert!(out.stdout.contains("persistiu"), "{out:?}");
         }
@@ -359,7 +377,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rex_shell_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let sh = PersistentShell::new();
-        let cmd = if cfg!(target_os = "windows") { "cd" } else { "pwd" };
+        let cmd = if cfg!(target_os = "windows") {
+            "cd"
+        } else {
+            "pwd"
+        };
         let out = sh.run(cmd, &dir, 5000).unwrap();
         let needle = format!("rex_shell_{}", std::process::id());
         assert!(out.stdout.to_lowercase().contains(&needle), "{out:?}");
@@ -382,6 +404,10 @@ mod tests {
         let after = sh.run("echo vivo", &cwd(), 5000).unwrap();
         assert!(after.stdout.contains("vivo"), "{after:?}");
         assert_eq!(after.status, 0);
-        assert_eq!(sh.spawns(), 2, "processo morto no timeout e recriado depois");
+        assert_eq!(
+            sh.spawns(),
+            2,
+            "processo morto no timeout e recriado depois"
+        );
     }
 }

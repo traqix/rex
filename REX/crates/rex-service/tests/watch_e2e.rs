@@ -58,7 +58,11 @@ fn servico_sobe_vigia_nativo_e_o_indice_se_atualiza_sozinho() {
     let handle = svc.index_handle();
     handle.refresh();
     let watcher = svc.watch_index(1_500);
-    assert_eq!(watcher.engine(), Engine::Native, "motor nativo nestas plataformas");
+    assert_eq!(
+        watcher.engine(),
+        Engine::Native,
+        "motor nativo nestas plataformas"
+    );
 
     // O arquivo aparece enquanto "a janela esta aberta": o vigia deve pegar sozinho.
     std::fs::write(dir.join("src/b.rs"), "pub fn beta() {}\npub fn gama() {}\n").unwrap();
@@ -97,8 +101,14 @@ fn turno_seguinte_nao_paga_a_varredura_que_o_vigia_ja_fez() {
     )
     .with_index(Arc::clone(&handle));
     let metrics = agent.run_turn("explique beta").unwrap().metrics;
-    assert_eq!(metrics.index_parsed, 0, "o vigia ja tinha indexado: {metrics:?}");
-    assert_eq!(metrics.index_reused, 2, "os dois fontes vieram do indice vivo: {metrics:?}");
+    assert_eq!(
+        metrics.index_parsed, 0,
+        "o vigia ja tinha indexado: {metrics:?}"
+    );
+    assert_eq!(
+        metrics.index_reused, 2,
+        "os dois fontes vieram do indice vivo: {metrics:?}"
+    );
     drop(watcher);
     let _ = std::fs::remove_dir_all(&dir);
 }

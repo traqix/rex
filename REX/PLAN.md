@@ -240,6 +240,18 @@ Legenda: ✅ feito neste chassi · ⏳ fase seguinte
   métricas (`reread_resolved`, `reread_extra_lines`). `read_files` no batch fica de fora.
   **Testes: 8 novos (5 unit + 3 e2e em `reread_batch_e2e`). Total no workspace: 386 passed, 0 failed.**
 
+- [x] **F7.22 — compactação ancorada no `RefGraph`: o papel do símbolo no stub (ADR-039).**
+  A âncora estrutural (ADR-036) dizia o que e onde; agora diz **quanto importa**:
+  `function retry_after (12-30) chama 3, usado por 7`. `rex_index::structure::answer_with(index, graph, key)`
+  preenche `StructSym::calls_out`/`called_by` a partir de `RefGraph::callees`/`referencers`
+  (`RefGraph::role`); `answer(index, key)` fica devolvendo zeros (sem grafo, sem palpite).
+  `IndexHandle::read_graph` constrói o grafo sob demanda e o reaproveita enquanto a
+  geração não muda (`graph_for`), então várias compactações no mesmo turno pagam uma vez.
+  `summary::role_of` só imprime o que é diferente de zero (símbolo folha e sem uso sai
+  idêntico ao formato anterior); `rex-budget` continua sem depender de `rex-index`.
+  **Testes: 5 unit + 3 e2e em `role_stub_e2e`. Total no workspace: 394 passed, 0 failed.**
+
+
 ## Riscos e mitigação
 | Risco | Mitigação |
 |---|---|

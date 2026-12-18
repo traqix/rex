@@ -33,15 +33,26 @@ pub struct ToolOutput {
 
 impl ToolOutput {
     pub fn text(content: impl Into<String>) -> Self {
-        Self { content: content.into(), novelty: true, ..Default::default() }
+        Self {
+            content: content.into(),
+            novelty: true,
+            ..Default::default()
+        }
     }
 
     pub fn blocked(msg: impl Into<String>) -> Self {
-        Self { content: msg.into(), blocked: true, ..Default::default() }
+        Self {
+            content: msg.into(),
+            blocked: true,
+            ..Default::default()
+        }
     }
 
     pub fn failure(tool: &str, why: impl std::fmt::Display) -> Self {
-        Self { content: format!("{tool} falhou: {why}"), ..Default::default() }
+        Self {
+            content: format!("{tool} falhou: {why}"),
+            ..Default::default()
+        }
     }
 }
 
@@ -60,7 +71,13 @@ pub struct ToolContext {
 
 impl ToolContext {
     pub fn new(cfg: RexConfig, fetcher: Arc<dyn Fetcher>, shell: Arc<dyn ShellRunner>) -> Self {
-        Self { cfg, fetcher, shell, gate: crate::gate::Gate::off(), member: None }
+        Self {
+            cfg,
+            fetcher,
+            shell,
+            gate: crate::gate::Gate::off(),
+            member: None,
+        }
     }
 
     /// Entra numa equipe: o agente ganha `send_message`/`read_messages` (ADR-027).
@@ -110,7 +127,10 @@ pub fn resolve_in_workspace(root: &Path, rel: &str) -> RexResult<PathBuf> {
 
 /// Caminho relativo (com `/`) de um arquivo dentro do workspace.
 pub fn relative_path(root: &Path, abs: &Path) -> String {
-    abs.strip_prefix(root).unwrap_or(abs).to_string_lossy().replace('\\', "/")
+    abs.strip_prefix(root)
+        .unwrap_or(abs)
+        .to_string_lossy()
+        .replace('\\', "/")
 }
 
 /// Despacho. Nunca devolve `Err`: falha de ferramenta e texto no historico (ADR-011).

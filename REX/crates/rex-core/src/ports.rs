@@ -93,7 +93,10 @@ pub struct NoNetworkFetcher;
 
 impl Fetcher for NoNetworkFetcher {
     fn fetch(&self, req: &FetchRequest) -> RexResult<FetchResponse> {
-        Err(crate::error::RexError::Tool(format!("rede desligada: {}", req.url)))
+        Err(crate::error::RexError::Tool(format!(
+            "rede desligada: {}",
+            req.url
+        )))
     }
 }
 
@@ -135,4 +138,3 @@ pub enum ApprovalDecision {
 pub trait Approver: Send + Sync {
     fn approve(&self, req: &ApprovalRequest) -> ApprovalDecision;
 }
-

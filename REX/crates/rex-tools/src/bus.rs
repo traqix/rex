@@ -13,9 +13,16 @@ pub const MAX_MESSAGE_CHARS: usize = 4_000;
 /// `send_message`: manda para um, para alguns ou para todos (`["*"]`).
 pub fn send(ctx: &ToolContext, args: &serde_json::Value) -> ToolOutput {
     let Some(member) = &ctx.member else {
-        return ToolOutput::failure("send_message", "canal indisponivel: agente fora de uma equipe");
+        return ToolOutput::failure(
+            "send_message",
+            "canal indisponivel: agente fora de uma equipe",
+        );
     };
-    let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let content = args
+        .get("content")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
     if content.is_empty() {
         return ToolOutput::failure("send_message", "argumento 'content' obrigatorio");
     }
@@ -28,9 +35,10 @@ pub fn send(ctx: &ToolContext, args: &serde_json::Value) -> ToolOutput {
     // `to` aceita lista (`["revisor"]`), `["*"]`, texto solto (`"revisor,qa"`) ou ausente
     // (= todos). O modelo erra a forma; o canal nao deve punir isso com um erro seco.
     let to: Vec<String> = match args.get("to") {
-        Some(serde_json::Value::Array(items)) => {
-            items.iter().filter_map(|v| v.as_str().map(|s| s.trim().to_string())).collect()
-        }
+        Some(serde_json::Value::Array(items)) => items
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+            .collect(),
         Some(serde_json::Value::String(s)) => s
             .split(',')
             .map(|p| p.trim().to_string())
@@ -61,7 +69,10 @@ pub fn send(ctx: &ToolContext, args: &serde_json::Value) -> ToolOutput {
 /// O resultado carrega o **tipo** da mensagem — o handoff se distingue do recado.
 pub fn read(ctx: &ToolContext, _args: &serde_json::Value) -> ToolOutput {
     let Some(member) = &ctx.member else {
-        return ToolOutput::failure("read_messages", "canal indisponivel: agente fora de uma equipe");
+        return ToolOutput::failure(
+            "read_messages",
+            "canal indisponivel: agente fora de uma equipe",
+        );
     };
     match member.bus.drain(&member.name) {
         Ok(pending) if pending.is_empty() => ToolOutput {
@@ -73,7 +84,15 @@ pub fn read(ctx: &ToolContext, _args: &serde_json::Value) -> ToolOutput {
             // O **tipo** vem junto: `handoff` e `ask` pedem acao, `note` e so recado.
             let text = pending
                 .iter()
-                .map(|m| format!("[#{} {} ({})] {}", m.id, m.sender, m.kind.as_str(), m.content))
+                .map(|m| {
+                    format!(
+                        "[#{} {} ({})] {}",
+                        m.id,
+                        m.sender,
+                        m.kind.as_str(),
+                        m.content
+                    )
+                })
                 .collect::<Vec<_>>()
                 .join("\n");
             ToolOutput {
@@ -115,9 +134,20 @@ mod tests {
         let bus = bus();
         let c = ctx("dev", Arc::clone(&bus));
         let out = send(&c, &serde_json::json!({"to": ["revisor"], "content": "oi"}));
-        assert!(out.content.contains("mensagem #1 enviada para: revisor"), "{}", out.content);
-        let out = send(&c, &serde_json::json!({"to": ["*"], "content": "para todos"}));
-        assert!(out.content.contains("enviada para: revisor"), "{}", out.content);
+        assert!(
+            out.content.contains("mensagem #1 enviada para: revisor"),
+            "{}",
+            out.content
+        );
+        let out = send(
+            &c,
+            &serde_json::json!({"to": ["*"], "content": "para todos"}),
+        );
+        assert!(
+            out.content.contains("enviada para: revisor"),
+            "{}",
+            out.content
+        );
         // `dev` nao recebe a propria mensagem coletiva.
         assert!(bus.inbox("dev").unwrap().is_empty());
         assert_eq!(bus.inbox("revisor").unwrap().len(), 2);
@@ -141,7 +171,11 @@ mod tests {
         let bus = bus();
         let c = ctx("dev", Arc::clone(&bus));
         let out = send(&c, &serde_json::json!({"to": ["ninguem"], "content": "x"}));
-        assert!(out.content.contains("send_message falhou"), "{}", out.content);
+        assert!(
+            out.content.contains("send_message falhou"),
+            "{}",
+            out.content
+        );
         assert!(out.content.contains("desconhecido"), "{}", out.content);
         assert!(bus.history().is_empty());
     }
@@ -150,7 +184,11 @@ mod tests {
     fn mensagem_vazia_e_recusada() {
         let c = ctx("dev", bus());
         let out = send(&c, &serde_json::json!({"to": ["*"], "content": "   "}));
-        assert!(out.content.contains("'content' obrigatorio"), "{}", out.content);
+        assert!(
+            out.content.contains("'content' obrigatorio"),
+            "{}",
+            out.content
+        );
     }
 
     #[test]
@@ -166,7 +204,10 @@ mod tests {
         let bus = bus();
         let do_dev = ctx("dev", Arc::clone(&bus));
         let do_revisor = ctx("revisor", Arc::clone(&bus));
-        send(&do_dev, &serde_json::json!({"to": ["revisor"], "content": "implementei X"}));
+        send(
+            &do_dev,
+            &serde_json::json!({"to": ["revisor"], "content": "implementei X"}),
+        );
 
         let lido = read(&do_revisor, &serde_json::json!({}));
         assert!(lido.content.contains("implementei X"), "{}", lido.content);
@@ -196,7 +237,10 @@ mod tests {
     fn mandar_mensagem_nao_conta_como_acao() {
         let c = ctx("dev", bus());
         let out = send(&c, &serde_json::json!({"content": "oi"}));
-        assert!(!out.action, "mensagem nao muda o disco: nao zera a maratona de leitura");
+        assert!(
+            !out.action,
+            "mensagem nao muda o disco: nao zera a maratona de leitura"
+        );
     }
 
     #[test]
@@ -204,7 +248,11 @@ mod tests {
         let cfg = RexConfig::default();
         let solitario =
             ToolContext::new(cfg, rex_web::default_fetcher(), Arc::new(crate::StdShell));
-        assert!(send(&solitario, &serde_json::json!({"content": "x"})).content.contains("indisponivel"));
-        assert!(read(&solitario, &serde_json::json!({})).content.contains("indisponivel"));
+        assert!(send(&solitario, &serde_json::json!({"content": "x"}))
+            .content
+            .contains("indisponivel"));
+        assert!(read(&solitario, &serde_json::json!({}))
+            .content
+            .contains("indisponivel"));
     }
 }

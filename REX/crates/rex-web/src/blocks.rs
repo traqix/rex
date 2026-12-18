@@ -46,7 +46,10 @@ pub fn to_blocks(text: &str) -> Vec<Block> {
 fn flush(out: &mut Vec<Block>, cur: &mut String) {
     let trimmed = cur.trim();
     if !trimmed.is_empty() {
-        out.push(Block { index: out.len() as u32 + 1, text: trimmed.to_string() });
+        out.push(Block {
+            index: out.len() as u32 + 1,
+            text: trimmed.to_string(),
+        });
     }
     cur.clear();
 }
@@ -72,7 +75,12 @@ fn cost(block: &Block) -> usize {
 pub fn select(blocks: &[Block], max_chars: usize, focus: Option<&str>) -> Selection {
     let total = blocks.len();
     if total == 0 || max_chars == 0 {
-        return Selection { blocks: Vec::new(), total, delivered: 0, truncated: total > 0 };
+        return Selection {
+            blocks: Vec::new(),
+            total,
+            delivered: 0,
+            truncated: total > 0,
+        };
     }
     let terms = focus.map(focus_terms).unwrap_or_default();
     let order: Vec<usize> = if terms.is_empty() {
@@ -120,14 +128,22 @@ pub fn select(blocks: &[Block], max_chars: usize, focus: Option<&str>) -> Select
             if room < 40 {
                 break;
             }
-            out.push(Block { index: b.index, text: truncate_chars(&b.text, room).to_string() });
+            out.push(Block {
+                index: b.index,
+                text: truncate_chars(&b.text, room).to_string(),
+            });
             break;
         }
         out.push(b.clone());
         used += c;
     }
     let delivered = out.len();
-    Selection { blocks: out, total, delivered, truncated: delivered < total }
+    Selection {
+        blocks: out,
+        total,
+        delivered,
+        truncated: delivered < total,
+    }
 }
 
 /// Formata a selecao para o prompt: titulo, `§n texto`, aviso de truncamento.
@@ -140,7 +156,10 @@ pub fn format_for_llm(title: &str, sel: &Selection, max_chars: usize) -> String 
         out.push_str(&format!("§{} {}\n", b.index, b.text));
     }
     if sel.truncated {
-        out.push_str(&format!("[truncado: {} de {} blocos]\n", sel.delivered, sel.total));
+        out.push_str(&format!(
+            "[truncado: {} de {} blocos]\n",
+            sel.delivered, sel.total
+        ));
     }
     truncate_chars(&out, max_chars).to_string()
 }
@@ -175,7 +194,11 @@ mod tests {
     fn focus_prioriza_blocos_com_o_termo() {
         let b = doc();
         let sel = select(&b, 90, Some("cache"));
-        assert!(sel.blocks.iter().any(|x| x.text.contains("cache")), "{:?}", sel.blocks);
+        assert!(
+            sel.blocks.iter().any(|x| x.text.contains("cache")),
+            "{:?}",
+            sel.blocks
+        );
     }
 
     #[test]

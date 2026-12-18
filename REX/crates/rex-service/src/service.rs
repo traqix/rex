@@ -102,7 +102,9 @@ impl TurnService {
         if !self.cfg.sessions_enabled {
             return None;
         }
-        let id = id.map(|s| s.to_string()).unwrap_or_else(rex_session::new_id);
+        let id = id
+            .map(|s| s.to_string())
+            .unwrap_or_else(rex_session::new_id);
         if let Ok(mut g) = self.session.lock() {
             *g = Some(id.clone());
         }
@@ -123,12 +125,15 @@ impl TurnService {
     /// Contexto das ferramentas com o gate de aprovacao ligado (ADR-025).
     /// Usado pelo turno simples e pela equipe: o gate vale para os dois.
     pub(crate) fn tool_context(&self) -> ToolContext {
-        ToolContext::new(self.cfg.clone(), rex_web::default_fetcher(), self.shell.clone()).with_gate(
-            Arc::new(rex_tools::gate::Gate::new(
-                self.cfg.approval,
-                Some(Arc::clone(&self.approval) as Arc<dyn rex_core::Approver>),
-            )),
+        ToolContext::new(
+            self.cfg.clone(),
+            rex_web::default_fetcher(),
+            self.shell.clone(),
         )
+        .with_gate(Arc::new(rex_tools::gate::Gate::new(
+            self.cfg.approval,
+            Some(Arc::clone(&self.approval) as Arc<dyn rex_core::Approver>),
+        )))
     }
 
     /// Aponta para onde os pedidos de aprovacao devem ser entregues.
@@ -247,7 +252,9 @@ impl TurnService {
         S: FnMut(&TurnEvent) + Send + 'static,
     {
         if self.running.swap(true, Ordering::SeqCst) {
-            return Err(RexError::Tool("ja existe um turno em andamento".to_string()));
+            return Err(RexError::Tool(
+                "ja existe um turno em andamento".to_string(),
+            ));
         }
         self.cancel.store(false, Ordering::SeqCst);
         let out = self.run_inner(query, sink);
@@ -311,7 +318,11 @@ impl TurnService {
     }
 
     /// Roda o turno numa thread propria. A UI continua respondendo enquanto isso.
-    pub fn spawn_turn<S>(&self, query: impl Into<String>, sink: S) -> JoinHandle<RexResult<TurnReport>>
+    pub fn spawn_turn<S>(
+        &self,
+        query: impl Into<String>,
+        sink: S,
+    ) -> JoinHandle<RexResult<TurnReport>>
     where
         S: FnMut(&TurnEvent) + Send + 'static,
     {
@@ -373,7 +384,9 @@ mod tests {
         let seen = seen.lock().unwrap();
         assert!(seen.iter().any(|e| e.contains("Anticipated")));
         assert!(seen.iter().any(|e| e.contains("RoundStarted")));
-        assert!(seen.iter().any(|e| e.contains("ToolCalled") && e.contains("read_file")));
+        assert!(seen
+            .iter()
+            .any(|e| e.contains("ToolCalled") && e.contains("read_file")));
         assert!(seen.iter().any(|e| e.contains("ToolDone")));
     }
 
@@ -397,7 +410,10 @@ mod tests {
                         name: "list_files".into(),
                         args: serde_json::json!({"path": "."}),
                     }],
-                    usage: Usage { prompt_tokens: 1, completion_tokens: 1 },
+                    usage: Usage {
+                        prompt_tokens: 1,
+                        completion_tokens: 1,
+                    },
                 })
             }
         }
@@ -417,7 +433,10 @@ mod tests {
         let report = svc.run_turn("faca algo", |_| {}).expect("turno");
         assert_eq!(report.stop, StopReason::Cancelled);
         // O cancelamento e checado no topo da volta: 1 volta executada, a 2a ja para.
-        assert_eq!(report.metrics.rounds, 1, "parou na volta seguinte ao pedido");
+        assert_eq!(
+            report.metrics.rounds, 1,
+            "parou na volta seguinte ao pedido"
+        );
     }
 
     #[test]

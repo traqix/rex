@@ -110,15 +110,47 @@ fn collect_body(
     for stmt in body {
         match stmt {
             py::Stmt::FunctionDef(f) => {
-                let kind = if in_class { SymbolKind::Method } else { SymbolKind::Function };
-                push(out, starts, lines, f.name.as_str(), kind, f.range(), &f.body);
+                let kind = if in_class {
+                    SymbolKind::Method
+                } else {
+                    SymbolKind::Function
+                };
+                push(
+                    out,
+                    starts,
+                    lines,
+                    f.name.as_str(),
+                    kind,
+                    f.range(),
+                    &f.body,
+                );
             }
             py::Stmt::AsyncFunctionDef(f) => {
-                let kind = if in_class { SymbolKind::Method } else { SymbolKind::Function };
-                push(out, starts, lines, f.name.as_str(), kind, f.range(), &f.body);
+                let kind = if in_class {
+                    SymbolKind::Method
+                } else {
+                    SymbolKind::Function
+                };
+                push(
+                    out,
+                    starts,
+                    lines,
+                    f.name.as_str(),
+                    kind,
+                    f.range(),
+                    &f.body,
+                );
             }
             py::Stmt::ClassDef(c) => {
-                push(out, starts, lines, c.name.as_str(), SymbolKind::Class, c.range(), &c.body);
+                push(
+                    out,
+                    starts,
+                    lines,
+                    c.name.as_str(),
+                    SymbolKind::Class,
+                    c.range(),
+                    &c.body,
+                );
                 collect_body(&c.body, starts, lines, out, true);
             }
             _ => {}
@@ -163,11 +195,16 @@ fn push(
 pub fn refs(path: &str, content: &str) -> Option<Vec<FileRef>> {
     let body = suite(path, content)?;
     let starts = line_starts(content);
-    let mut v = Refs { starts: &starts, out: Vec::new(), seen: BTreeSet::new() };
+    let mut v = Refs {
+        starts: &starts,
+        out: Vec::new(),
+        seen: BTreeSet::new(),
+    };
     for stmt in body {
         v.visit_stmt(stmt);
     }
-    v.out.sort_by(|a, b| (a.line, &a.name, b.call).cmp(&(b.line, &b.name, a.call)));
+    v.out
+        .sort_by(|a, b| (a.line, &a.name, b.call).cmp(&(b.line, &b.name, a.call)));
     Some(v.out)
 }
 
@@ -185,7 +222,11 @@ impl Refs<'_> {
         // A chamada (`qux()`) e registrada antes do atributo (`obj.qux`): a
         // primeira insercao na mesma linha vence e marca `call = true`.
         if self.seen.insert((name.to_string(), line)) {
-            self.out.push(FileRef { name: name.to_string(), line, call });
+            self.out.push(FileRef {
+                name: name.to_string(),
+                line,
+                call,
+            });
         }
     }
 }
@@ -236,7 +277,11 @@ mod tests {
             "{syms:?}"
         );
         let foo = &syms[0];
-        assert_eq!((foo.line, foo.end_line), (1, 8), "linha e fim pelo range: {foo:?}");
+        assert_eq!(
+            (foo.line, foo.end_line),
+            (1, 8),
+            "linha e fim pelo range: {foo:?}"
+        );
         assert_eq!(foo.doc, "classe");
         let bar = &syms[1];
         assert_eq!((bar.line, bar.end_line), (4, 5), "{bar:?}");
@@ -264,12 +309,18 @@ mod tests {
         let src = "def fora():\n    def dentro():\n        pass\n    return dentro\n";
         let syms = PyAst.extract("a.py", src).unwrap();
         let nomes: Vec<&str> = syms.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(nomes, vec!["fora"], "so o topo e os membros de classe: {syms:?}");
+        assert_eq!(
+            nomes,
+            vec!["fora"],
+            "so o topo e os membros de classe: {syms:?}"
+        );
     }
 
     #[test]
     fn sintaxe_invalida_devolve_none() {
-        assert!(PyAst.extract("a.py", "def quebrada(:\n    pass\n").is_none());
+        assert!(PyAst
+            .extract("a.py", "def quebrada(:\n    pass\n")
+            .is_none());
         assert!(refs("a.py", "class (").is_none());
     }
 
@@ -280,9 +331,18 @@ mod tests {
         let nomes: Vec<(&str, bool)> = refs.iter().map(|r| (r.name.as_str(), r.call)).collect();
         assert!(nomes.contains(&("baz", true)), "chamada: {refs:?}");
         assert!(nomes.contains(&("faz", true)), "metodo chamado: {refs:?}");
-        assert!(nomes.contains(&("valor", false)), "acesso a atributo: {refs:?}");
-        assert!(!refs.iter().any(|r| r.name == "Foo"), "class nao e uso: {refs:?}");
-        assert!(!refs.iter().any(|r| r.name == "bar"), "def nao e uso: {refs:?}");
+        assert!(
+            nomes.contains(&("valor", false)),
+            "acesso a atributo: {refs:?}"
+        );
+        assert!(
+            !refs.iter().any(|r| r.name == "Foo"),
+            "class nao e uso: {refs:?}"
+        );
+        assert!(
+            !refs.iter().any(|r| r.name == "bar"),
+            "def nao e uso: {refs:?}"
+        );
     }
 
     #[test]

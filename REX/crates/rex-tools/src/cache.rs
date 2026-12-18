@@ -24,8 +24,13 @@ use std::collections::BTreeMap;
 use crate::registry::ToolOutput;
 
 /// Ferramentas cujo resultado e funcao apenas do disco/rede e do argumento.
-pub const CACHEABLE: [&str; 5] =
-    ["list_files", "read_file", "read_files", "search_text", "web_fetch"];
+pub const CACHEABLE: [&str; 5] = [
+    "list_files",
+    "read_file",
+    "read_files",
+    "search_text",
+    "web_fetch",
+];
 
 /// Teto de entradas de um turno. Ao encher, o cache e descartado (turno curto nao
 /// precisa de politica de eviccao: a memoria e desprezivel e o custo de recomecar e zero).
@@ -136,7 +141,10 @@ mod tests {
         assert!(h.cached);
         assert!(!h.novelty, "hit nao pode zerar a estagnacao");
         assert!(h.content.starts_with("[cache]"), "{}", h.content);
-        assert!(h.content.ends_with("conteudo"), "o texto original tem de estar inteiro");
+        assert!(
+            h.content.ends_with("conteudo"),
+            "o texto original tem de estar inteiro"
+        );
     }
 
     #[test]
@@ -145,10 +153,17 @@ mod tests {
         c.insert("k1".into(), &ToolOutput::blocked("LEITURA BLOQUEADA: x"));
         c.insert(
             "k2".into(),
-            &ToolOutput { content: "escrito".into(), action: true, ..Default::default() },
+            &ToolOutput {
+                content: "escrito".into(),
+                action: true,
+                ..Default::default()
+            },
         );
         c.insert("k3".into(), &ToolOutput::failure("x", "erro"));
-        assert!(c.is_empty(), "bloqueio/acao/falha nao sao cacheaveis: {c:?}");
+        assert!(
+            c.is_empty(),
+            "bloqueio/acao/falha nao sao cacheaveis: {c:?}"
+        );
     }
 
     #[test]
@@ -157,7 +172,10 @@ mod tests {
         c.insert("k".into(), &ToolOutput::text("antes"));
         assert_eq!(c.len(), 1);
         c.clear();
-        assert!(c.is_empty(), "depois de uma acao o disco mudou: cache invalido");
+        assert!(
+            c.is_empty(),
+            "depois de uma acao o disco mudou: cache invalido"
+        );
     }
 
     #[test]
@@ -167,6 +185,9 @@ mod tests {
             c.insert(format!("k{i}"), &ToolOutput::text(format!("v{i}")));
         }
         assert!(c.len() <= MAX_ENTRIES);
-        assert!(c.get(&format!("k{}", MAX_ENTRIES + 4)).is_some(), "a insercao mais nova tem de estar la");
+        assert!(
+            c.get(&format!("k{}", MAX_ENTRIES + 4)).is_some(),
+            "a insercao mais nova tem de estar la"
+        );
     }
 }

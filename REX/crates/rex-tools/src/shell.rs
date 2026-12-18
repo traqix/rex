@@ -28,7 +28,9 @@ impl ShellRunner for StdShell {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        let mut child = cmd.spawn().map_err(|e| RexError::Tool(format!("spawn: {e}")))?;
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| RexError::Tool(format!("spawn: {e}")))?;
         let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(1));
 
         loop {
@@ -37,7 +39,9 @@ impl ShellRunner for StdShell {
                 Ok(None) => {
                     if Instant::now() >= deadline {
                         let _ = child.kill();
-                        let out = child.wait_with_output().map_err(|e| RexError::Tool(e.to_string()))?;
+                        let out = child
+                            .wait_with_output()
+                            .map_err(|e| RexError::Tool(e.to_string()))?;
                         return Ok(ShellOutput {
                             status: -1,
                             stdout: String::from_utf8_lossy(&out.stdout).to_string(),
@@ -50,7 +54,9 @@ impl ShellRunner for StdShell {
                 Err(e) => return Err(RexError::Tool(format!("wait: {e}"))),
             }
         }
-        let out = child.wait_with_output().map_err(|e| RexError::Tool(e.to_string()))?;
+        let out = child
+            .wait_with_output()
+            .map_err(|e| RexError::Tool(e.to_string()))?;
         Ok(ShellOutput {
             status: out.status.code().unwrap_or(-1),
             stdout: String::from_utf8_lossy(&out.stdout).to_string(),
@@ -76,18 +82,27 @@ impl Clone for FakeShell {
             stdout: self.stdout.clone(),
             stderr: self.stderr.clone(),
             status: self.status,
-            calls: std::sync::atomic::AtomicUsize::new(self.calls.load(std::sync::atomic::Ordering::SeqCst)),
+            calls: std::sync::atomic::AtomicUsize::new(
+                self.calls.load(std::sync::atomic::Ordering::SeqCst),
+            ),
         }
     }
 }
 
 impl FakeShell {
     pub fn ok(stdout: impl Into<String>) -> Self {
-        Self { stdout: stdout.into(), ..Default::default() }
+        Self {
+            stdout: stdout.into(),
+            ..Default::default()
+        }
     }
 
     pub fn failing(status: i32, stderr: impl Into<String>) -> Self {
-        Self { status, stderr: stderr.into(), ..Default::default() }
+        Self {
+            status,
+            stderr: stderr.into(),
+            ..Default::default()
+        }
     }
 }
 

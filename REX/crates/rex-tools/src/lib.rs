@@ -53,7 +53,10 @@ mod tests {
 
     #[test]
     fn desligar_na_config_usa_shell_por_processo() {
-        let cfg = RexConfig { persistent_shell: false, ..RexConfig::default() };
+        let cfg = RexConfig {
+            persistent_shell: false,
+            ..RexConfig::default()
+        };
         let shell = default_shell(&cfg);
         let cwd = std::env::current_dir().unwrap();
         let out = shell.run("echo rex_chassi", &cwd, 10_000).unwrap();

@@ -24,7 +24,10 @@ struct RecordingLlm {
 
 impl RecordingLlm {
     fn new(script: Vec<LlmResponse>) -> Self {
-        Self { script: RefCell::new(script), prompts: RefCell::new(Vec::new()) }
+        Self {
+            script: RefCell::new(script),
+            prompts: RefCell::new(Vec::new()),
+        }
     }
 
     fn ultimo_prompt(&self) -> String {
@@ -60,7 +63,11 @@ fn workspace(nome: &str, n: usize) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src")).unwrap();
     for i in 0..n {
-        std::fs::write(dir.join("src").join(format!("f{i}.rs")), fonte(&format!("f{i}"))).unwrap();
+        std::fs::write(
+            dir.join("src").join(format!("f{i}.rs")),
+            fonte(&format!("f{i}")),
+        )
+        .unwrap();
     }
     dir
 }
@@ -99,26 +106,42 @@ fn stub_traz_a_estrutura_do_indice_para_a_faixa_lida() {
 
     let llm = Arc::new(RecordingLlm::new(script));
     let handle = Arc::new(IndexHandle::new(&dir));
-    let tools = ToolContext::new(cfg.clone(), rex_web::default_fetcher(), Arc::new(FakeShell::ok("ok")));
+    let tools = ToolContext::new(
+        cfg.clone(),
+        rex_web::default_fetcher(),
+        Arc::new(FakeShell::ok("ok")),
+    );
     let mut agent = Agent::new(cfg, Box::new(LlmClonado(llm.clone())), tools).with_index(handle);
     let out = agent.run_turn("leia os arquivos").unwrap();
     let metrics = out.metrics;
 
-    assert!(metrics.compacted_results > 0, "a janela apertada tem de compactar: {metrics:?}");
+    assert!(
+        metrics.compacted_results > 0,
+        "a janela apertada tem de compactar: {metrics:?}"
+    );
     assert!(
         metrics.compacted_structural > 0,
         "o stub tem de ganhar a linha estrutural: {metrics:?}"
     );
 
     let prompt = llm.ultimo_prompt();
-    assert!(prompt.contains("resultado compactado"), "a ultima volta ve o stub: {prompt}");
+    assert!(
+        prompt.contains("resultado compactado"),
+        "a ultima volta ve o stub: {prompt}"
+    );
     assert!(
         prompt.contains("estrutura: src/f0.rs linhas 1-7/7"),
         "a faixa pedida (limit=30) e cortada no fim do arquivo: {prompt}"
     );
     // O simbolo da faixa lida aparece com nome e intervalo de linhas do indice.
-    assert!(prompt.contains("function inicio_f0 (1-3)"), "os simbolos vem do indice: {prompt}");
-    assert!(prompt.contains("function fim_f0 (5-7)"), "os simbolos vem do indice: {prompt}");
+    assert!(
+        prompt.contains("function inicio_f0 (1-3)"),
+        "os simbolos vem do indice: {prompt}"
+    );
+    assert!(
+        prompt.contains("function fim_f0 (5-7)"),
+        "os simbolos vem do indice: {prompt}"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -140,7 +163,11 @@ fn sem_indice_o_stub_nao_tem_estrutura() {
     script.push(ScriptedLlm::answer("pronto"));
 
     let llm = Arc::new(RecordingLlm::new(script));
-    let tools = ToolContext::new(cfg.clone(), rex_web::default_fetcher(), Arc::new(FakeShell::ok("ok")));
+    let tools = ToolContext::new(
+        cfg.clone(),
+        rex_web::default_fetcher(),
+        Arc::new(FakeShell::ok("ok")),
+    );
     let mut agent = Agent::new(cfg, Box::new(LlmClonado(llm.clone())), tools);
     let out = agent.run_turn("leia os arquivos").unwrap();
 
@@ -152,7 +179,10 @@ fn sem_indice_o_stub_nao_tem_estrutura() {
     );
     let prompt = llm.ultimo_prompt();
     assert!(prompt.contains("resultado compactado"), "{prompt}");
-    assert!(!prompt.contains("estrutura:"), "nao pode inventar estrutura: {prompt}");
+    assert!(
+        !prompt.contains("estrutura:"),
+        "nao pode inventar estrutura: {prompt}"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -185,7 +215,11 @@ fn arquivo_criado_no_meio_do_turno_nao_ganha_estrutura_errada() {
 
     let llm = Arc::new(RecordingLlm::new(script));
     let handle = Arc::new(IndexHandle::new(&dir));
-    let tools = ToolContext::new(cfg.clone(), rex_web::default_fetcher(), Arc::new(FakeShell::ok("ok")));
+    let tools = ToolContext::new(
+        cfg.clone(),
+        rex_web::default_fetcher(),
+        Arc::new(FakeShell::ok("ok")),
+    );
     let mut agent = Agent::new(cfg, Box::new(LlmClonado(llm.clone())), tools).with_index(handle);
     let out = agent.run_turn("crie e leia").unwrap();
 

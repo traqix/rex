@@ -131,7 +131,11 @@ impl Collector<'_> {
             }
             // --- funcoes e metodos ---
             "function_declaration" | "generator_function_declaration" | "function_signature" => {
-                let kind = if in_class { SymbolKind::Method } else { SymbolKind::Function };
+                let kind = if in_class {
+                    SymbolKind::Method
+                } else {
+                    SymbolKind::Function
+                };
                 self.push(node, kind, "name", in_class);
                 // Nao desce no corpo: funcao aninhada nao polui o outline.
                 return;
@@ -157,8 +161,10 @@ impl Collector<'_> {
             "variable_declarator" => {
                 let value_kind = node.child_by_field_name("value").map(|v| v.kind());
                 let kind = match value_kind {
-                    Some("arrow_function") | Some("function_expression")
-                    | Some("generator_function") | Some("function") => SymbolKind::Function,
+                    Some("arrow_function")
+                    | Some("function_expression")
+                    | Some("generator_function")
+                    | Some("function") => SymbolKind::Function,
                     Some("class") => SymbolKind::Class,
                     _ => SymbolKind::Const,
                 };
@@ -186,7 +192,9 @@ impl Collector<'_> {
             return false;
         };
         let name = match name_node.kind() {
-            "identifier" | "type_identifier" | "property_identifier"
+            "identifier"
+            | "type_identifier"
+            | "property_identifier"
             | "private_property_identifier" => text(name_node, self.src).to_string(),
             // `[computado]()` e `"string"()` nao tem nome estavel: fora do outline.
             _ => return false,
@@ -281,9 +289,14 @@ impl Collector<'_> {
 pub fn refs(path: &str, content: &str) -> Option<Vec<FileRef>> {
     let tree = parse(path, content)?;
     let src = content.as_bytes();
-    let mut r = Refs { src, out: Vec::new(), seen: BTreeSet::new() };
+    let mut r = Refs {
+        src,
+        out: Vec::new(),
+        seen: BTreeSet::new(),
+    };
     r.walk(tree.root_node(), 0);
-    r.out.sort_by(|a, b| (a.line, &a.name, b.call).cmp(&(b.line, &b.name, a.call)));
+    r.out
+        .sort_by(|a, b| (a.line, &a.name, b.call).cmp(&(b.line, &b.name, a.call)));
     Some(r.out)
 }
 
@@ -300,7 +313,11 @@ impl Refs<'_> {
         }
         // A chamada vence o acesso na mesma linha: quem chega primeiro marca.
         if self.seen.insert((name.to_string(), line)) {
-            self.out.push(FileRef { name: name.to_string(), line, call });
+            self.out.push(FileRef {
+                name: name.to_string(),
+                line,
+                call,
+            });
         }
     }
 
@@ -367,7 +384,8 @@ mod tests {
 
     #[test]
     fn funcao_classe_e_metodo_com_linha_do_ast() {
-        let src = "class Foo {\n  bar() {\n    return 1;\n  }\n}\n\nfunction topo() {\n  return 2;\n}\n";
+        let src =
+            "class Foo {\n  bar() {\n    return 1;\n  }\n}\n\nfunction topo() {\n  return 2;\n}\n";
         let syms = JsAst.extract("a.js", src).expect("js valido faz parse");
         assert_eq!(
             nomes(&syms),
@@ -389,7 +407,10 @@ mod tests {
         let syms = JsAst.extract("a.js", src).unwrap();
         assert_eq!(
             nomes(&syms),
-            vec![("soma", SymbolKind::Function), ("LIMITE", SymbolKind::Const)],
+            vec![
+                ("soma", SymbolKind::Function),
+                ("LIMITE", SymbolKind::Const)
+            ],
             "{syms:?}"
         );
         assert_eq!(syms[0].line, 1);
@@ -400,9 +421,16 @@ mod tests {
         let src = "export default class {\n  oi() {}\n}\n\nfunction fora() {\n  function dentro() {}\n  return dentro;\n}\n";
         let syms = JsAst.extract("a.js", src).unwrap();
         let ns: Vec<&str> = syms.iter().map(|s| s.name.as_str()).collect();
-        assert!(!ns.contains(&"dentro"), "funcao aninhada fora do outline: {syms:?}");
+        assert!(
+            !ns.contains(&"dentro"),
+            "funcao aninhada fora do outline: {syms:?}"
+        );
         assert!(ns.contains(&"fora"));
-        assert_eq!(syms.iter().filter(|s| s.name == "oi").count(), 1, "metodo da classe anonima: {syms:?}");
+        assert_eq!(
+            syms.iter().filter(|s| s.name == "oi").count(),
+            1,
+            "metodo da classe anonima: {syms:?}"
+        );
     }
 
     #[test]
@@ -410,7 +438,11 @@ mod tests {
         let src = "// function falsa() {}\n/* class Fantasma {} */\nconst s = \"function tambem() {}\";\nfunction real() {}\n";
         let syms = JsAst.extract("a.js", src).unwrap();
         let ns: Vec<&str> = syms.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(ns, vec!["s", "real"], "so o que existe de verdade: {syms:?}");
+        assert_eq!(
+            ns,
+            vec!["s", "real"],
+            "so o que existe de verdade: {syms:?}"
+        );
         assert_eq!(syms[1].line, 4);
     }
 
@@ -434,19 +466,28 @@ mod tests {
     #[test]
     fn tsx_aceita_jsx_e_js_nao_aceita_ts() {
         let tsx = "export function Botao() {\n  return <button>ok</button>;\n}\n";
-        assert!(JsAst.extract("a.tsx", tsx).is_some(), "tsx com jsx faz parse");
+        assert!(
+            JsAst.extract("a.tsx", tsx).is_some(),
+            "tsx com jsx faz parse"
+        );
         let syms = JsAst.extract("a.tsx", tsx).unwrap();
         assert_eq!(nomes(&syms), vec![("Botao", SymbolKind::Function)]);
         // `interface` nao e JavaScript: o parser JS acusa erro -> lexico.
         let ts = "interface X { a: number }\n";
-        assert!(JsAst.extract("a.js", ts).is_none(), "sintaxe TS em .js cai no lexico");
+        assert!(
+            JsAst.extract("a.js", ts).is_none(),
+            "sintaxe TS em .js cai no lexico"
+        );
     }
 
     #[test]
     fn doc_comentario_do_export_vem_junto() {
         let src = "/**\n * Soma dois numeros.\n * @param a\n */\nexport function soma(a, b) {\n  return a + b;\n}\n";
         let syms = JsAst.extract("a.js", src).unwrap();
-        assert_eq!(syms[0].doc, "Soma dois numeros.", "a tag @param e' contrato: {syms:?}");
+        assert_eq!(
+            syms[0].doc, "Soma dois numeros.",
+            "a tag @param e' contrato: {syms:?}"
+        );
         assert_eq!(syms[0].line, 5, "a linha e' a do `export function`");
     }
 
@@ -464,9 +505,18 @@ mod tests {
         let ns: Vec<(&str, bool)> = refs.iter().map(|r| (r.name.as_str(), r.call)).collect();
         assert!(ns.contains(&("monta", true)), "chamada direta: {refs:?}");
         assert!(ns.contains(&("calcula", true)), "metodo chamado: {refs:?}");
-        assert!(ns.contains(&("Foo", true)), "new conta como chamada: {refs:?}");
-        assert!(ns.contains(&("valor", false)), "acesso qualificado: {refs:?}");
-        assert!(!refs.iter().any(|r| r.name == "usa"), "declaracao nao e uso: {refs:?}");
+        assert!(
+            ns.contains(&("Foo", true)),
+            "new conta como chamada: {refs:?}"
+        );
+        assert!(
+            ns.contains(&("valor", false)),
+            "acesso qualificado: {refs:?}"
+        );
+        assert!(
+            !refs.iter().any(|r| r.name == "usa"),
+            "declaracao nao e uso: {refs:?}"
+        );
     }
 
     #[test]

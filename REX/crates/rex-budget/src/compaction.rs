@@ -55,7 +55,10 @@ pub struct Compaction {
 
 /// Quantos resultados de ferramenta ainda estão inteiros (não estigados).
 pub fn live_tool_results(messages: &[Message]) -> usize {
-    messages.iter().filter(|m| m.role == Role::Tool && !m.compacted).count()
+    messages
+        .iter()
+        .filter(|m| m.role == Role::Tool && !m.compacted)
+        .count()
 }
 
 /// Estiga resultados de ferramenta antigos até sobrar `keep_full`.
@@ -123,7 +126,10 @@ mod tests {
         let mut v = vec![Message::system("sys"), Message::user("pedido")];
         for i in 0..n {
             v.push(Message::assistant(String::new(), Vec::new()));
-            v.push(Message::tool(format!("c{i}"), format!("resultado {i} ").repeat(10)));
+            v.push(Message::tool(
+                format!("c{i}"),
+                format!("resultado {i} ").repeat(10),
+            ));
         }
         v
     }
@@ -147,7 +153,10 @@ mod tests {
     fn resultado_compactado_avisa_que_existiu() {
         let mut h = history(20);
         compact_history(&mut h, 8, 8);
-        let stubbed = h.iter().find(|m| m.role == Role::Tool && m.compacted).unwrap();
+        let stubbed = h
+            .iter()
+            .find(|m| m.role == Role::Tool && m.compacted)
+            .unwrap();
         assert!(stubbed.content.contains("compactado"));
         assert!(stubbed.tool_call_id.is_some());
     }
@@ -171,7 +180,10 @@ mod tests {
         ));
         for i in 0..16 {
             h.push(Message::assistant(String::new(), Vec::new()));
-            h.push(Message::tool(format!("c{i}"), format!("resultado {i} ").repeat(10)));
+            h.push(Message::tool(
+                format!("c{i}"),
+                format!("resultado {i} ").repeat(10),
+            ));
         }
 
         let comp = compact_history(&mut h, 8, 8);

@@ -9,16 +9,16 @@ use std::collections::BTreeSet;
 
 use rex_agent::{Metrics, TurnEvent};
 use rex_budget::meter::StopReason;
-use rex_service::{
-    AgentAnswer, IndexStatus, Level, RoleInfo, SessionInfo, TeamReport, TurnReport,
-};
+use rex_service::{AgentAnswer, IndexStatus, Level, RoleInfo, SessionInfo, TeamReport, TurnReport};
 
 /// O front como esta no disco (nao uma copia: se mudar, o teste ve).
 const MAIN_JS: &str = include_str!("../../../apps/ui/main.js");
 
 /// Linhas que nao sao comentario `//` (evita casar nomes citados em prosa).
 fn linhas_ativas() -> impl Iterator<Item = &'static str> {
-    MAIN_JS.lines().filter(|l| !l.trim_start().starts_with("//"))
+    MAIN_JS
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
 }
 
 /// Todos os `prefixo.campo` citados no JS (com fronteira de palavra antes do prefixo,
@@ -74,7 +74,11 @@ fn todos_os_eventos() -> Vec<TurnEvent> {
             target: Some("notas.md".into()),
         },
         TurnEvent::RoundStarted { round: 1 },
-        TurnEvent::Compacted { dropped: 2, anchors: 4, structural: 1 },
+        TurnEvent::Compacted {
+            dropped: 2,
+            anchors: 4,
+            structural: 1,
+        },
         TurnEvent::ToolCalled {
             round: 1,
             name: "read_file".into(),
@@ -154,7 +158,12 @@ fn o_switch_do_front_cobre_exatamente_as_variantes() {
 #[test]
 fn metricas_lidas_pelo_painel_existem_em_metrics() {
     let json = serde_json::to_value(Metrics::default()).expect("metrics serializa");
-    let chaves: BTreeSet<&str> = json.as_object().unwrap().keys().map(|s| s.as_str()).collect();
+    let chaves: BTreeSet<&str> = json
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(|s| s.as_str())
+        .collect();
     let usados = campos_do_front("m.");
     assert!(usados.len() >= 7, "leitura do JS parece vazia: {usados:?}");
     for campo in &usados {
@@ -175,7 +184,12 @@ fn relatorio_do_turno_tem_os_campos_que_a_janela_mostra() {
         session: Some("1750000000000-1".into()),
     };
     let json = serde_json::to_value(&report).expect("report serializa");
-    let chaves: BTreeSet<&str> = json.as_object().unwrap().keys().map(|s| s.as_str()).collect();
+    let chaves: BTreeSet<&str> = json
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(|s| s.as_str())
+        .collect();
     for campo in &campos_do_front("report.") {
         assert!(
             chaves.contains(campo.as_str()),
@@ -191,7 +205,12 @@ fn relatorio_do_turno_tem_os_campos_que_a_janela_mostra() {
 #[test]
 fn status_do_indice_bate_com_o_painel() {
     let json = serde_json::to_value(IndexStatus::default()).expect("index_status serializa");
-    let chaves: BTreeSet<&str> = json.as_object().unwrap().keys().map(|s| s.as_str()).collect();
+    let chaves: BTreeSet<&str> = json
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(|s| s.as_str())
+        .collect();
     let usados = campos_do_front("st.");
     assert!(usados.len() >= 3, "leitura do JS parece vazia: {usados:?}");
     for campo in &usados {
@@ -226,7 +245,12 @@ fn relatorio_da_equipe_tem_os_campos_que_a_janela_mostra() {
         events: 8,
     };
     let json = serde_json::to_value(&report).expect("team report serializa");
-    let chaves: BTreeSet<&str> = json.as_object().unwrap().keys().map(|s| s.as_str()).collect();
+    let chaves: BTreeSet<&str> = json
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(|s| s.as_str())
+        .collect();
     let usados = campos_do_front("team.");
     for campo in &usados {
         assert!(
@@ -254,7 +278,12 @@ fn seletor_de_sessoes_bate_com_o_json_do_historico() {
         last_stop: "completed".into(),
     };
     let json = serde_json::to_value(&info).expect("session info serializa");
-    let chaves: BTreeSet<&str> = json.as_object().unwrap().keys().map(|s| s.as_str()).collect();
+    let chaves: BTreeSet<&str> = json
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(|s| s.as_str())
+        .collect();
     let usados = campos_do_front("sess.");
     assert!(usados.len() >= 4, "leitura do JS parece vazia: {usados:?}");
     for campo in &usados {
@@ -276,7 +305,12 @@ fn seletor_de_papeis_bate_com_o_json_do_roster() {
         instructions: "implementa e roda testes".into(),
     };
     let json = serde_json::to_value(&role).expect("role info serializa");
-    let chaves: BTreeSet<&str> = json.as_object().unwrap().keys().map(|s| s.as_str()).collect();
+    let chaves: BTreeSet<&str> = json
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(|s| s.as_str())
+        .collect();
     let usados = campos_do_front("role.");
     assert!(usados.len() >= 3, "leitura do JS parece vazia: {usados:?}");
     for campo in &usados {
@@ -295,7 +329,12 @@ fn dialogo_do_doctor_bate_com_o_json_do_diagnostico() {
     let doc = rex_service::diagnose_with(&rex_core::RexConfig::default(), &|_| None);
 
     let json = serde_json::to_value(&doc).expect("doctor serializa");
-    let chaves: BTreeSet<&str> = json.as_object().unwrap().keys().map(|s| s.as_str()).collect();
+    let chaves: BTreeSet<&str> = json
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(|s| s.as_str())
+        .collect();
     let usados = campos_do_front("doc.");
     assert!(usados.len() >= 4, "leitura do JS parece vazia: {usados:?}");
     for campo in &usados {
@@ -308,7 +347,10 @@ fn dialogo_do_doctor_bate_com_o_json_do_diagnostico() {
     let item = json["checks"][0].as_object().expect("check e objeto");
     let do_item: BTreeSet<&str> = item.keys().map(|s| s.as_str()).collect();
     let usados_item = campos_do_front("chk.");
-    assert!(usados_item.len() >= 4, "leitura do JS parece vazia: {usados_item:?}");
+    assert!(
+        usados_item.len() >= 4,
+        "leitura do JS parece vazia: {usados_item:?}"
+    );
     for campo in &usados_item {
         assert!(
             do_item.contains(campo.as_str()),
@@ -320,11 +362,20 @@ fn dialogo_do_doctor_bate_com_o_json_do_diagnostico() {
     // (`ok`/`info`/`warn`/`fail` — o `style.css` pinta `.lv.ok`, `.lv.warn`...).
     let niveis: BTreeSet<String> = [Level::Ok, Level::Info, Level::Warn, Level::Fail]
         .iter()
-        .map(|l| serde_json::to_value(l).unwrap().as_str().unwrap().to_string())
+        .map(|l| {
+            serde_json::to_value(l)
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
         .collect();
     assert_eq!(
         niveis,
-        ["ok", "info", "warn", "fail"].iter().map(|s| s.to_string()).collect()
+        ["ok", "info", "warn", "fail"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
     );
     assert!(json["healthy"].is_boolean(), "healthy e booleano: {json}");
     assert!(json["fails"].is_number(), "fails e numero: {json}");

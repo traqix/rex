@@ -90,7 +90,11 @@ fn with_env_le_o_dotenv_do_workspace() {
     let cfg = RexConfig::new(&dir).with_env();
 
     assert!(!cfg.web_enabled, "REX_WEB=off do .env nao chegou ao config");
-    assert_eq!(cfg.effective_turn_ceiling(), Some(7), "REX_TURN_CEILING do .env");
+    assert_eq!(
+        cfg.effective_turn_ceiling(),
+        Some(7),
+        "REX_TURN_CEILING do .env"
+    );
     assert_eq!(
         std::env::var("REX_TESTE_DOTENV").as_deref(),
         Ok("inclusionai/ling-3.0-flash"),
@@ -112,7 +116,11 @@ fn ambiente_real_vence_o_dotenv() {
 
     let cfg = RexConfig::new(&dir).with_env();
 
-    assert_eq!(cfg.effective_turn_ceiling(), Some(9), "o ambiente do processo tem de mandar");
+    assert_eq!(
+        cfg.effective_turn_ceiling(),
+        Some(9),
+        "o ambiente do processo tem de mandar"
+    );
     assert_eq!(
         std::env::var("REX_TURN_CEILING").as_deref(),
         Ok("9"),

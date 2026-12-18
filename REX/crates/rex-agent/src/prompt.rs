@@ -30,7 +30,12 @@ pub fn system_prompt(cfg: &RexConfig) -> String {
     ));
     out.push_str("\nFERRAMENTAS:\n");
     for spec in tool_specs() {
-        out.push_str(&format!("- {}({}): {}\n", spec.name, args_hint(&spec.parameters), spec.description));
+        out.push_str(&format!(
+            "- {}({}): {}\n",
+            spec.name,
+            args_hint(&spec.parameters),
+            spec.description
+        ));
     }
     out
 }
@@ -40,7 +45,12 @@ fn args_hint(parameters: &serde_json::Value) -> String {
     let required: Vec<String> = parameters
         .get("required")
         .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|v| v.as_str()).map(|s| s.to_string()).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str())
+                .map(|s| s.to_string())
+                .collect()
+        })
         .unwrap_or_default();
     let props: Vec<String> = parameters
         .get("properties")

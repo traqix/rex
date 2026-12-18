@@ -182,10 +182,9 @@ impl Collector<'_> {
                 continue;
             }
             let found = match child.kind() {
-                "method_declaration" | "constructor_declaration"
-                | "compact_constructor_declaration" => {
-                    Some((SymbolKind::Method, false))
-                }
+                "method_declaration"
+                | "constructor_declaration"
+                | "compact_constructor_declaration" => Some((SymbolKind::Method, false)),
                 "class_declaration" | "record_declaration" => Some((SymbolKind::Class, true)),
                 "interface_declaration" | "annotation_type_declaration" => {
                     Some((SymbolKind::Trait, true))
@@ -284,7 +283,11 @@ pub fn refs(path: &str, content: &str) -> Option<Vec<FileRef>> {
     let fam = family(path)?;
     let tree = parse(path, content)?;
     let src = content.as_bytes();
-    let mut r = Refs { src, out: Vec::new(), seen: BTreeSet::new() };
+    let mut r = Refs {
+        src,
+        out: Vec::new(),
+        seen: BTreeSet::new(),
+    };
     r.walk(tree.root_node(), 0, fam);
     r.out
         .sort_by(|a, b| (a.line, &a.name, b.call).cmp(&(b.line, &b.name, a.call)));
@@ -304,7 +307,11 @@ impl Refs<'_> {
         }
         // A chamada vence o acesso na mesma linha: quem chega primeiro marca.
         if self.seen.insert((name.to_string(), line)) {
-            self.out.push(FileRef { name: name.to_string(), line, call });
+            self.out.push(FileRef {
+                name: name.to_string(),
+                line,
+                call,
+            });
         }
     }
 
@@ -389,7 +396,10 @@ mod tests {
         let syms = GoJavaAst.extract("a.go", src).expect("go valido faz parse");
         assert_eq!(
             nomes(&syms),
-            vec![("Soma", SymbolKind::Function), ("Saldo", SymbolKind::Method)],
+            vec![
+                ("Soma", SymbolKind::Function),
+                ("Saldo", SymbolKind::Method)
+            ],
             "{syms:?}"
         );
         assert_eq!((syms[0].line, syms[0].end_line), (3, 5));
@@ -432,7 +442,9 @@ mod tests {
 
     #[test]
     fn go_sintaxe_invalida_devolve_none() {
-        assert!(GoJavaAst.extract("a.go", "package main\nfunc quebrada( {\n").is_none());
+        assert!(GoJavaAst
+            .extract("a.go", "package main\nfunc quebrada( {\n")
+            .is_none());
         assert!(refs("a.go", "package main\nfunc ( {").is_none());
     }
 
@@ -441,7 +453,9 @@ mod tests {
     #[test]
     fn java_classe_metodo_e_construtor_com_linha() {
         let src = "public class Conta {\n    private int valor;\n\n    public Conta(int v) {\n        this.valor = v;\n    }\n\n    public int saldo() {\n        return valor;\n    }\n}\n";
-        let syms = GoJavaAst.extract("Conta.java", src).expect("java valido faz parse");
+        let syms = GoJavaAst
+            .extract("Conta.java", src)
+            .expect("java valido faz parse");
         assert_eq!(
             nomes(&syms),
             vec![
@@ -475,8 +489,14 @@ mod tests {
     fn java_anotacao_nao_desloca_a_linha() {
         let src = "public class A {\n    @Override\n    public String toString() {\n        return \"x\";\n    }\n}\n";
         let syms = GoJavaAst.extract("A.java", src).unwrap();
-        let m = syms.iter().find(|s| s.name == "toString").expect("metodo no outline");
-        assert_eq!(m.line, 3, "a linha e' a do nome, nao a do `@Override`: {syms:?}");
+        let m = syms
+            .iter()
+            .find(|s| s.name == "toString")
+            .expect("metodo no outline");
+        assert_eq!(
+            m.line, 3,
+            "a linha e' a do nome, nao a do `@Override`: {syms:?}"
+        );
         assert_eq!(m.signature, "public String toString() {");
     }
 
@@ -486,7 +506,10 @@ mod tests {
         let syms = GoJavaAst.extract("B.java", src).unwrap();
         let ns: Vec<&str> = syms.iter().map(|s| s.name.as_str()).collect();
         assert!(ns.contains(&"Dentro"), "classe aninhada entra: {syms:?}");
-        assert!(!ns.contains(&"Local"), "classe local em metodo nao entra: {syms:?}");
+        assert!(
+            !ns.contains(&"Local"),
+            "classe local em metodo nao entra: {syms:?}"
+        );
         assert!(ns.contains(&"m") && ns.contains(&"usa"));
     }
 
@@ -494,13 +517,18 @@ mod tests {
     fn java_doc_do_comentario_de_bloco() {
         let src = "/**\n * Soma dois numeros.\n * @param a primeiro\n */\npublic class Soma {\n}\n";
         let syms = GoJavaAst.extract("Soma.java", src).unwrap();
-        assert_eq!(syms[0].doc, "Soma dois numeros.", "a tag encerra a descricao: {syms:?}");
+        assert_eq!(
+            syms[0].doc, "Soma dois numeros.",
+            "a tag encerra a descricao: {syms:?}"
+        );
         assert_eq!(syms[0].line, 5);
     }
 
     #[test]
     fn java_sintaxe_invalida_devolve_none() {
-        assert!(GoJavaAst.extract("A.java", "public class A {\n  void m( {\n").is_none());
+        assert!(GoJavaAst
+            .extract("A.java", "public class A {\n  void m( {\n")
+            .is_none());
         assert!(refs("A.java", "public class {").is_none());
     }
 
@@ -520,7 +548,10 @@ mod tests {
         let ns: Vec<(&str, bool)> = refs.iter().map(|r| (r.name.as_str(), r.call)).collect();
         assert!(ns.contains(&("monta", true)), "chamada direta: {refs:?}");
         assert!(ns.contains(&("Calcula", true)), "metodo chamado: {refs:?}");
-        assert!(!refs.iter().any(|r| r.name == "usa"), "declaracao nao e uso: {refs:?}");
+        assert!(
+            !refs.iter().any(|r| r.name == "usa"),
+            "declaracao nao e uso: {refs:?}"
+        );
     }
 
     #[test]
@@ -540,8 +571,14 @@ mod tests {
         let ns: Vec<(&str, bool)> = refs.iter().map(|r| (r.name.as_str(), r.call)).collect();
         assert!(ns.contains(&("monta", true)), "chamada direta: {refs:?}");
         assert!(ns.contains(&("calcula", true)), "metodo chamado: {refs:?}");
-        assert!(ns.contains(&("B", true)), "new conta como chamada: {refs:?}");
-        assert!(ns.contains(&("valor", false)), "acesso qualificado: {refs:?}");
+        assert!(
+            ns.contains(&("B", true)),
+            "new conta como chamada: {refs:?}"
+        );
+        assert!(
+            ns.contains(&("valor", false)),
+            "acesso qualificado: {refs:?}"
+        );
     }
 
     #[test]

@@ -74,7 +74,9 @@ impl TurnService {
         S: FnMut(&TurnEvent) + Send + 'static,
     {
         if self.running.swap(true, Ordering::SeqCst) {
-            return Err(RexError::Tool("ja existe um turno em andamento".to_string()));
+            return Err(RexError::Tool(
+                "ja existe um turno em andamento".to_string(),
+            ));
         }
         self.cancel.store(false, Ordering::SeqCst);
         let out = self.run_team_inner(task, specs, max_rounds, sink);
@@ -124,7 +126,9 @@ impl TurnService {
         };
 
         let tools = self.tool_context();
-        let llm: Arc<dyn LlmFactory> = Arc::new(SourceFactory { source: Arc::clone(&self.llm) });
+        let llm: Arc<dyn LlmFactory> = Arc::new(SourceFactory {
+            source: Arc::clone(&self.llm),
+        });
         let mut team = Team::new(self.cfg.clone(), specs, llm, tools)?
             .with_max_rounds(max_rounds)
             .with_index(Arc::clone(&self.index))

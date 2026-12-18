@@ -58,11 +58,10 @@ impl IndexWatcher {
     pub fn start_native(handle: Arc<IndexHandle>) -> Option<Arc<Self>> {
         let root = handle.root().to_path_buf();
         let (tx, rx) = channel::<notify::Result<Event>>();
-        let mut watcher: RecommendedWatcher =
-            notify::recommended_watcher(move |res| {
-                let _ = tx.send(res);
-            })
-            .ok()?;
+        let mut watcher: RecommendedWatcher = notify::recommended_watcher(move |res| {
+            let _ = tx.send(res);
+        })
+        .ok()?;
         watcher.watch(&root, RecursiveMode::Recursive).ok()?;
 
         let stop = Arc::new(AtomicBool::new(false));
@@ -230,13 +229,20 @@ pub fn is_ignored(root: &Path, path: &Path) -> bool {
 fn rel_components(root: &Path, path: &Path) -> Option<Vec<String>> {
     if let Ok(rel) = path.strip_prefix(root) {
         return Some(
-            rel.components().map(|c| c.as_os_str().to_string_lossy().to_string()).collect(),
+            rel.components()
+                .map(|c| c.as_os_str().to_string_lossy().to_string())
+                .collect(),
         );
     }
     let r = root.to_string_lossy().replace('\\', "/").to_lowercase();
     let p = path.to_string_lossy().replace('\\', "/").to_lowercase();
     let rest = p.strip_prefix(&r)?.trim_start_matches('/').to_string();
-    Some(rest.split('/').filter(|s| !s.is_empty()).map(|s| s.to_string()).collect())
+    Some(
+        rest.split('/')
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .collect(),
+    )
 }
 
 #[cfg(test)]
@@ -265,11 +271,17 @@ mod tests {
     fn is_ignored_respeita_as_pastas_do_indice() {
         let root = Path::new("/proj");
         assert!(is_ignored(root, Path::new("/proj/target/a.rs")));
-        assert!(is_ignored(Path::new("C:/p"), Path::new("C:/p/.rex/index.json")), "cache do indice");
+        assert!(
+            is_ignored(Path::new("C:/p"), Path::new("C:/p/.rex/index.json")),
+            "cache do indice"
+        );
         assert!(is_ignored(root, Path::new("/proj/node_modules/x/y.js")));
         assert!(is_ignored(root, Path::new("/proj/.git/HEAD")));
         assert!(!is_ignored(root, Path::new("/proj/src/a.rs")));
-        assert!(!is_ignored(root, Path::new("/proj/.gitignore")), "arquivo com ponto nao e pasta");
+        assert!(
+            !is_ignored(root, Path::new("/proj/.gitignore")),
+            "arquivo com ponto nao e pasta"
+        );
     }
 
     #[test]
@@ -282,7 +294,11 @@ mod tests {
         };
         assert_eq!(w.engine(), Engine::Native);
         assert!(w.is_native());
-        std::fs::write(dir.join("src/n.rs"), "pub fn nova() {}\npub fn outra() {}\n").unwrap();
+        std::fs::write(
+            dir.join("src/n.rs"),
+            "pub fn nova() {}\npub fn outra() {}\n",
+        )
+        .unwrap();
         assert!(
             esperar(|| h.stats().symbols == 3, 150),
             "o vigia nativo deveria ter reindexado (simbolos {})",
@@ -307,7 +323,11 @@ mod tests {
         std::fs::write(dir.join("target/ruido.rs"), "fn x() {}\n").unwrap();
         std::fs::write(dir.join(".rex/ruido.json"), "{}").unwrap();
         std::thread::sleep(Duration::from_millis(400));
-        assert_eq!(h.generation(), base, "evento em pasta ignorada nao dispara refresh");
+        assert_eq!(
+            h.generation(),
+            base,
+            "evento em pasta ignorada nao dispara refresh"
+        );
         drop(w);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -324,7 +344,11 @@ mod tests {
         for i in 0..20 {
             std::fs::write(dir.join(format!("src/b{i}.rs")), "pub fn b() {}\n").unwrap();
         }
-        assert!(esperar(|| h.stats().symbols >= 21, 200), "todos entraram (simbolos {})", h.stats().symbols);
+        assert!(
+            esperar(|| h.stats().symbols >= 21, 200),
+            "todos entraram (simbolos {})",
+            h.stats().symbols
+        );
         std::thread::sleep(Duration::from_millis(300));
         let refreshes = h.generation() - base;
         assert!(
@@ -340,7 +364,10 @@ mod tests {
         let missing = std::env::temp_dir().join(format!("rex-watch-sem-{}-x", std::process::id()));
         let _ = std::fs::remove_dir_all(&missing);
         let h = Arc::new(IndexHandle::with_cache(&missing, false));
-        assert!(IndexWatcher::start_native(Arc::clone(&h)).is_none(), "raiz inexistente: nativo recusa");
+        assert!(
+            IndexWatcher::start_native(Arc::clone(&h)).is_none(),
+            "raiz inexistente: nativo recusa"
+        );
         let w = IndexWatcher::start_polling(Arc::clone(&h), 20);
         assert_eq!(w.engine(), Engine::Polling);
         assert!(!w.is_native());

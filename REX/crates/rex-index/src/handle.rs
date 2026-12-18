@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::cache::IndexCache;
 use crate::index::{BuildStats, Delta, Index};
+use crate::refs::RefGraph;
 use crate::watch::IndexWatcher;
 
 struct State {
@@ -17,6 +18,12 @@ struct State {
     cache: IndexCache,
     generation: u64,
     last: Delta,
+    /// Grafo de referencias do indice corrente (ADR-039). Construido sob demanda e
+    /// reaproveitado enquanto a geracao nao muda: dentro de um turno a compactacao
+    /// pode rodar dezenas de vezes e o grafo nao se mexe.
+    graph: RefGraph,
+    /// Geracao para a qual `graph` foi construido (`None` = nunca).
+    graph_for: Option<u64>,
 }
 
 /// Indice compartilhado por turnos e pela casca (clonavel por `Arc`).
@@ -35,7 +42,11 @@ impl IndexHandle {
     /// `cache_on = false` forca varredura completa a cada `refresh()` (testes de cache off).
     pub fn with_cache(root: impl AsRef<Path>, cache_on: bool) -> Self {
         let root = root.as_ref().to_path_buf();
-        let cache = if cache_on { IndexCache::load(&root).unwrap_or_default() } else { IndexCache::default() };
+        let cache = if cache_on {
+            IndexCache::load(&root).unwrap_or_default()
+        } else {
+            IndexCache::default()
+        };
         Self {
             root,
             cache_on,
@@ -44,6 +55,8 @@ impl IndexHandle {
                 cache,
                 generation: 0,
                 last: Delta::default(),
+                graph: RefGraph::default(),
+                graph_for: None,
             }),
         }
     }
@@ -65,11 +78,24 @@ impl IndexHandle {
         delta
     }
 
-
     /// Leitura sob lock, sem clonar o indice.
     pub fn read<R>(&self, f: impl FnOnce(&Index) -> R) -> R {
         let st = self.lock();
         f(&st.index)
+    }
+
+    /// Leitura do indice **com** o grafo de referencias, sem clonar (ADR-039).
+    ///
+    /// O grafo e construido na primeira leitura apos um `refresh()` e reaproveitado
+    /// ate a geracao mudar - quem compacta muitas vezes no mesmo turno paga uma vez.
+    pub fn read_graph<R>(&self, f: impl FnOnce(&Index, &RefGraph) -> R) -> R {
+        let mut st = self.lock();
+        if st.graph_for != Some(st.generation) {
+            let fresh = RefGraph::build(&st.index);
+            st.graph = fresh;
+            st.graph_for = Some(st.generation);
+        }
+        f(&st.index, &st.graph)
     }
 
     /// Copia do indice (para quem precisa de posse, como a CLI).
@@ -143,7 +169,11 @@ mod tests {
         let dir = temp_root("muda");
         let h = IndexHandle::new(&dir);
         h.refresh();
-        std::fs::write(dir.join("src/b.rs"), "pub fn beta() {}\npub fn gamma() {}\n").unwrap();
+        std::fs::write(
+            dir.join("src/b.rs"),
+            "pub fn beta() {}\npub fn gamma() {}\n",
+        )
+        .unwrap();
         let d = h.refresh();
         assert_eq!(d.parsed, 1, "so o novo: {d:?}");
         assert_eq!(h.stats().symbols, 3);
@@ -160,13 +190,20 @@ mod tests {
         {
             let h = IndexHandle::new(&dir);
             h.refresh();
-            assert!(IndexCache::path_of(&dir).exists(), "cache gravado em .rex/index.json");
+            assert!(
+                IndexCache::path_of(&dir).exists(),
+                "cache gravado em .rex/index.json"
+            );
         }
         let h2 = IndexHandle::new(&dir);
         let d = h2.refresh();
         assert_eq!(d.parsed, 0, "sessao nova reaproveita o cache: {d:?}");
         assert!(d.reused >= 1, "{d:?}");
-        assert_eq!(h2.stats().symbols, 1, "os simbolos vem do cache, nao do arquivo");
+        assert_eq!(
+            h2.stats().symbols,
+            1,
+            "os simbolos vem do cache, nao do arquivo"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -178,7 +215,10 @@ mod tests {
         let d = h.refresh();
         assert!(d.parsed >= 1, "sem cache, parseia de novo: {d:?}");
         assert_eq!(d.reused, 0);
-        assert!(!IndexCache::path_of(&dir).exists(), "nao grava com cache off");
+        assert!(
+            !IndexCache::path_of(&dir).exists(),
+            "nao grava com cache off"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -197,7 +237,11 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        assert!(visto, "o vigia deveria ter atualizado o indice (gen {})", h.generation());
+        assert!(
+            visto,
+            "o vigia deveria ter atualizado o indice (gen {})",
+            h.generation()
+        );
         drop(watcher);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -213,8 +257,39 @@ mod tests {
                 || watcher.engine() == crate::watch::Engine::Polling
         );
         #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
-        assert!(watcher.is_native(), "nestas plataformas o motor nativo deve subir");
+        assert!(
+            watcher.is_native(),
+            "nestas plataformas o motor nativo deve subir"
+        );
         drop(watcher);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn grafo_e_reaproveitado_e_refeito_quando_o_indice_muda() {
+        let dir = temp_root("graph");
+        std::fs::write(
+            dir.join("src/a.rs"),
+            "pub fn alvo() {}\npub fn usa() { alvo(); }\n",
+        )
+        .unwrap();
+        let h = IndexHandle::new(&dir);
+        h.refresh();
+
+        // O grafo e construido na primeira leitura e responde o papel.
+        let antes = h.read_graph(|_idx, g| g.role("alvo"));
+        assert_eq!(antes, (0, 1), "uma chamada a alvo: {antes:?}");
+
+        // Ler de novo no mesmo indice (mesma geracao) devolve o mesmo, sem custo extra.
+        let g1 = h.read_graph(|idx, _g| idx.stats.refs);
+        let g2 = h.read_graph(|idx, _g| idx.stats.refs);
+        assert_eq!(g1, g2);
+
+        // Arquivo novo entra depois do `refresh()`: o grafo tem de refletir o novo uso.
+        std::fs::write(dir.join("src/b.rs"), "pub fn outro() { alvo(); }\n").unwrap();
+        h.refresh();
+        let depois = h.read_graph(|_idx, g| g.role("alvo"));
+        assert_eq!(depois, (0, 2), "dois sites agora: {depois:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -206,23 +206,36 @@ fn py_symbol(t: &str, indent: usize) -> Option<(String, SymbolKind)> {
 }
 
 fn rust_symbol(t: &str, indent: usize) -> Option<(String, SymbolKind)> {
-    let t = t.strip_prefix("pub ").map(|r| r.strip_prefix("(crate) ").unwrap_or(r)).unwrap_or(t);
+    let t = t
+        .strip_prefix("pub ")
+        .map(|r| r.strip_prefix("(crate) ").unwrap_or(r))
+        .unwrap_or(t);
     let t = t.strip_prefix("pub ").unwrap_or(t);
     if let Some(rest) = t.strip_prefix("fn ") {
-        let kind = if indent > 0 { SymbolKind::Method } else { SymbolKind::Function };
+        let kind = if indent > 0 {
+            SymbolKind::Method
+        } else {
+            SymbolKind::Function
+        };
         return name_of(rest, '(').map(|n| (n, kind));
     }
     if let Some(rest) = t.strip_prefix("async fn ") {
         return name_of(rest, '(').map(|n| (n, SymbolKind::Function));
     }
     if let Some(rest) = t.strip_prefix("struct ") {
-        return name_of(rest, ' ').or_else(|| name_of(rest, '{')).map(|n| (n, SymbolKind::Struct));
+        return name_of(rest, ' ')
+            .or_else(|| name_of(rest, '{'))
+            .map(|n| (n, SymbolKind::Struct));
     }
     if let Some(rest) = t.strip_prefix("enum ") {
-        return name_of(rest, ' ').or_else(|| name_of(rest, '{')).map(|n| (n, SymbolKind::Enum));
+        return name_of(rest, ' ')
+            .or_else(|| name_of(rest, '{'))
+            .map(|n| (n, SymbolKind::Enum));
     }
     if let Some(rest) = t.strip_prefix("trait ") {
-        return name_of(rest, ' ').or_else(|| name_of(rest, '{')).map(|n| (n, SymbolKind::Trait));
+        return name_of(rest, ' ')
+            .or_else(|| name_of(rest, '{'))
+            .map(|n| (n, SymbolKind::Trait));
     }
     if let Some(rest) = t.strip_prefix("impl ") {
         let head = rest.split('{').next().unwrap_or(rest).trim();
@@ -235,7 +248,9 @@ fn rust_symbol(t: &str, indent: usize) -> Option<(String, SymbolKind)> {
         return name_of(rest, ':').map(|n| (n, SymbolKind::Const));
     }
     if let Some(rest) = t.strip_prefix("mod ") {
-        return name_of(rest, ' ').or_else(|| name_of(rest, '{')).map(|n| (n, SymbolKind::Module));
+        return name_of(rest, ' ')
+            .or_else(|| name_of(rest, '{'))
+            .map(|n| (n, SymbolKind::Module));
     }
     None
 }
@@ -247,14 +262,31 @@ fn js_symbol(t: &str, indent: usize) -> Option<(String, SymbolKind)> {
         return name_of(rest, '(').map(|n| (n, SymbolKind::Function));
     }
     if let Some(rest) = t.strip_prefix("class ") {
-        return name_of(rest, ' ').or_else(|| name_of(rest, '{')).map(|n| (n, SymbolKind::Class));
+        return name_of(rest, ' ')
+            .or_else(|| name_of(rest, '{'))
+            .map(|n| (n, SymbolKind::Class));
     }
     if let Some(rest) = t.strip_prefix("const ") {
         let name = rest.split(['=', ':']).next()?.trim();
         if rest.contains("=>") || rest.contains("function") {
-            return if name.is_empty() { None } else { Some((name.to_string(), if indent > 0 { SymbolKind::Function } else { SymbolKind::Const })) };
+            return if name.is_empty() {
+                None
+            } else {
+                Some((
+                    name.to_string(),
+                    if indent > 0 {
+                        SymbolKind::Function
+                    } else {
+                        SymbolKind::Const
+                    },
+                ))
+            };
         }
-        return if name.is_empty() { None } else { Some((name.to_string(), SymbolKind::Const)) };
+        return if name.is_empty() {
+            None
+        } else {
+            Some((name.to_string(), SymbolKind::Const))
+        };
     }
     None
 }
@@ -270,7 +302,11 @@ fn go_symbol(t: &str, _indent: usize) -> Option<(String, SymbolKind)> {
     }
     if let Some(rest) = t.strip_prefix("type ") {
         let name = rest.split_whitespace().next()?;
-        let kind = if rest.contains("struct") { SymbolKind::Struct } else { SymbolKind::Trait };
+        let kind = if rest.contains("struct") {
+            SymbolKind::Struct
+        } else {
+            SymbolKind::Trait
+        };
         return Some((name.to_string(), kind));
     }
     None
@@ -283,7 +319,9 @@ fn java_symbol(t: &str, _indent: usize) -> Option<(String, SymbolKind)> {
         ("enum ", SymbolKind::Enum),
     ] {
         if let Some(rest) = t.strip_prefix(kw) {
-            return name_of(rest, ' ').or_else(|| name_of(rest, '{')).map(|n| (n, kind));
+            return name_of(rest, ' ')
+                .or_else(|| name_of(rest, '{'))
+                .map(|n| (n, kind));
         }
     }
     None
@@ -298,7 +336,9 @@ fn name_of(rest: &str, stop: char) -> Option<String> {
         .unwrap_or("")
         .trim()
         .trim_end_matches(|c: char| c == ':' || c == '{' || c == ';' || c == ',');
-    if name.is_empty() || !name.chars().next().unwrap().is_alphabetic() && name.chars().next().unwrap() != '_' {
+    if name.is_empty()
+        || !name.chars().next().unwrap().is_alphabetic() && name.chars().next().unwrap() != '_'
+    {
         return None;
     }
     Some(name.to_string())

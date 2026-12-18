@@ -100,7 +100,10 @@ impl Default for RexConfig {
 
 impl RexConfig {
     pub fn new(workspace: impl Into<PathBuf>) -> Self {
-        Self { workspace: workspace.into(), ..Self::default() }
+        Self {
+            workspace: workspace.into(),
+            ..Self::default()
+        }
     }
 
     /// Gatilho de compactação: acima disso o histórico perde os resultados mais antigos.
@@ -183,7 +186,9 @@ impl RexConfig {
 }
 
 fn env_parse<T: std::str::FromStr>(key: &str) -> Option<T> {
-    std::env::var(key).ok().and_then(|v| v.trim().parse::<T>().ok())
+    std::env::var(key)
+        .ok()
+        .and_then(|v| v.trim().parse::<T>().ok())
 }
 
 fn env_bool(key: &str) -> Option<bool> {
@@ -210,7 +215,10 @@ mod tests {
     fn teto_de_voltas_vem_ligado_e_zero_desliga() {
         let cfg = RexConfig::default();
         assert_eq!(cfg.effective_turn_ceiling(), Some(30));
-        let off = RexConfig { turn_ceiling: Some(0), ..Default::default() };
+        let off = RexConfig {
+            turn_ceiling: Some(0),
+            ..Default::default()
+        };
         assert_eq!(off.effective_turn_ceiling(), None);
     }
 

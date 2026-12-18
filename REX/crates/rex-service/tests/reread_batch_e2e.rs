@@ -24,7 +24,10 @@ struct RecordingLlm {
 
 impl RecordingLlm {
     fn new(script: Vec<LlmResponse>) -> Self {
-        Self { script: RefCell::new(script), prompts: RefCell::new(Vec::new()) }
+        Self {
+            script: RefCell::new(script),
+            prompts: RefCell::new(Vec::new()),
+        }
     }
 
     fn ultimo_prompt(&self) -> String {
@@ -73,7 +76,11 @@ fn workspace(nome: &str, n: usize) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src")).unwrap();
     for i in 0..n {
-        std::fs::write(dir.join("src").join(format!("f{i}.rs")), fonte(&format!("f{i}"))).unwrap();
+        std::fs::write(
+            dir.join("src").join(format!("f{i}.rs")),
+            fonte(&format!("f{i}")),
+        )
+        .unwrap();
     }
     dir
 }
@@ -126,8 +133,7 @@ fn rodar(nome: &str, leva: serde_json::Value) -> (rex_agent::turn::Metrics, Stri
         rex_web::default_fetcher(),
         Arc::new(FakeShell::ok("ok")),
     );
-    let mut agent =
-        Agent::new(cfg, Box::new(LlmClonado(llm.clone())), tools).with_index(handle);
+    let mut agent = Agent::new(cfg, Box::new(LlmClonado(llm.clone())), tools).with_index(handle);
     let out = agent.run_turn("leia os arquivos").unwrap();
     let prompt = llm.ultimo_prompt();
     let _ = std::fs::remove_dir_all(&dir);
@@ -143,8 +149,14 @@ fn read_file_dentro_do_batch_vem_ampliado_ate_o_simbolo() {
     ]);
     let (m, prompt) = rodar("amplia", leva);
 
-    assert!(m.compacted_results > 0, "a janela apertada tem de compactar: {m:?}");
-    assert_eq!(m.reread_resolved, 1, "o item do batch foi ampliado uma vez: {m:?}");
+    assert!(
+        m.compacted_results > 0,
+        "a janela apertada tem de compactar: {m:?}"
+    );
+    assert_eq!(
+        m.reread_resolved, 1,
+        "o item do batch foi ampliado uma vez: {m:?}"
+    );
     assert_eq!(m.reread_extra_lines, 4, "1-12 em vez de 1-8: {m:?}");
     assert_eq!(m.tool_blocked, 0, "resultado estigado nao bloqueia: {m:?}");
     assert!(
@@ -168,7 +180,10 @@ fn item_com_dependencia_no_batch_nao_e_ampliado() {
     let (m, prompt) = rodar("depende", leva);
 
     assert!(m.compacted_results > 0, "{m:?}");
-    assert_eq!(m.reread_resolved, 0, "item dependente fica com a faixa pedida: {m:?}");
+    assert_eq!(
+        m.reread_resolved, 0,
+        "item dependente fica com a faixa pedida: {m:?}"
+    );
     assert_eq!(m.reread_extra_lines, 0, "{m:?}");
     assert!(
         !prompt.contains("miolo_f0"),
@@ -186,5 +201,8 @@ fn faixa_que_ja_cabe_no_simbolo_nao_e_reescrita_no_batch() {
 
     assert!(m.compacted_results > 0, "{m:?}");
     assert_eq!(m.reread_resolved, 0, "nada a ampliar: {m:?}");
-    assert!(prompt.contains("miolo_f0"), "a leitura de 12 linhas entrega tudo: {prompt}");
+    assert!(
+        prompt.contains("miolo_f0"),
+        "a leitura de 12 linhas entrega tudo: {prompt}"
+    );
 }

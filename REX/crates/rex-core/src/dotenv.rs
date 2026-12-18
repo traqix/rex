@@ -39,7 +39,11 @@ pub fn parse(text: &str) -> Vec<(String, String)> {
 
     for (index, raw) in text.lines().enumerate() {
         // BOM so pode aparecer no inicio do arquivo.
-        let raw = if index == 0 { raw.trim_start_matches('\u{feff}') } else { raw };
+        let raw = if index == 0 {
+            raw.trim_start_matches('\u{feff}')
+        } else {
+            raw
+        };
         let line = raw.trim();
 
         if line.is_empty() || line.starts_with('#') {
@@ -196,7 +200,9 @@ fn absolute(path: &Path) -> PathBuf {
     }
 
     std::path::absolute(path).unwrap_or_else(|_| {
-        std::env::current_dir().map(|cwd| cwd.join(path)).unwrap_or_else(|_| path.to_path_buf())
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
     })
 }
 
@@ -214,7 +220,9 @@ where
     F: Fn(&str) -> Option<String>,
 {
     names.iter().find_map(|name| {
-        lookup(name).map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+        lookup(name)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
     })
 }
 
@@ -228,7 +236,10 @@ mod tests {
         assert_eq!(
             pares,
             vec![
-                ("MODEL".to_string(), "inclusionai/ling-3.0-flash".to_string()),
+                (
+                    "MODEL".to_string(),
+                    "inclusionai/ling-3.0-flash".to_string()
+                ),
                 ("REX_WEB".to_string(), "off".to_string()),
             ]
         );
@@ -273,7 +284,9 @@ mod tests {
 
         let mut amb = std::collections::HashMap::new();
         amb.insert("MODEL", "  inclusionai/ling-3.0-flash  ");
-        let achado = pick(&["REX_MODEL", "MODEL"], |n| amb.get(n).map(|v| v.to_string()));
+        let achado = pick(&["REX_MODEL", "MODEL"], |n| {
+            amb.get(n).map(|v| v.to_string())
+        });
         assert_eq!(achado.as_deref(), Some("inclusionai/ling-3.0-flash"));
     }
 

@@ -16,7 +16,10 @@ fn ws(nome: &str) -> PathBuf {
 /// Ambiente falso: chave presente, nada mais. Evita mexer no `std::env` global.
 fn com_chave(chave: &'static str) -> impl Fn(&[&str]) -> Option<String> {
     move |names: &[&str]| {
-        if names.iter().any(|n| *n == "REX_API_KEY" || *n == "OPENROUTER_API_KEY") {
+        if names
+            .iter()
+            .any(|n| *n == "REX_API_KEY" || *n == "OPENROUTER_API_KEY")
+        {
             Some(chave.to_string())
         } else {
             None
@@ -28,7 +31,12 @@ fn check<'a>(doc: &'a Doctor, name: &str) -> &'a rex_service::doctor::Check {
     doc.checks
         .iter()
         .find(|c| c.name == name)
-        .unwrap_or_else(|| panic!("linha {name} ausente: {:?}", doc.checks.iter().map(|c| &c.name).collect::<Vec<_>>()))
+        .unwrap_or_else(|| {
+            panic!(
+                "linha {name} ausente: {:?}",
+                doc.checks.iter().map(|c| &c.name).collect::<Vec<_>>()
+            )
+        })
 }
 
 #[test]
@@ -36,11 +44,18 @@ fn diagnostico_cobre_as_cinco_linguagens_com_ast() {
     let dir = ws("cinco");
     std::fs::write(dir.join("a.rs"), "pub fn alpha() {}\n").unwrap();
     std::fs::write(dir.join("b.py"), "def beta():\n    return 1\n").unwrap();
-    std::fs::write(dir.join("c.ts"), "export function gama(): number { return 1; }\n").unwrap();
+    std::fs::write(
+        dir.join("c.ts"),
+        "export function gama(): number { return 1; }\n",
+    )
+    .unwrap();
     std::fs::write(dir.join("d.go"), "package main\n\nfunc delta() {}\n").unwrap();
     std::fs::write(dir.join("E.java"), "class E { void eps() {} }\n").unwrap();
 
-    let doc = diagnose_with(&RexConfig::new(&dir), &com_chave("sk-or-v1-0123456789abcdef"));
+    let doc = diagnose_with(
+        &RexConfig::new(&dir),
+        &com_chave("sk-or-v1-0123456789abcdef"),
+    );
 
     // Um workspace com as cinco linguagens-fonte e saudavel: nenhum aviso, nenhuma falha.
     assert!(doc.healthy, "esperava saudavel: {:?}", doc.problems());
@@ -67,7 +82,11 @@ fn diagnostico_cobre_as_cinco_linguagens_com_ast() {
     assert_eq!(arquivos.level, Level::Ok);
     assert!(arquivos.value.contains("5 fonte(s)"), "{}", arquivos.value);
     assert!(arquivos.value.contains("simbolo(s)"), "{}", arquivos.value);
-    assert!(arquivos.value.contains("referencia(s)"), "{}", arquivos.value);
+    assert!(
+        arquivos.value.contains("referencia(s)"),
+        "{}",
+        arquivos.value
+    );
     // A dica do indice so aparece quando falta arquivo-fonte — nao num indice saudavel.
     assert!(arquivos.hint.is_none(), "{arquivos:?}");
 }
@@ -87,14 +106,21 @@ fn json_do_doctor_nao_vaza_a_chave() {
     let api = check(&doc, "api_key");
     assert!(api.value.contains('…'), "{}", api.value);
     assert!(api.value.contains("(35 chars)"), "{}", api.value);
-    assert!(api.value.contains("REX_API_KEY"), "esperava a origem: {}", api.value);
+    assert!(
+        api.value.contains("REX_API_KEY"),
+        "esperava a origem: {}",
+        api.value
+    );
 }
 
 #[test]
 fn workspace_sem_fonte_avisa_sem_falhar() {
     let dir = ws("vazio");
     std::fs::write(dir.join("leiame.txt"), "so texto\n").unwrap();
-    let doc = diagnose_with(&RexConfig::new(&dir), &com_chave("sk-or-v1-0123456789abcdef"));
+    let doc = diagnose_with(
+        &RexConfig::new(&dir),
+        &com_chave("sk-or-v1-0123456789abcdef"),
+    );
 
     let arquivos = check(&doc, "arquivos");
     assert_eq!(arquivos.level, Level::Warn, "{arquivos:?}");

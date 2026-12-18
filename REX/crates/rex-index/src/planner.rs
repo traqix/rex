@@ -66,7 +66,9 @@ impl ContextPlanner {
             }
         }
         if !hit_block.is_empty() {
-            out.push_str(&format!("\nSIMBOLOS RELACIONADOS AO PEDIDO ({hits})\n{hit_block}"));
+            out.push_str(&format!(
+                "\nSIMBOLOS RELACIONADOS AO PEDIDO ({hits})\n{hit_block}"
+            ));
         }
 
         // 2b) impacto: quem usa o que o pedido nomeia (ADR-020).
@@ -94,14 +96,19 @@ impl ContextPlanner {
             }
         }
         if !impact_block.is_empty() {
-            out.push_str(&format!("\nIMPACTO (quem usa o que foi pedido)\n{impact_block}"));
+            out.push_str(&format!(
+                "\nIMPACTO (quem usa o que foi pedido)\n{impact_block}"
+            ));
         }
 
         // 3) linhas com os termos (busca lexical) - so se ainda houver orcamento
         if out.len() < budget {
             let lexical = lexical_hits(index, &terms, 12);
             if !lexical.is_empty() {
-                out.push_str(&format!("\nTRECHOS COM OS TERMOS DO PEDIDO ({})\n{lexical}", terms.join(", ")));
+                out.push_str(&format!(
+                    "\nTRECHOS COM OS TERMOS DO PEDIDO ({})\n{lexical}",
+                    terms.join(", ")
+                ));
             }
         }
 
@@ -204,7 +211,12 @@ fn lexical_hits(index: &Index, terms: &[String], max: usize) -> String {
         for (i, line) in content.lines().enumerate() {
             let low = line.to_lowercase();
             if terms.iter().any(|t| low.contains(t.as_str())) {
-                out.push_str(&format!("{}:{}: {}\n", file.path, i + 1, truncate_chars(line.trim(), 160)));
+                out.push_str(&format!(
+                    "{}:{}: {}\n",
+                    file.path,
+                    i + 1,
+                    truncate_chars(line.trim(), 160)
+                ));
                 count += 1;
                 if count >= max {
                     return out;

@@ -24,10 +24,32 @@ pub struct Document {
 
 const SKIP_TAGS: [&str; 6] = ["script", "style", "noscript", "svg", "template", "iframe"];
 const BOILER_TAGS: [&str; 5] = ["nav", "footer", "aside", "header", "form"];
-const VOID_TAGS: [&str; 13] = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track"];
+const VOID_TAGS: [&str; 13] = [
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
+    "track",
+];
 const BLOCK_TAGS: [&str; 21] = [
-    "p", "div", "section", "article", "main", "ul", "ol", "table", "tr", "blockquote",
-    "figure", "figcaption", "dl", "dt", "dd", "body", "html", "head", "title", "br", "hr",
+    "p",
+    "div",
+    "section",
+    "article",
+    "main",
+    "ul",
+    "ol",
+    "table",
+    "tr",
+    "blockquote",
+    "figure",
+    "figcaption",
+    "dl",
+    "dt",
+    "dd",
+    "body",
+    "html",
+    "head",
+    "title",
+    "br",
+    "hr",
 ];
 const HEADINGS: [&str; 6] = ["h1", "h2", "h3", "h4", "h5", "h6"];
 
@@ -133,8 +155,15 @@ impl<'a> State<'a> {
             None => (false, inner),
         };
         let body = body.trim_end_matches('/').trim_end();
-        let body = if !is_close { strip_attrs_selfclose(body) } else { body };
-        let raw_name: String = body.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == ':').collect();
+        let body = if !is_close {
+            strip_attrs_selfclose(body)
+        } else {
+            body
+        };
+        let raw_name: String = body
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == ':')
+            .collect();
         let name = raw_name.to_ascii_lowercase();
         let attrs = attr_map(inner);
         let next = if is_close {
@@ -267,11 +296,18 @@ impl<'a> State<'a> {
         }
         if name == "a" && self.in_anchor {
             self.in_anchor = false;
-            let text = self.anchor_buf.split_whitespace().collect::<Vec<_>>().join(" ");
+            let text = self
+                .anchor_buf
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
             let href = std::mem::take(&mut self.pending_href);
             self.anchor_buf.clear();
             if !href.is_empty() && !is_noise_scheme(&href) {
-                self.links.push(Link { text: text.clone(), href: href.clone() });
+                self.links.push(Link {
+                    text: text.clone(),
+                    href: href.clone(),
+                });
                 if !text.is_empty() && self.boiler_depth == 0 {
                     self.push_text(&format!(" [{text}]({href}) "));
                 }
@@ -337,7 +373,10 @@ impl<'a> State<'a> {
 }
 
 fn attr<'a>(attrs: &'a [(String, String)], key: &str) -> Option<&'a str> {
-    attrs.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+    attrs
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.as_str())
 }
 
 /// Le `name=value` (aspas simples, duplas ou ausentes) do interior de uma tag.
@@ -551,7 +590,10 @@ fn decode_numeric(entity: &str) -> Option<char> {
 
 fn is_noise_scheme(href: &str) -> bool {
     let low = href.to_ascii_lowercase();
-    low.starts_with("javascript:") || low.starts_with("mailto:") || low.starts_with("tel:") || low.starts_with("data:")
+    low.starts_with("javascript:")
+        || low.starts_with("mailto:")
+        || low.starts_with("tel:")
+        || low.starts_with("data:")
 }
 
 /// Resolve `href` contra a URL base; recusa esquemas ruidosos e `#`.
@@ -695,7 +737,10 @@ mod tests {
         assert!(!d.text.contains("Inicio"));
         let hrefs: Vec<&str> = d.links.iter().map(|l| l.href.as_str()).collect();
         assert!(hrefs.contains(&"https://exemplo.com/inicio"), "{hrefs:?}");
-        assert!(hrefs.contains(&"https://exemplo.com/api/retry"), "{hrefs:?}");
+        assert!(
+            hrefs.contains(&"https://exemplo.com/api/retry"),
+            "{hrefs:?}"
+        );
     }
 
     #[test]
@@ -717,15 +762,24 @@ mod tests {
     fn resolve_url_relativo_e_protocolo() {
         let base = "https://exemplo.com/docs/guia";
         assert_eq!(resolve_url(base, "/x").unwrap(), "https://exemplo.com/x");
-        assert_eq!(resolve_url(base, "//cdn.test/a.js").unwrap(), "https://cdn.test/a.js");
-        assert_eq!(resolve_url(base, "../api/retry").unwrap(), "https://exemplo.com/api/retry");
+        assert_eq!(
+            resolve_url(base, "//cdn.test/a.js").unwrap(),
+            "https://cdn.test/a.js"
+        );
+        assert_eq!(
+            resolve_url(base, "../api/retry").unwrap(),
+            "https://exemplo.com/api/retry"
+        );
         assert!(resolve_url(base, "javascript:void(0)").is_none());
         assert!(resolve_url(base, "#topo").is_none());
     }
 
     #[test]
     fn imagens_trazem_o_alt() {
-        let d = extract("<p>Veja <img alt=\"grafico de 429\" src=x.png> agora</p>", "https://e.test/");
+        let d = extract(
+            "<p>Veja <img alt=\"grafico de 429\" src=x.png> agora</p>",
+            "https://e.test/",
+        );
         assert!(d.text.contains("grafico de 429"), "{}", d.text);
     }
 }

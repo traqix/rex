@@ -26,6 +26,13 @@ pub struct StructSym {
     /// A releitura manual (ADR-037) chega ate o fim do simbolo neste caso, e nao so
     /// ate o fim da faixa - senao a funcao sairia cortada no meio.
     pub clipped: bool,
+    /// Quantos simbolos **do projeto** este chama (ADR-039).
+    ///
+    /// Sai do grafo de referencias (`RefGraph::callees`), nao de heuristica no texto.
+    /// Zero = chamada nenhuma conhecida (ou indice sem grafo).
+    pub calls_out: u32,
+    /// Quantos sites do projeto referenciam este (`RefGraph::referencers`).
+    pub called_by: u32,
 }
 
 /// Faixa de linhas pedida a um arquivo: 1-based, inclusiva. `to = None` = ate o fim.
@@ -78,7 +85,11 @@ pub fn expand_range(key: &QueryKey, ans: &QueryAnswer) -> Option<(u32, u32)> {
         return None;
     }
     let mut from = key.from;
-    let mut to = key.to.unwrap_or(ans.total_lines).min(ans.total_lines).max(from);
+    let mut to = key
+        .to
+        .unwrap_or(ans.total_lines)
+        .min(ans.total_lines)
+        .max(from);
     let mut changed = false;
     for s in &ans.symbols {
         if !s.clipped {
@@ -102,21 +113,29 @@ pub fn expand_range(key: &QueryKey, ans: &QueryAnswer) -> Option<(u32, u32)> {
 
 /// Caminho canonico: `/` e sem `./` na frente (o mesmo que o indice usa).
 pub fn normalize_path(path: &str) -> String {
-    path.trim().replace('\\', "/").trim_start_matches("./").to_string()
+    path.trim()
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .to_string()
 }
 
 fn key_of(path: &str, args: &Value) -> QueryKey {
     let from = args.get("offset").and_then(u64_of).unwrap_or(1).max(1) as u32;
-    let to = args
-        .get("limit")
-        .and_then(u64_of)
-        .map(|l| from.saturating_add(l.min(u32::MAX as u64) as u32).saturating_sub(1));
-    QueryKey { path: normalize_path(path), from, to }
+    let to = args.get("limit").and_then(u64_of).map(|l| {
+        from.saturating_add(l.min(u32::MAX as u64) as u32)
+            .saturating_sub(1)
+    });
+    QueryKey {
+        path: normalize_path(path),
+        from,
+        to,
+    }
 }
 
 /// `limit`/`offset` chegam como numero; aceita string numerica por tolerancia.
 fn u64_of(v: &Value) -> Option<u64> {
-    v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+    v.as_u64()
+        .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
 }
 
 /// Chaves que a chamada pediria ao indice.
@@ -152,43 +171,87 @@ mod tests {
 
     #[test]
     fn faixa_de_leitura_usa_offset_e_limit() {
-        let k = keys_of("read_file", &json!({"path": "src/x.rs", "offset": 10, "limit": 5}));
+        let k = keys_of(
+            "read_file",
+            &json!({"path": "src/x.rs", "offset": 10, "limit": 5}),
+        );
         assert_eq!(
             k,
-            vec![QueryKey { path: "src/x.rs".into(), from: 10, to: Some(14) }]
+            vec![QueryKey {
+                path: "src/x.rs".into(),
+                from: 10,
+                to: Some(14)
+            }]
         );
     }
 
     #[test]
     fn arquivo_inteiro_nao_tem_limite_superior() {
         let k = keys_of("read_file", &json!({"path": "src/x.rs"}));
-        assert_eq!(k, vec![QueryKey { path: "src/x.rs".into(), from: 1, to: None }]);
+        assert_eq!(
+            k,
+            vec![QueryKey {
+                path: "src/x.rs".into(),
+                from: 1,
+                to: None
+            }]
+        );
     }
 
     #[test]
     fn read_files_gera_uma_chave_por_arquivo() {
-        let k = keys_of("read_files", &json!({"paths": ["a.rs", "b.py"], "limit": 40}));
+        let k = keys_of(
+            "read_files",
+            &json!({"paths": ["a.rs", "b.py"], "limit": 40}),
+        );
         assert_eq!(k.len(), 2, "{k:?}");
-        assert_eq!(k[0], QueryKey { path: "a.rs".into(), from: 1, to: Some(40) });
-        assert_eq!(k[1], QueryKey { path: "b.py".into(), from: 1, to: Some(40) });
+        assert_eq!(
+            k[0],
+            QueryKey {
+                path: "a.rs".into(),
+                from: 1,
+                to: Some(40)
+            }
+        );
+        assert_eq!(
+            k[1],
+            QueryKey {
+                path: "b.py".into(),
+                from: 1,
+                to: Some(40)
+            }
+        );
     }
 
     #[test]
     fn outras_ferramentas_nao_tem_faixa() {
         assert!(keys_of("search_text", &json!({"pattern": "x", "path": "src"})).is_empty());
-        assert!(keys_of("run_command", &json!({"command": "ls"}))
-            .is_empty());
+        assert!(keys_of("run_command", &json!({"command": "ls"})).is_empty());
         assert!(keys_of("read_file", &json!({})).is_empty());
     }
 
     #[test]
     fn faixa_vai_e_volta_em_vetor_de_u32() {
-        let k = QueryKey { path: "./src/x.rs".into(), from: 10, to: Some(40) };
+        let k = QueryKey {
+            path: "./src/x.rs".into(),
+            from: 10,
+            to: Some(40),
+        };
         let v = k.to_vec();
         assert_eq!(v, vec![10, 40]);
-        assert_eq!(QueryKey::from_vec("src\\x.rs", &v), QueryKey { path: "src/x.rs".into(), ..k });
+        assert_eq!(
+            QueryKey::from_vec("src\\x.rs", &v),
+            QueryKey {
+                path: "src/x.rs".into(),
+                ..k
+            }
+        );
         // `to = None` viaja como 0 e volta a ser None (nao "linha 0").
-        let todo = QueryKey { path: "a.rs".into(), from: 1, to: None };
+        let todo = QueryKey {
+            path: "a.rs".into(),
+            from: 1,
+            to: None,
+        };
         assert_eq!(todo.to_vec(), vec![1, 0]);
         assert_eq!(QueryKey::from_vec("a.rs", &todo.to_vec()).to, None);
     }

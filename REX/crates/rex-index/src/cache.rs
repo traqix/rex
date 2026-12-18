@@ -20,10 +20,10 @@ pub const CACHE_FILE: &str = "index.json";
 /// v2: cada entrada passou a guardar tambem as referencias (ADR-020).
 /// v3: cada entrada guarda se os simbolos vieram de AST real (ADR-022).
 /// v4: referencias de Rust/Python saem do AST (ADR-024).
-  /// v5: JS/TS passa a ter AST (ADR-032) — o que o lexico gravou antes nao
-  /// serve mais (simbolos e referencias mudam de forma).
+/// v5: JS/TS passa a ter AST (ADR-032) — o que o lexico gravou antes nao
+/// serve mais (simbolos e referencias mudam de forma).
 /// v6: Go e Java passam a ter AST (ADR-033).
-  pub const CACHE_VERSION: u32 = 6;
+pub const CACHE_VERSION: u32 = 6;
 
 /// Uma entrada do cache: o que foi extraido de um arquivo-fonte na ultima varredura.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -149,7 +149,11 @@ mod tests {
     #[test]
     fn versao_antiga_e_descartada() {
         let dir = temp_dir("versao");
-        let mut cache = IndexCache { version: CACHE_VERSION - 1, root: root_key(&dir), files: vec![] };
+        let mut cache = IndexCache {
+            version: CACHE_VERSION - 1,
+            root: root_key(&dir),
+            files: vec![],
+        };
         cache.save(&dir).unwrap();
         assert!(IndexCache::load(&dir).is_none());
         cache.version = CACHE_VERSION;
@@ -161,7 +165,11 @@ mod tests {
     #[test]
     fn cache_de_outra_raiz_e_descartado() {
         let dir = temp_dir("raiz");
-        let cache = IndexCache { version: CACHE_VERSION, root: "C:/outro/lugar".into(), files: vec![] };
+        let cache = IndexCache {
+            version: CACHE_VERSION,
+            root: "C:/outro/lugar".into(),
+            files: vec![],
+        };
         cache.save(&dir).unwrap();
         assert!(IndexCache::load(&dir).is_none());
         let _ = std::fs::remove_dir_all(&dir);
@@ -183,8 +191,14 @@ mod tests {
             }],
         };
         assert!(cache.lookup("a.rs", 100, 10).is_some());
-        assert!(cache.lookup("a.rs", 101, 10).is_none(), "mtime diferente invalida");
-        assert!(cache.lookup("a.rs", 100, 11).is_none(), "tamanho diferente invalida");
+        assert!(
+            cache.lookup("a.rs", 101, 10).is_none(),
+            "mtime diferente invalida"
+        );
+        assert!(
+            cache.lookup("a.rs", 100, 11).is_none(),
+            "tamanho diferente invalida"
+        );
         assert!(cache.lookup("b.rs", 100, 10).is_none());
     }
 }

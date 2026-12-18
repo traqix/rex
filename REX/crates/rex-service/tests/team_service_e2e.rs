@@ -115,9 +115,15 @@ fn run_team_emite_eventos_de_equipe_e_devolve_o_relatorio() {
         )
         .expect("equipe");
 
-    assert_eq!(report.roster, vec!["dev".to_string(), "revisor".to_string()]);
+    assert_eq!(
+        report.roster,
+        vec!["dev".to_string(), "revisor".to_string()]
+    );
     assert_eq!(report.stop, "completed", "{:?}", report.stop);
-    assert_eq!(report.rounds, 2, "rodada 1 todos, rodada 2 so quem tem mensagem");
+    assert_eq!(
+        report.rounds, 2,
+        "rodada 1 todos, rodada 2 so quem tem mensagem"
+    );
     assert_eq!(report.answers.len(), 2);
     assert!(
         report.transcript.contains("handoff"),
@@ -186,7 +192,11 @@ fn equipe_grava_a_sessao_de_cada_participante() {
     // Um `.jsonl` por participante, nomeado `<base>-<nome>`.
     for nome in &report.roster {
         let path = rex_session::Session::path_of(&dir, &format!("{base}-{nome}"));
-        assert!(path.exists(), "faltou a sessao do {nome}: {}", path.display());
+        assert!(
+            path.exists(),
+            "faltou a sessao do {nome}: {}",
+            path.display()
+        );
         let texto = std::fs::read_to_string(&path).unwrap();
         assert!(texto.contains("\"kind\":\"header\""), "sem header: {texto}");
     }
@@ -206,11 +216,16 @@ fn eventos_da_equipe_chegam_com_o_nome_de_quem_falou() {
     let nomes = Arc::new(Mutex::new(Vec::<String>::new()));
     let bag = Arc::clone(&nomes);
     let _ = svc
-        .run_team("quem sou eu", TurnService::default_roster(), Some(1), move |ev| {
-            if let TurnEvent::TeamAgent { agent, .. } = ev {
-                bag.lock().unwrap().push(agent.clone());
-            }
-        })
+        .run_team(
+            "quem sou eu",
+            TurnService::default_roster(),
+            Some(1),
+            move |ev| {
+                if let TurnEvent::TeamAgent { agent, .. } = ev {
+                    bag.lock().unwrap().push(agent.clone());
+                }
+            },
+        )
         .expect("equipe");
 
     let nomes = nomes.lock().unwrap();
@@ -234,14 +249,25 @@ fn equipe_sem_conversa_termina_em_uma_rodada() {
     let c = Arc::clone(&contagem);
 
     let report = svc
-        .run_team("so responda", TurnService::default_roster(), None, move |_| {
-            c.fetch_add(1, Ordering::SeqCst);
-        })
+        .run_team(
+            "so responda",
+            TurnService::default_roster(),
+            None,
+            move |_| {
+                c.fetch_add(1, Ordering::SeqCst);
+            },
+        )
         .expect("equipe");
 
     assert_eq!(report.stop, "completed", "{}", report.transcript);
-    assert_eq!(report.rounds, 1, "sem mensagem, ninguem e acordado na 2a rodada");
+    assert_eq!(
+        report.rounds, 1,
+        "sem mensagem, ninguem e acordado na 2a rodada"
+    );
     assert_eq!(report.turns, 2, "dois participantes na rodada 1");
-    assert!(contagem.load(Ordering::SeqCst) >= 1, "nenhum evento emitido");
+    assert!(
+        contagem.load(Ordering::SeqCst) >= 1,
+        "nenhum evento emitido"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

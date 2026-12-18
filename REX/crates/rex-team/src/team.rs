@@ -51,7 +51,11 @@ impl TeamSpec {
 /// Equipe padrao: quem implementa e quem revisa.
 pub fn default_team() -> Vec<TeamSpec> {
     vec![
-        TeamSpec::new("dev", "desenvolvedor", "Implemente as mudancas e rode os testes."),
+        TeamSpec::new(
+            "dev",
+            "desenvolvedor",
+            "Implemente as mudancas e rode os testes.",
+        ),
         TeamSpec::new(
             "revisor",
             "revisor de codigo",
@@ -67,7 +71,11 @@ pub fn team_system_prompt(spec: &TeamSpec, roster: &[String]) -> String {
         .filter(|n| n.as_str() != spec.name.as_str())
         .map(|n| n.as_str())
         .collect();
-    let others = if others.is_empty() { "nenhum".to_string() } else { others.join(", ") };
+    let others = if others.is_empty() {
+        "nenhum".to_string()
+    } else {
+        others.join(", ")
+    };
     let instr = if spec.instructions.trim().is_empty() {
         "Colabore com a equipe."
     } else {
@@ -128,7 +136,11 @@ impl TeamResult {
         if self.messages.is_empty() {
             return "(canal vazio)".to_string();
         }
-        self.messages.iter().map(|m| m.line()).collect::<Vec<_>>().join("\n")
+        self.messages
+            .iter()
+            .map(|m| m.line())
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 }
 
@@ -160,12 +172,17 @@ pub struct Team {
     cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// Stream de progresso compartilhado pela equipe toda (a casca grafica usa).
     observer: Option<Arc<dyn Fn(&TurnEvent) + Send + Sync>>,
-    /// Sessao base no historico: cada participante vira `<base>-<nome>`. 
+    /// Sessao base no historico: cada participante vira `<base>-<nome>`.
     session_base: Option<String>,
 }
 
 impl Team {
-    pub fn new(cfg: RexConfig, specs: Vec<TeamSpec>, llm: Arc<dyn LlmFactory>, base_tools: ToolContext) -> RexResult<Self> {
+    pub fn new(
+        cfg: RexConfig,
+        specs: Vec<TeamSpec>,
+        llm: Arc<dyn LlmFactory>,
+        base_tools: ToolContext,
+    ) -> RexResult<Self> {
         if specs.is_empty() {
             return Err(rex_core::RexError::Config("equipe sem agentes".to_string()));
         }
@@ -264,7 +281,15 @@ impl Team {
         if !pending.is_empty() {
             let lines = pending
                 .iter()
-                .map(|m| format!("[#{} {} ({})] {}", m.id, m.sender, m.kind.as_str(), m.content))
+                .map(|m| {
+                    format!(
+                        "[#{} {} ({})] {}",
+                        m.id,
+                        m.sender,
+                        m.kind.as_str(),
+                        m.content
+                    )
+                })
                 .collect::<Vec<_>>()
                 .join("\n");
             parts.push(format!("Mensagens ja recebidas no canal:\n{lines}"));
@@ -277,7 +302,15 @@ impl Team {
     fn inbox_prompt(&self, pending: &[BusMessage]) -> String {
         let lines = pending
             .iter()
-            .map(|m| format!("[#{} {} ({})] {}", m.id, m.sender, m.kind.as_str(), m.content))
+            .map(|m| {
+                format!(
+                    "[#{} {} ({})] {}",
+                    m.id,
+                    m.sender,
+                    m.kind.as_str(),
+                    m.content
+                )
+            })
             .collect::<Vec<_>>()
             .join("\n");
         format!(
@@ -307,7 +340,10 @@ impl Team {
             let obs = Arc::clone(obs);
             let nome = spec.name.clone();
             agent = agent.with_observer(Arc::new(move |ev: &TurnEvent| {
-                obs(&TurnEvent::TeamAgent { agent: nome.clone(), inner: Box::new(ev.clone()) });
+                obs(&TurnEvent::TeamAgent {
+                    agent: nome.clone(),
+                    inner: Box::new(ev.clone()),
+                });
             }));
         }
         // Historico (ADR-024): uma sessao por participante, mais os turnos do
@@ -368,7 +404,10 @@ impl Team {
                 .filter(|s| round_no == 1 || self.bus.pending_for(&s.name))
                 .map(|s| s.name.clone())
                 .collect();
-            self.emit(TurnEvent::TeamRound { round: round_no, active: ativos });
+            self.emit(TurnEvent::TeamRound {
+                round: round_no,
+                active: ativos,
+            });
             let antes = self.bus.history().len();
 
             for (spec, agent) in agents.iter_mut() {
@@ -472,9 +511,7 @@ mod tests {
     }
 
     /// Fabrica roteirizada: cada agente consome a propria fila, em ordem.
-    fn factory(
-        scripts: Vec<(&'static str, Vec<LlmResponse>)>,
-    ) -> Arc<dyn LlmFactory> {
+    fn factory(scripts: Vec<(&'static str, Vec<LlmResponse>)>) -> Arc<dyn LlmFactory> {
         let scripts: Vec<(String, std::sync::Mutex<Vec<LlmResponse>>)> = scripts
             .into_iter()
             .map(|(n, s)| (n.to_string(), std::sync::Mutex::new(s)))
@@ -497,7 +534,13 @@ mod tests {
         let dir = workspace("validacao");
         let llm = factory(vec![]);
         let tools = base_tools(&dir);
-        assert!(Team::new(RexConfig::new(&dir), vec![], Arc::clone(&llm), tools.clone()).is_err());
+        assert!(Team::new(
+            RexConfig::new(&dir),
+            vec![],
+            Arc::clone(&llm),
+            tools.clone()
+        )
+        .is_err());
         let dup = vec![TeamSpec::new("dev", "d", ""), TeamSpec::new("dev", "d", "")];
         let err = match Team::new(RexConfig::new(&dir), dup, llm, tools) {
             Ok(_) => panic!("nomes duplicados deveriam ser recusados"),
@@ -510,8 +553,7 @@ mod tests {
     fn tarefa_vazia_e_recusada_e_prompt_do_canal_lista_os_colegas() {
         let dir = workspace("prompt");
         let llm = factory(vec![]);
-        let team =
-            Team::new(RexConfig::new(&dir), default_team(), llm, base_tools(&dir)).unwrap();
+        let team = Team::new(RexConfig::new(&dir), default_team(), llm, base_tools(&dir)).unwrap();
         assert!(team.run("   ").is_err());
         let texto = team_system_prompt(&default_team()[0], &team.names());
         assert!(texto.contains("outros".to_lowercase().as_str()) || texto.contains("revisor"));
@@ -639,15 +681,16 @@ mod tests {
             ),
             (
                 "revisor",
-                vec![
-                    ScriptedLlm::answer("recebido, nada a revisar"),
-                ],
+                vec![ScriptedLlm::answer("recebido, nada a revisar")],
             ),
         ]);
         let team = Team::new(RexConfig::new(&dir), default_team(), llm, base_tools(&dir)).unwrap();
         let res = team.run("implemente X").unwrap();
         assert!(res.completed(), "parada: {}", res.stopped_reason);
-        assert_eq!(res.turns, 2, "so o dev age na 2a rodada? nao: 1 rodada cada");
+        assert_eq!(
+            res.turns, 2,
+            "so o dev age na 2a rodada? nao: 1 rodada cada"
+        );
         assert!(res.transcript().contains("handoff"), "{}", res.transcript());
         let _ = std::fs::remove_dir_all(&dir);
     }

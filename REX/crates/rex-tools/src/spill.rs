@@ -31,7 +31,12 @@ pub fn spill_output(
 ) -> Spill {
     let chars = char_count(body);
     if chars <= threshold {
-        return Spill { preview: body.to_string(), path: String::new(), chars, spilled: false };
+        return Spill {
+            preview: body.to_string(),
+            path: String::new(),
+            chars,
+            spilled: false,
+        };
     }
     let name = format!("out-{}.txt", short_hash(body));
     let rel = format!("{TOOLOUT_DIR}/{name}");
@@ -45,7 +50,12 @@ pub fn spill_output(
         "[saida grande: {chars} chars salvos em {rel}]\n--- cabeca ({head_lines_n} linhas) ---\n{head}\n\
          --- cauda ({tail_lines_n} linhas) ---\n{tail}\n[leia o resto com read_file em {rel}]"
     );
-    Spill { preview, path: rel, chars, spilled: true }
+    Spill {
+        preview,
+        path: rel,
+        chars,
+        spilled: true,
+    }
 }
 
 /// Grava o HTML bruto de uma pagina (auditoria) e devolve o caminho relativo.

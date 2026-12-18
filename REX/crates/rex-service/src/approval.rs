@@ -90,7 +90,11 @@ impl ApprovalDesk {
         };
         let Some(slot) = slot else { return false };
         if let Ok(mut d) = slot.decision.lock() {
-            *d = Some(if allow { ApprovalDecision::Allow } else { ApprovalDecision::Deny });
+            *d = Some(if allow {
+                ApprovalDecision::Allow
+            } else {
+                ApprovalDecision::Deny
+            });
         }
         slot.ready.notify_all();
         true
@@ -120,12 +124,20 @@ impl ApprovalDesk {
 
 impl Approver for ApprovalDesk {
     fn approve(&self, req: &ApprovalRequest) -> ApprovalDecision {
-        let timeout = self.inner.timeout.lock().map(|g| *g).unwrap_or(APPROVAL_TIMEOUT);
+        let timeout = self
+            .inner
+            .timeout
+            .lock()
+            .map(|g| *g)
+            .unwrap_or(APPROVAL_TIMEOUT);
         if timeout.is_zero() {
             // Sem janela para responder: nao faz.
             return ApprovalDecision::Deny;
         }
-        let slot = Arc::new(Slot { decision: Mutex::new(None), ready: Condvar::new() });
+        let slot = Arc::new(Slot {
+            decision: Mutex::new(None),
+            ready: Condvar::new(),
+        });
         if let Ok(mut g) = self.inner.pending.lock() {
             g.insert(req.id.clone(), Arc::clone(&slot));
         }
@@ -202,7 +214,11 @@ mod tests {
             tries += 1;
         }
         assert_eq!(desk.pending_count(), 1, "o pedido ficou pendente");
-        assert_eq!(seen.lock().unwrap().as_slice(), ["ap-7"], "a casca foi avisada");
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            ["ap-7"],
+            "a casca foi avisada"
+        );
         assert!(desk.respond("ap-7", true), "resposta encontrou o pedido");
 
         assert_eq!(handle.join().unwrap(), ApprovalDecision::Allow);
@@ -231,14 +247,20 @@ mod tests {
         std::thread::spawn(move || {
             let _ = tx.send(d.approve(&req("ap-9")));
         });
-        let out = rx.recv_timeout(Duration::from_secs(3)).expect("respondeu no prazo");
+        let out = rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("respondeu no prazo");
         assert_eq!(out, ApprovalDecision::Deny, "ninguem respondeu = nao faz");
         let mut tries = 0;
         while desk.pending_count() > 0 && tries < 200 {
             std::thread::sleep(Duration::from_millis(5));
             tries += 1;
         }
-        assert_eq!(desk.pending_count(), 0, "o pedido vencido nao fica pendurado");
+        assert_eq!(
+            desk.pending_count(),
+            0,
+            "o pedido vencido nao fica pendurado"
+        );
     }
 
     #[test]

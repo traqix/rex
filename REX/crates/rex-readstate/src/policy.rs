@@ -17,11 +17,21 @@ pub struct GrantRecord {
 
 impl GrantRecord {
     pub fn new(key: impl Into<String>, from: u32, to: u32, total: u32) -> Self {
-        Self { key: key.into(), from, to, total }
+        Self {
+            key: key.into(),
+            from,
+            to,
+            total,
+        }
     }
 
     pub fn into_grant(self) -> Grant {
-        Grant { key: self.key, from: self.from, to: self.to, total: self.total }
+        Grant {
+            key: self.key,
+            from: self.from,
+            to: self.to,
+            total: self.total,
+        }
     }
 }
 
@@ -43,7 +53,9 @@ pub fn read_coverage(
 ) -> Gate {
     let from = offset.unwrap_or(1).max(1);
     let to = match limit {
-        Some(l) => from.saturating_add(l.saturating_sub(1)).min(total.max(from)),
+        Some(l) => from
+            .saturating_add(l.saturating_sub(1))
+            .min(total.max(from)),
         None if total > 0 => total,
         None => from,
     };
