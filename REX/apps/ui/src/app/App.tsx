@@ -10,7 +10,9 @@ import { Input } from "../ui/Field";
 import { Badge, Banner, Chip, Dialog, Empty, Skeleton } from "../ui/Feedback";
 import { Card, KV, Stat, Tabs } from "../ui/Surface";
 import { Markdown } from "../ui/Markdown";
-import { TurnsArea, ToolsBar } from "../ds/Chart";
+import { MIN_QUERY, splitMatch } from "../ui/find";
+import { TurnsArea, ToolsBar } from "./charts";
+import { readDraft, writeDraft } from "./draft";
 import type {
   Check,
   Doctor,
@@ -44,6 +46,31 @@ export function App() {
   const [collapsed, setCollapsed] = useState(false);
   const [dark, setDark] = useState(readTheme);
   const threadRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const findRef = useRef<HTMLInputElement>(null);
+  // `stickRef` = a pessoa esta' no fim da thread. So' assim o fim e' perseguido:
+  // quem subiu para ler um turno antigo nao e' arrastado de volta pelo stream.
+  const stickRef = useRef(true);
+  const [find, setFind] = useState("");
+  const [findOpen, setFindOpen] = useState(false);
+  const [hit, setHit] = useState(0);
+  const [hits, setHits] = useState(0);
+
+  // Rascunho POR SESSAO: trocar de chat nao apaga o que estava sendo escrito.
+  // O `ready` importa: antes do boot nao se sabe qual e' a sessao corrente.
+  useEffect(() => {
+    if (!rex.ready) return;
+    setDraft(readDraft(rex.sessionId));
+  }, [rex.ready, rex.sessionId]);
+
+  // O campo cresce conforme o texto (ate o teto do CSS); sem isto o textarea
+  // ficaria em uma linha e o texto longo sumiria por baixo do cursor.
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 168)}px`;
+  }, [draft]);
 
   // `data-theme` no <html> troca os tokens (tokens.css); a escolha e' lembrada.
   useEffect(() => {
@@ -55,11 +82,79 @@ export function App() {
     }
   }, [dark]);
 
-  // A thread rola sempre para o fim: e' um historico continuo, nao um painel.
+  // "Assinatura do fim" da thread: muda a cada token do turno vivo, mesmo que
+  // `turns.length` nao mude. E' o que mantem a rolagem de quem esta' no fim.
+  const tail = useMemo(() => {
+    const last = rex.turns[rex.turns.length - 1];
+    if (!last) return "";
+    return `${last.answer.length}:${last.tools.length}:${last.events?.length ?? 0}`;
+  }, [rex.turns]);
+
+  // A thread segue o fim ENQUANTO a pessoa esta' no fim. Um turno chega em
+  // streaming: se ela subiu para reler algo, o scroll nao briga com ela.
   useEffect(() => {
     const el = threadRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [rex.turns.length, rex.running, tab]);
+    if (!el) return;
+    if (!stickRef.current) return;
+    el.scrollTop = el.scrollHeight;
+    // `tail` entra na lista: durante o streaming o turno vivo cresce sem que
+    // `turns.length` mude, e sem isto a resposta nova apareceria fora da tela.
+  }, [rex.turns.length, rex.running, tab, tail]);
+
+  // Quem decide se "esta' no fim" e' a propria rolagem — com folga de 48px,
+  // senao um pixel de arredondamento ja' desliga a perseguicao.
+  const onThreadScroll = () => {
+    const el = threadRef.current;
+    if (!el) return;
+    stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+  };
+
+  // Ctrl+F / Cmd+F abre a busca da thread em vez da busca do navegador (que
+  // acharia texto dentro do HTML mas nao levaria a ocorrencia a lugar nenhum).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        setFindOpen(true);
+        // O foco pede a proxima pintura: o input so' existe depois do render.
+        requestAnimationFrame(() => findRef.current?.select());
+      }
+      if (e.key === "Escape" && findOpen) {
+        setFindOpen(false);
+        setFind("");
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [findOpen]);
+
+  // Conta as ocorrencias renderizadas (as que o `markMatches` pintou). Serve ao
+  // "3 de 12" e tambem avisa quando nao ha nada — sem isso a busca e' um vazio.
+  useEffect(() => {
+    if (!findOpen) {
+      setHits(0);
+      setHit(0);
+      return;
+    }
+    const el = threadRef.current;
+    if (!el) return;
+    const marks = el.querySelectorAll<HTMLElement>("mark.md-hit");
+    setHits(marks.length);
+    setHit((prev) => (marks.length ? Math.min(prev, marks.length - 1) : 0));
+  }, [find, findOpen, rex.turns]);
+
+  // Leva a ocorrencia ativa para a vista e a destaca das demais.
+  const gotoHit = (index: number) => {
+    const el = threadRef.current;
+    if (!el) return;
+    const marks = el.querySelectorAll<HTMLElement>("mark.md-hit");
+    if (!marks.length) return;
+    const next = ((index % marks.length) + marks.length) % marks.length;
+    marks.forEach((m, i) => m.classList.toggle("md-hit--on", i === next));
+    marks[next].scrollIntoView({ block: "center", behavior: "smooth" });
+    setHit(next);
+    stickRef.current = false;
+  };
 
   const chats = useMemo(() => {
     const q = term.trim().toLowerCase();
@@ -76,6 +171,7 @@ export function App() {
   const submit = () => {
     const text = draft.trim();
     if (!text || rex.running) return;
+    writeDraft(rex.sessionId, "");
     setDraft("");
     void rex.send(text);
   };
@@ -83,6 +179,7 @@ export function App() {
   const submitTeam = () => {
     const text = draft.trim();
     if (!text || rex.running) return;
+    writeDraft(rex.sessionId, "");
     setDraft("");
     void rex.sendTeam(text, rounds);
   };
@@ -294,7 +391,69 @@ export function App() {
         ) : null}
 
         {tab === "thread" ? (
-          <div className="thread" ref={threadRef}>
+          <div className="thread" ref={threadRef} onScroll={onThreadScroll}>
+            {findOpen ? (
+              <div className="findbar" role="search">
+                <Icon name="search" size={14} />
+                <input
+                  ref={findRef}
+                  className="findbar__input"
+                  type="search"
+                  aria-label={t("app.find.placeholder")}
+                  placeholder={t("app.find.placeholder")}
+                  value={find}
+                  onChange={(e) => {
+                    setFind(e.target.value);
+                    setHit(0);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      gotoHit(e.shiftKey ? hit - 1 : hit + 1);
+                    }
+                  }}
+                />
+                <span className="findbar__count">
+                  {find.trim().length >= MIN_QUERY
+                    ? hits
+                      ? t("app.find.count", { at: hit + 1, total: hits })
+                      : t("app.find.none")
+                    : null}
+                </span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  iconOnly
+                  icon="chevronUp"
+                  aria-label={t("app.find.prev")}
+                  title={t("app.find.prev")}
+                  disabled={!hits}
+                  onClick={() => gotoHit(hit - 1)}
+                />
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  iconOnly
+                  icon="chevronDown"
+                  aria-label={t("app.find.next")}
+                  title={t("app.find.next")}
+                  disabled={!hits}
+                  onClick={() => gotoHit(hit + 1)}
+                />
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  iconOnly
+                  icon="close"
+                  aria-label={t("app.find.close")}
+                  title={t("app.find.close")}
+                  onClick={() => {
+                    setFindOpen(false);
+                    setFind("");
+                  }}
+                />
+              </div>
+            ) : null}
             <div className="thread__inner">
               {!rex.ready ? (
                 <>
@@ -324,12 +483,12 @@ export function App() {
                       {row.label}
                     </div>
                   ) : (
-                    <TurnView key={row.key} turn={row.turn} />
+                    <TurnView key={row.key} turn={row.turn} query={find.trim()} />
                   )
                 )
               )}
               {rex.teamReport ? (
-                <TeamView report={rex.teamReport} onClose={rex.clearTeamReport} />
+                <TeamView report={rex.teamReport} onClose={rex.clearTeamReport} query={find.trim()} />
               ) : null}
             </div>
           </div>
@@ -372,11 +531,15 @@ export function App() {
 
             <div className="composer__box">
               <textarea
+                ref={inputRef}
                 className="composer__input"
                 rows={1}
                 placeholder={t("app.composer.placeholder")}
                 value={draft}
-                onChange={(e) => setDraft(e.target.value)}
+                onChange={(e) => {
+                  setDraft(e.target.value);
+                  writeDraft(rex.sessionId, e.target.value);
+                }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
                     e.preventDefault();
@@ -479,7 +642,7 @@ export function App() {
 ///
 /// Turno vivo (`live`) e turno persistido desenham igual — e' o que permite a
 /// thread ser continua em vez de "apagar e reescrever" a cada envio.
-function TurnView({ turn }: { turn: ThreadTurn }) {
+function TurnView({ turn, query }: { turn: ThreadTurn; query?: string }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const events = turn.events || [];
@@ -489,7 +652,17 @@ function TurnView({ turn }: { turn: ThreadTurn }) {
   return (
     <article className="turn" data-live={turn.live ? "true" : undefined}>
       <div className="msg msg--user">
-        <div className="msg__bubble">{turn.query}</div>
+        <div className="msg__bubble">
+          {splitMatch(turn.query, query || "").map((part, i) =>
+            part.hit ? (
+              <mark key={i} className="md-hit">
+                {part.text}
+              </mark>
+            ) : (
+              <span key={i}>{part.text}</span>
+            )
+          )}
+        </div>
       </div>
 
       {turn.live && tools.length === 0 && events.length === 0 ? (
@@ -539,7 +712,7 @@ function TurnView({ turn }: { turn: ThreadTurn }) {
           </span>
           <div>
             <div className="msg__bubble msg__bubble--md">
-              <Markdown text={turn.answer} />
+              <Markdown text={turn.answer} query={query} />
             </div>
             {turn.stop ? (
               <div className="msg__meta">
@@ -602,7 +775,15 @@ function EventLine({ ev }: { ev: NormalizedEvent }) {
 ///
 /// O `TeamReport` ja vinha do Rust e era guardado no estado sem nunca ser
 /// desenhado — a janela mostrava a thread mas perdia o resultado da equipe.
-function TeamView({ report, onClose }: { report: TeamReport; onClose: () => void }) {
+function TeamView({
+  report,
+  onClose,
+  query,
+}: {
+  report: TeamReport;
+  onClose: () => void;
+  query?: string;
+}) {
   const { t } = useTranslation();
   const answers = report.answers || [];
 
@@ -654,7 +835,7 @@ function TeamView({ report, onClose }: { report: TeamReport; onClose: () => void
                   ) : null}
                 </div>
                 <div className="team__text">
-                  <Markdown text={a.answer} />
+                  <Markdown text={a.answer} query={query} />
                 </div>
               </div>
             </article>

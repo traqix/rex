@@ -1,0 +1,82 @@
+/* ==========================================================================
+   REX · busca dentro da thread (Ctrl+F)
+   --------------------------------------------------------------------------
+   A barra flutua no topo da area de rolagem, centrada como o conteudo. Os
+   `<mark>` nascem do `ui/find.ts` ja sanitizados; aqui so' o visual: todas as
+   ocorrencias em tom suave, a ativa mais forte.
+   ========================================================================== */
+
+.findbar {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  max-width: var(--thread-max);
+  margin: 0 auto var(--space-3);
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-pop, 0 6px 20px rgb(0 0 0 / 28%));
+  color: var(--text-mute);
+}
+
+.findbar__input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+}
+
+.findbar__input::placeholder {
+  color: var(--text-mute);
+}
+
+/* O `x` nativo do `type="search"` some: a barra ja' tem o proprio botao. */
+.findbar__input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.findbar__count {
+  flex: none;
+  min-width: 68px;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+/* --- ocorrencias ---------------------------------------------------------- */
+mark.md-hit {
+  padding: 0 1px;
+  border-radius: 2px;
+  background: var(--warn-soft);
+  color: inherit;
+  box-shadow: inset 0 -1px 0 var(--warn);
+}
+
+mark.md-hit--on {
+  background: var(--accent-soft);
+  box-shadow: inset 0 -1px 0 var(--accent);
+  color: var(--text);
+}
+
+/* Dentro de bloco de codigo o realce precisa de mais contraste (o fundo ja'
+   e' escuro e a fonte e' monoespacada). */
+.md-code mark.md-hit {
+  background: var(--warn);
+  color: var(--bg);
+}
+
+.md-code mark.md-hit--on {
+  background: var(--accent);
+  color: var(--bg);
+}

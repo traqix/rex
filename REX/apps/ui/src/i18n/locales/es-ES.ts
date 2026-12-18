@@ -186,6 +186,14 @@ export const esES = {
       healthWarn: "{{count}} aviso(s)",
       healthFail: "{{count}} fallo(s)",
     },
+    find: {
+      placeholder: "Buscar en esta conversación",
+      prev: "Coincidencia anterior",
+      next: "Coincidencia siguiente",
+      close: "Cerrar búsqueda",
+      count: "{{at}} de {{total}}",
+      none: "Sin coincidencias",
+    },
     thread: {
       emptyTitle: "Empieza una conversación",
       emptyBody: "REX guarda cada turno de esta sesión. Nada se borra entre turnos.",

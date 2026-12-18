@@ -187,6 +187,14 @@ export const enUS = {
       healthWarn: "{{count}} warning(s)",
       healthFail: "{{count}} failure(s)",
     },
+    find: {
+      placeholder: "Find in this conversation",
+      prev: "Previous match",
+      next: "Next match",
+      close: "Close search",
+      count: "{{at}} of {{total}}",
+      none: "No matches",
+    },
     thread: {
       emptyTitle: "Start a conversation",
       emptyBody: "Rex keeps every turn in this session. Nothing is erased between turns.",

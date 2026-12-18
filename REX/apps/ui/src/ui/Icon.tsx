@@ -71,6 +71,7 @@ const NAMES = {
   arrowRight: "arrow-right-bold-duotone",
   chevronDown: "alt-arrow-down-bold-duotone",
   chevronRight: "alt-arrow-right-bold-duotone",
+  chevronUp: "alt-arrow-up-bold-duotone",
 } as const;
 
 /// Nomes semanticos que o codigo pode pedir. Nome fora daqui e erro de compilacao.

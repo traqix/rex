@@ -175,6 +175,27 @@ check("markdown realca o bloco de codigo", !!hostMd.querySelector("pre code .hlj
 check("markdown tem botao de copiar", !!hostMd.querySelector(".md-code__copy"));
 check("markdown remove script injetado", !hostMd.querySelector("script"), "script sobreviveu");
 
+// --- 7. busca dentro da thread (Ctrl+F) -------------------------------------
+// A busca nao filtra: pinta. Duas passadas — texto puro (`splitMatch`, usado na
+// bolha do pedido) e HTML ja sanitizado (`markHtml`, usado na resposta).
+const checkBusca = mod.splitMatch("rode o doctor e rode de novo", "rode").filter((p) => p.hit);
+check("splitMatch acha todas as ocorrencias", checkBusca.length === 2, `${checkBusca.length}`);
+
+const hostFind = doc.createElement("div");
+doc.body.appendChild(hostFind);
+mod.mountMarkdown(hostFind, "rode o doctor\n\nrode de novo", "rode");
+await espera(120);
+const marcas = hostFind.querySelectorAll("mark.md-hit");
+check("markdown realca as ocorrencias da busca", marcas.length === 2, `${marcas.length} marca(s)`);
+check("realce preserva o texto original", /rode o doctor/.test(hostFind.textContent || ""));
+
+// Busca curta (1 letra) nao pinta nada: nao ajuda e poluiria a tela.
+const hostShort = doc.createElement("div");
+doc.body.appendChild(hostShort);
+mod.mountMarkdown(hostShort, "rode o doctor", "r");
+await espera(120);
+check("busca com 1 letra nao realca", hostShort.querySelectorAll("mark.md-hit").length === 0);
+
 rmSync(dir, { recursive: true, force: true });
 
 console.log("");

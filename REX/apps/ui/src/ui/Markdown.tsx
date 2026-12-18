@@ -1,16 +1,18 @@
 import { useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import DOMPurify from "dompurify";
-import hljs from "highlight.js/lib/common";
+import hljs from "./hljs";
 import { Marked, type Tokens } from "marked";
+import { markHtml } from "./find";
 
 /// Resposta do modelo em markdown de verdade.
 ///
 /// Tres camadas, cada uma com um dono claro:
 ///
 ///   1. `marked` transforma o texto em HTML (gfm: tabelas, listas, codigo);
-///   2. `highlight.js` pinta os blocos de codigo (subset `common`, sem bundle
-///      gigante) e cada bloco ganha cabecalho com linguagem + botao copiar;
+///   2. `highlight.js` pinta os blocos de codigo (subset proprio em `hljs.ts`,
+///      so' as linguagens que o projeto usa) e cada bloco ganha cabecalho com
+///      linguagem + botao copiar;
 ///   3. `DOMPurify` **limpa** o resultado — o texto vem de um modelo, entao e'
 ///      entrada nao confiavel: nada de `onerror`, `javascript:` ou tag fora da
 ///      lista sobrevive.
@@ -121,9 +123,11 @@ function createMarked(copyLabel: string): Marked {
 export interface MarkdownProps {
   text: string;
   className?: string;
+  /// Termo de busca interno (Ctrl+F): pinta as ocorrencias em `<mark>`.
+  query?: string;
 }
 
-export function Markdown({ text, className }: MarkdownProps) {
+export function Markdown({ text, className, query }: MarkdownProps) {
   const ref = useRef<HTMLDivElement>(null);
   // Os rotulos do botao vem do i18n: um bloco de codigo em pt-BR nao pode
   // dizer "copy" em ingles. `useTranslation` e' seguro mesmo sem provider
@@ -149,6 +153,11 @@ export function Markdown({ text, className }: MarkdownProps) {
       FORBID_ATTR: ["style", "onerror", "onload", "onclick"],
     });
   }, [md, text]);
+
+  // O realce da busca e' uma segunda passada sobre o HTML ja sanitizado: pintar
+  // depois garante que `<mark>` nao passa pelo `DOMPurify` (que o removeria do
+  // ALLOWED_TAGS) e que o texto de origem continua intacto para a proxima busca.
+  const marked = useMemo(() => markHtml(html, query || ""), [html, query]);
 
   // Um listener para todos os blocos: o clique em `[data-copy]` copia o texto
   // do `<pre>` irmão e troca o rotulo por 1.2s (feedback sem re-render).
@@ -181,7 +190,7 @@ export function Markdown({ text, className }: MarkdownProps) {
     <div
       ref={ref}
       className={className ? `md ${className}` : "md"}
-      dangerouslySetInnerHTML={{ __html: html }}
+      dangerouslySetInnerHTML={{ __html: marked }}
     />
   );
 }

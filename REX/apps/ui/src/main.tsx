@@ -10,6 +10,7 @@ import "./styles/tokens.css";
 import "./styles/base.css";
 import "./styles/components.css";
 import "./styles/markdown.css";
+import "./styles/find.css";
 import "./styles/ds.css";
 
 import { I18nProvider } from "./i18n/index";

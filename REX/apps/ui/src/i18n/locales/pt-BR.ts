@@ -186,6 +186,14 @@ export const ptBR = {
       healthWarn: "{{count}} aviso(s)",
       healthFail: "{{count}} falha(s)",
     },
+    find: {
+      placeholder: "Buscar nesta conversa",
+      prev: "Ocorrência anterior",
+      next: "Próxima ocorrência",
+      close: "Fechar busca",
+      count: "{{at}} de {{total}}",
+      none: "Nenhuma ocorrência",
+    },
     thread: {
       emptyTitle: "Comece uma conversa",
       emptyBody: "O REX guarda cada turno desta sessão. Nada é apagado entre turnos.",

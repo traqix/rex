@@ -8,14 +8,16 @@ import { DesignSystem } from "./ds/DesignSystem";
 import { I18nProvider, setLocale } from "./i18n/index";
 import { ICON_NAMES, MISSING } from "./ui/Icon";
 import { Markdown } from "./ui/Markdown";
+import { markHtml, splitMatch } from "./ui/find";
 
 /// Monta uma resposta markdown num container avulso (o smoke exercita o
-/// renderizador sem precisar de uma thread inteira).
-export function mountMarkdown(container: HTMLElement, text: string): Root {
+/// renderizador sem precisar de uma thread inteira). `query` liga o realce da
+/// busca interna (`Ctrl+F`), que e' a segunda passada sobre o HTML sanitizado.
+export function mountMarkdown(container: HTMLElement, text: string, query?: string): Root {
   const root = createRoot(container);
   root.render(
     <I18nProvider>
-      <Markdown text={text} />
+      <Markdown text={text} query={query} />
     </I18nProvider>
   );
   return root;
@@ -31,4 +33,4 @@ export function mount(container: HTMLElement): Root {
   return root;
 }
 
-export { setLocale, ICON_NAMES, MISSING };
+export { setLocale, ICON_NAMES, MISSING, markHtml, splitMatch };
