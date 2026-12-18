@@ -9,7 +9,6 @@ use rex_budget::meter::StopReason;
 use rex_core::{LlmClient, RexConfig, RexError, RexResult, ShellRunner};
 use rex_index::Index;
 use rex_tools::registry::ToolContext;
-use rex_tools::StdShell;
 
 /// Quem fabrica o cliente do modelo para cada turno (a casca injeta o provedor).
 pub trait LlmSource: Send + Sync {
@@ -69,9 +68,10 @@ impl TurnService {
         }
     }
 
-    /// Casca de producao: shell de verdade.
+    /// Casca de producao: shell de verdade (persistente por padrao, ADR-017).
     pub fn with_default_shell(cfg: RexConfig, llm: Arc<dyn LlmSource>) -> Self {
-        Self::new(cfg, llm, Arc::new(StdShell) as Arc<dyn ShellRunner + Send + Sync>)
+        let shell = rex_tools::default_shell(&cfg);
+        Self::new(cfg, llm, shell)
     }
 
     pub fn cfg(&self) -> &RexConfig {

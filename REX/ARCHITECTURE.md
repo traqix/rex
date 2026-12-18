@@ -33,7 +33,9 @@ pub trait ShellRunner { fn run(&self, cmd: &str, cwd: &Path, timeout_ms: u64) ->
 pub trait Fetcher     { fn fetch(&self, req: &FetchRequest) -> RexResult<FetchResponse>; }
 ```
 
-Implementações: `rex-llm::OpenRouterClient` (HTTP), `rex-tools::StdShell`, `rex-web::UreqFetcher`.
+Implementações: `rex-llm::OpenRouterClient` (HTTP), `rex-tools::pshell::PersistentShell`
+(padrão, ADR-017) e `rex-tools::StdShell` (um processo por comando, `REX_PERSISTENT_SHELL=off`),
+`rex-web::UreqFetcher`. Quem escolhe é `rex_tools::default_shell(&cfg)` — CLI e casca usam ele.
 Nos testes: `NoNetworkFetcher`, `ScriptedLlm`, `FakeShell` — a suíte roda **offline**.
 
 ## 4. Orçamento e compactação

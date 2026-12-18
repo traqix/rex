@@ -122,3 +122,27 @@ essencial, **`novelty = false`**: repetir a mesma chamada deixa de zerar a estag
 orçamento, então o laço por repetição agora **para sozinho** em vez de gastar voltas.
 **Consequência:** `metrics.tool_cache_hits` mede o ganho; o gate de cobertura continua sendo
 o guarda de "já está no contexto" (bloqueio, não hit) e a primeira linha de defesa.
+
+## ADR-017 — Shell persistente entre comandos do turno (F7.4)
+
+**Problema:** cada `run_command` custava um `spawn` de interpretador (`cmd /C` ou `sh -c`).
+No Windows isso são dezenas de milissegundos e um processo novo a cada chamada; e o estado do
+interpretador (`set`/`export`, diretório corrente) nunca sobrevivia — o modelo repetia
+pré-âmbulos (`cd ...`) em toda chamada.
+
+**Decisão:** `rex_tools::pshell::PersistentShell` mantém **um** interpretador de longa vida
+(`cmd /K` no Windows, `sh` interativo no resto) sob um `Mutex`. Cada comando recebe uma linha
+sentinela única (`echo __REX_END_<n>__:%errorlevel%`) e a leitura para quando ela aparece; o
+código de saída vem dela. Itens que o teste fixa:
+
+- **Um spawn por sessão**, não por comando (`spawns()` é o contador observável).
+- **Ambiente sobrevive** (`set`/`export` de um comando é visto pelo seguinte) — é o ganho.
+- **`cwd` é reinjetado** em todo comando: o `cd` do modelo não vaza para a volta seguinte.
+- **Comando que falha não derruba a sessão**; só `kill` por timeout (o processo morre e é
+  reerguido no comando seguinte).
+- **Degradação:** se o interpretador não subir, cai para `StdShell` e memoriza a decisão.
+- No Windows o `PROMPT` é esvaziado no env do filho (senão o prompt `> ` vaza no stdout).
+
+**Consequência:** `RexConfig::persistent_shell` (default `true`, `REX_PERSISTENT_SHELL=off`
+volta ao `StdShell`); `rex_tools::default_shell(&cfg)` é o único ponto que escolhe, e CLI e
+casca gráfica usam ele. 8 unit em `rex_tools::pshell` + 4 e2e (`persistent_shell_e2e`).

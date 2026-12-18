@@ -258,7 +258,8 @@ fn cmd_turn(args: &[String]) -> i32 {
         return 2;
     };
     let client: Box<dyn LlmClient> = Box::new(OpenRouterClient::from_env());
-    let tools = ToolContext::new(cfg.clone(), rex_web::default_fetcher(), Arc::new(StdShell));
+    let tools =
+        ToolContext::new(cfg.clone(), rex_web::default_fetcher(), rex_tools::default_shell(&cfg));
     let mut agent = Agent::new(cfg, client, tools);
     match agent.run_turn(&query) {
         Ok(outcome) => {

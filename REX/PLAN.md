@@ -44,7 +44,10 @@ Legenda: ✅ feito neste chassi · ⏳ fase seguinte
 3. **cache de tool por argumento** ✅ — `rex_tools::cache::ToolCache` (ADR-016): chave
    canônica nome+args, só ferramentas puras, hit devolve `novelty = false`, qualquer
    ação limpa o cache, falha/bloqueio não entram; 7 unit + 5 e2e (`tool_cache_e2e`).
-4. **shell persistente** (PowerShell/`sh` como processo de longa vida) + timeout por comando.
+4. **shell persistente** ✅ — `rex_tools::pshell::PersistentShell` (`cmd /K` / `sh` de longa
+   vida sob `Mutex`, sentinela + `errorlevel`, timeout mata o interpretador e ele é reerguido,
+   `cwd` reinjetado, ambiente sobrevive, degrada para `StdShell`) (ADR-017); `default_shell(&cfg)`
+   escolhe por `REX_PERSISTENT_SHELL`; 8 unit + 4 e2e (`persistent_shell_e2e`).
 5. **indexação incremental** com `notify` (watch) e cache em disco (`.rex/index.bin`).
 6. **AST real** por linguagem (syn para Rust, rustpython/ruff para Python) atrás de `SymbolExtractor`.
 7. **histórico e sessões** em `.rex/sessions/<id>.jsonl` (retomada + auditoria).

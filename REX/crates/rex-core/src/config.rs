@@ -34,6 +34,9 @@ pub struct RexConfig {
     pub shell_output_threshold: usize,
     pub shell_head_lines: usize,
     pub shell_tail_lines: usize,
+    /// Reaproveita um interpretador de longa vida entre comandos (ADR-017).
+    /// `REX_PERSISTENT_SHELL=off` volta ao processo por comando (`StdShell`).
+    pub persistent_shell: bool,
     /// Liga/desliga toda a capacidade web (`REX_WEB=off` desliga).
     pub web_enabled: bool,
     /// Orçamento do bloco web antecipado.
@@ -67,6 +70,7 @@ impl Default for RexConfig {
             shell_output_threshold: 2_000,
             shell_head_lines: 8,
             shell_tail_lines: 25,
+            persistent_shell: true,
             web_enabled: true,
             web_plan_chars: 6_000,
             web_max_plan_urls: 2,
@@ -120,6 +124,9 @@ impl RexConfig {
         }
         if let Some(v) = env_parse::<u64>("REX_WEB_TIMEOUT_MS") {
             self.web_timeout_ms = v;
+        }
+        if let Some(v) = env_bool("REX_PERSISTENT_SHELL") {
+            self.persistent_shell = v;
         }
         if let Some(v) = env_bool("REX_WEB") {
             self.web_enabled = v;
