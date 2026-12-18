@@ -7,6 +7,19 @@ import type { Root } from "react-dom/client";
 import { DesignSystem } from "./ds/DesignSystem";
 import { I18nProvider, setLocale } from "./i18n/index";
 import { ICON_NAMES, MISSING } from "./ui/Icon";
+import { Markdown } from "./ui/Markdown";
+
+/// Monta uma resposta markdown num container avulso (o smoke exercita o
+/// renderizador sem precisar de uma thread inteira).
+export function mountMarkdown(container: HTMLElement, text: string): Root {
+  const root = createRoot(container);
+  root.render(
+    <I18nProvider>
+      <Markdown text={text} />
+    </I18nProvider>
+  );
+  return root;
+}
 
 export function mount(container: HTMLElement): Root {
   const root = createRoot(container);

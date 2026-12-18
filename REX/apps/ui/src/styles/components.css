@@ -793,6 +793,52 @@
   min-height: 0;
 }
 
+/* Sidebar recolhida: so os avatares. O texto some (nao fica espremido). */
+.app[data-collapsed="true"] {
+  grid-template-columns: var(--rail-w) 1fr;
+}
+
+.app[data-collapsed="true"] .sidebar__brand span,
+.app[data-collapsed="true"] .sidebar__title,
+.app[data-collapsed="true"] .sidebar__section-head > .badge,
+.app[data-collapsed="true"] .agent-item__text,
+.app[data-collapsed="true"] .chat-item__title,
+.app[data-collapsed="true"] .chat-item__meta,
+.app[data-collapsed="true"] .chat-item__actions,
+.app[data-collapsed="true"] .sidebar__search,
+.app[data-collapsed="true"] .sidebar__empty,
+.app[data-collapsed="true"] .sidebar__foot .btn__label,
+.app[data-collapsed="true"] .ds__empty__text {
+  display: none;
+}
+
+.app[data-collapsed="true"] .sidebar__brand,
+.app[data-collapsed="true"] .sidebar__section-head,
+.app[data-collapsed="true"] .agent-item,
+.app[data-collapsed="true"] .chat-item {
+  justify-content: center;
+  padding-left: var(--space-1);
+  padding-right: var(--space-1);
+}
+
+.app[data-collapsed="true"] .chat-item {
+  align-items: center;
+}
+
+.app[data-collapsed="true"] .chat-item::before {
+  left: 50%;
+  right: 50%;
+  top: auto;
+  bottom: 2px;
+  width: 2px;
+  height: 2px;
+}
+
+.app[data-collapsed="true"] .sidebar__foot .btn {
+  width: auto;
+  margin: 0 auto;
+}
+
 .sidebar {
   display: flex;
   flex-direction: column;
@@ -968,6 +1014,29 @@
   font: inherit;
   text-align: left;
   cursor: pointer;
+}
+
+.chat-item__bullet {
+  display: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: var(--radius-sm);
+  background: var(--surface-3);
+  color: var(--text-dim);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-bold);
+  letter-spacing: var(--tracking-wide);
+  text-transform: uppercase;
+}
+
+.app[data-collapsed="true"] .chat-item__bullet {
+  display: grid;
+}
+
+.app[data-collapsed="true"] .chat-item__open {
+  align-items: center;
 }
 
 .chat-item__title {

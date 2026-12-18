@@ -2,15 +2,22 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { useRex } from "./useRex";
-import { chatTitle, clock, compact, initials, stopLabel, stopTone } from "./format";
+import { chatTitle, clock, compact, initials, stopLabel, stopTone, withDayDividers } from "./format";
 import { LOCALES, setLocale } from "../i18n/index";
 import { Icon } from "../ui/Icon";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Field";
 import { Badge, Banner, Chip, Dialog, Empty, Skeleton } from "../ui/Feedback";
 import { Card, KV, Stat, Tabs } from "../ui/Surface";
+import { Markdown } from "../ui/Markdown";
 import { TurnsArea, ToolsBar } from "../ds/Chart";
-import type { Check, Doctor, NormalizedEvent, ThreadTurn } from "../types/contract";
+import type {
+  Check,
+  Doctor,
+  NormalizedEvent,
+  TeamReport,
+  ThreadTurn,
+} from "../types/contract";
 
 /// A JANELA REAL.
 ///
@@ -156,8 +163,12 @@ export function App() {
                     type="button"
                     className="chat-item__open"
                     disabled={rex.running}
+                    title={chatTitle(s, t("app.sidebar.emptyTurn"))}
                     onClick={() => void rex.openSession(s.id)}
                   >
+                    <span className="chat-item__bullet" aria-hidden="true">
+                      {initials(chatTitle(s, t("app.sidebar.emptyTurn")))}
+                    </span>
                     <span className="chat-item__title">
                       {chatTitle(s, t("app.sidebar.emptyTurn"))}
                     </span>
@@ -307,8 +318,19 @@ export function App() {
                   }
                 />
               ) : (
-                rex.turns.map((turn) => <TurnView key={turn.key || `${turn.n}`} turn={turn} />)
+                withDayDividers(rex.turns, t).map((row) =>
+                  row.kind === "day" ? (
+                    <div key={row.key} className="day-divider">
+                      {row.label}
+                    </div>
+                  ) : (
+                    <TurnView key={row.key} turn={row.turn} />
+                  )
+                )
               )}
+              {rex.teamReport ? (
+                <TeamView report={rex.teamReport} onClose={rex.clearTeamReport} />
+              ) : null}
             </div>
           </div>
         ) : tab === "metrics" ? (
@@ -516,7 +538,9 @@ function TurnView({ turn }: { turn: ThreadTurn }) {
             <Icon name="bot" size={15} />
           </span>
           <div>
-            <div className="msg__bubble">{turn.answer}</div>
+            <div className="msg__bubble msg__bubble--md">
+              <Markdown text={turn.answer} />
+            </div>
             {turn.stop ? (
               <div className="msg__meta">
                 {t("app.thread.turn", { n: turn.n || 0 })} · {stopLabel(t, turn.stop)} ·{" "}
@@ -571,6 +595,73 @@ function EventLine({ ev }: { ev: NormalizedEvent }) {
         <span key={`${p.key}-${i}`}>{t(p.key, p.vars as Record<string, unknown>)}</span>
       ))}
     </div>
+  );
+}
+
+/// Respostas da equipe multi-agente (`run_team`): um cartao por papel.
+///
+/// O `TeamReport` ja vinha do Rust e era guardado no estado sem nunca ser
+/// desenhado — a janela mostrava a thread mas perdia o resultado da equipe.
+function TeamView({ report, onClose }: { report: TeamReport; onClose: () => void }) {
+  const { t } = useTranslation();
+  const answers = report.answers || [];
+
+  return (
+    <Card
+      className="team"
+      title={
+        <span className="team__title">
+          <Icon name="agents" size={14} />
+          {t("app.team.title")}
+        </span>
+      }
+      aside={
+        <Button
+          variant="ghost"
+          size="sm"
+          iconOnly
+          icon="close"
+          aria-label={t("app.close")}
+          title={t("app.close")}
+          onClick={onClose}
+        />
+      }
+    >
+      <p className="ds__dim">
+        {t("app.team.summary", {
+          rounds: report.rounds,
+          turns: report.turns,
+          calls: report.model_calls,
+          tools: report.tool_calls,
+          events: report.events,
+        })}
+      </p>
+
+      {answers.length === 0 ? (
+        <p className="ds__dim">{t("app.thread.noAnswer")}</p>
+      ) : (
+        <div className="team__list">
+          {answers.map((a) => (
+            <article key={a.agent} className="team__answer">
+              <span className="team__avatar">{initials(a.agent)}</span>
+              <div className="team__body">
+                <div className="team__head">
+                  <span className="team__agent">{a.agent}</span>
+                  {a.stop ? (
+                    <Chip tone={stopTone(a.stop)}>
+                      {t("app.team.stop", { reason: stopLabel(t, a.stop) })}
+                    </Chip>
+                  ) : null}
+                </div>
+                <div className="team__text">
+                  <Markdown text={a.answer} />
+                </div>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+    </Card>
   );
 }
 

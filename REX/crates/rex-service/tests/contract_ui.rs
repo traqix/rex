@@ -11,6 +11,7 @@
 use std::collections::BTreeSet;
 
 use rex_agent::{Metrics, TurnEvent};
+use rex_service::{ToolStep, Transcript, Turn};
 use rex_budget::meter::StopReason;
 use rex_service::{AgentAnswer, IndexStatus, Level, RoleInfo, SessionInfo, TeamReport, TurnReport};
 
@@ -257,6 +258,46 @@ fn relatorio_da_equipe_bate_com_team_report_do_contract() {
     assert_eq!(json["stop"], serde_json::json!("completed"));
     assert_eq!(json["answers"][0]["agent"], serde_json::json!("dev"));
     assert_eq!(json["roster"][1], serde_json::json!("revisor"));
+}
+
+/// A thread continua e' desenhada a partir de `transcript()`: pedido, ferramentas,
+/// resposta, parada e o instante do turno (que a UI usa para os separadores de dia).
+/// Se o Rust renomear qualquer um desses campos, o TS compila e a thread quebra.
+#[test]
+fn transcript_e_turnos_batem_com_o_contract() {
+    let tr = Transcript {
+        id: "1700000000000-1".into(),
+        lines: 9,
+        open: 0,
+        turns: vec![Turn {
+            n: 1,
+            at_ms: 1_700_000_000_123,
+            query: "leia Cargo.toml".into(),
+            answer: "feito".into(),
+            tools: vec![ToolStep {
+                round: 1,
+                name: "read_file".into(),
+                target: Some("Cargo.toml".into()),
+                chars: 120,
+                blocked: false,
+                action: false,
+            }],
+            stop: Some("completed".into()),
+            rounds: 2,
+            tokens: 900,
+        }],
+    };
+    let json = serde_json::to_value(&tr).expect("transcript serializa");
+    exige_paridade("Transcript", &campos_da_interface("Transcript"), &json);
+
+    let turn = &json["turns"][0];
+    exige_paridade("Turn", &campos_da_interface("Turn"), turn);
+    exige_paridade("ToolStep", &campos_da_interface("ToolStep"), &turn["tools"][0]);
+
+    // O separador de dia le `at_ms` como numero; `stop` nulo e' turno aberto.
+    assert!(turn["at_ms"].is_number(), "at_ms tem de ser numero: {turn}");
+    assert_eq!(turn["at_ms"], serde_json::json!(1_700_000_000_123u64));
+    assert!(turn["stop"].is_string(), "stop fechado e' string: {turn}");
 }
 
 #[test]

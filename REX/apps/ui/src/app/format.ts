@@ -2,6 +2,7 @@
 
 import type { SessionInfo } from "../types/contract";
 
+
 /// Assinatura minima de traducao: qualquer `t` do i18next cabe aqui.
 ///
 /// O `TFunction` do i18next tem sobrecargas que nao sao atribuiveis a uma
@@ -52,6 +53,53 @@ export function isToday(ms: number | null | undefined): boolean {
     a.getMonth() === b.getMonth() &&
     a.getDate() === b.getDate()
   );
+}
+
+/// Rotulo do separador de dia da thread: "Today" / "Yesterday" / data curta.
+///
+/// Turno sem data (`at_ms = 0`, sessao antiga) cai no rotulo `app.thread.undated`
+/// em vez de virar "01/01/1970".
+export function dayLabel(t: TranslateFn | unknown, ms: number | null | undefined): string {
+  const v = Number(ms) || 0;
+  if (!v) return translate(t)("app.thread.undated", { defaultValue: "Earlier" });
+  if (isToday(v)) return translate(t)("app.thread.today", { defaultValue: "Today" });
+  const d = new Date(v);
+  const now = new Date();
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (
+    d.getFullYear() === yesterday.getFullYear() &&
+    d.getMonth() === yesterday.getMonth() &&
+    d.getDate() === yesterday.getDate()
+  ) {
+    return translate(t)("app.thread.yesterday", { defaultValue: "Yesterday" });
+  }
+  return d.toLocaleDateString(undefined, { day: "2-digit", month: "short", year: "numeric" });
+}
+
+/// Uma linha da thread: separador de dia ou turno.
+export type ThreadRow<T> =
+  | { kind: "day"; key: string; label: string }
+  | { kind: "turn"; key: string; turn: T };
+
+/// Intercala separadores de dia na lista de turnos (o chat e' continuo: o dia
+/// muda no meio da conversa, nao em outra tela).
+export function withDayDividers<T extends { n?: number; key?: string; at_ms?: number }>(
+  turns: T[],
+  t: TranslateFn | unknown
+): Array<{ kind: "day"; key: string; label: string } | { kind: "turn"; key: string; turn: T }> {
+  const out: Array<
+    { kind: "day"; key: string; label: string } | { kind: "turn"; key: string; turn: T }
+  > = [];
+  let last = "";
+  turns.forEach((turn, i) => {
+    const label = dayLabel(t, turn.at_ms);
+    if (label !== last) {
+      out.push({ kind: "day", key: `day-${label}-${i}`, label });
+      last = label;
+    }
+    out.push({ kind: "turn", key: turn.key || `turn-${turn.n ?? i}`, turn });
+  });
+  return out;
 }
 
 /// Titulo de um chat: o ultimo pedido, colapsado em uma linha.

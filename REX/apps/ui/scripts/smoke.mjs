@@ -160,6 +160,21 @@ check(
   `${agentes} agentes, ${chats} chats, ${mensagens} mensagens`
 );
 
+// --- 6. markdown das respostas ----------------------------------------------
+// Fence com `rust` (realce), negrito, link e um `script` que o DOMPurify tem de
+// remover: o renderizador de resposta e' o que a thread usa em cada turno.
+const hostMd = doc.createElement("div");
+doc.body.appendChild(hostMd);
+mod.mountMarkdown(
+  hostMd,
+  "## Plano\n\n- **ler** `Cargo.toml`\n\n```rust\nfn main() {}\n```\n\n<script>alert(1)</script>"
+);
+await espera(120);
+check("markdown renderiza titulo e lista", !!hostMd.querySelector("h2") && !!hostMd.querySelector("li"));
+check("markdown realca o bloco de codigo", !!hostMd.querySelector("pre code .hljs-keyword"), "sem span hljs");
+check("markdown tem botao de copiar", !!hostMd.querySelector(".md-code__copy"));
+check("markdown remove script injetado", !hostMd.querySelector("script"), "script sobreviveu");
+
 rmSync(dir, { recursive: true, force: true });
 
 console.log("");
