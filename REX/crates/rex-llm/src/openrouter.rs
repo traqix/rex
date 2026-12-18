@@ -6,6 +6,33 @@ use rex_core::{LlmClient, LlmRequest, LlmResponse, RexError, RexResult, ToolCall
 
 pub const DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1";
 
+/// Tokens do prompt servidos do cache do provedor (ADR-044, F8.1).
+///
+/// O dialeto OpenAI/OpenRouter traz `prompt_tokens_details.cached_tokens`; os
+/// provedores compativeis com DeepSeek trazem `prompt_cache_hit_tokens` no topo do
+/// `usage`. Sem nenhum dos dois, `0` — "nao sei", nunca "nao bateu".
+/// Anthropic-style: `cache_read_input_tokens`.
+fn cached_tokens_of(usage: &serde_json::Value) -> u64 {
+    const CAMINHOS: [&[&str]; 3] = [
+        &["prompt_tokens_details", "cached_tokens"],
+        &["prompt_cache_hit_tokens"],
+        &["cache_read_input_tokens"],
+    ];
+    for caminho in CAMINHOS {
+        let mut atual = usage;
+        for chave in caminho {
+            match atual.get(*chave) {
+                Some(v) => atual = v,
+                None => break,
+            }
+        }
+        if let Some(n) = atual.as_u64() {
+            return n;
+        }
+    }
+    0
+}
+
 #[derive(Debug, Clone)]
 pub struct OpenRouterClient {
     pub base_url: String,
@@ -181,6 +208,7 @@ impl OpenRouterClient {
                     .get("completion_tokens")
                     .and_then(|v| v.as_u64())
                     .unwrap_or(0),
+                cached_tokens: cached_tokens_of(&usage),
             },
         })
     }
@@ -283,6 +311,46 @@ mod tests {
         assert_eq!(r.content, "pensando");
         assert_eq!(r.tool_calls[0].name, "read_file");
         assert_eq!(r.tool_calls[0].args["path"], "x.rs");
+        assert_eq!(r.usage.prompt_tokens, 10);
+    }
+
+    #[test]
+    fn parse_le_cached_tokens_dos_tres_dialetos() {
+        // OpenAI/OpenRouter: `prompt_tokens_details.cached_tokens`.
+        let v = serde_json::json!({
+            "choices": [{"message": {"content": ""}}],
+            "usage": {
+                "prompt_tokens": 1000,
+                "completion_tokens": 10,
+                "prompt_tokens_details": {"cached_tokens": 640}
+            }
+        });
+        assert_eq!(OpenRouterClient::parse_response(&v).unwrap().usage.cached_tokens, 640);
+
+        // DeepSeek-compativel: `prompt_cache_hit_tokens` no topo do usage.
+        let v = serde_json::json!({
+            "choices": [{"message": {"content": ""}}],
+            "usage": {"prompt_tokens": 900, "completion_tokens": 3, "prompt_cache_hit_tokens": 512}
+        });
+        assert_eq!(OpenRouterClient::parse_response(&v).unwrap().usage.cached_tokens, 512);
+
+        // Anthropic-style: `cache_read_input_tokens`.
+        let v = serde_json::json!({
+            "choices": [{"message": {"content": ""}}],
+            "usage": {"prompt_tokens": 700, "completion_tokens": 3, "cache_read_input_tokens": 256}
+        });
+        assert_eq!(OpenRouterClient::parse_response(&v).unwrap().usage.cached_tokens, 256);
+    }
+
+    #[test]
+    fn sem_metrica_de_cache_e_zero_nao_erro() {
+        // Provedor que nao reporta cache: `0` = "nao sei", nunca "nao bateu".
+        let v = serde_json::json!({
+            "choices": [{"message": {"content": "ok"}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5}
+        });
+        let r = OpenRouterClient::parse_response(&v).unwrap();
+        assert_eq!(r.usage.cached_tokens, 0);
         assert_eq!(r.usage.prompt_tokens, 10);
     }
 

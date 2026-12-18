@@ -279,6 +279,8 @@ export const esES = {
       tokensChart: "Tokens entrada/salida",
       prompt: "Prompt",
       completion: "Respuesta",
+      pinned: "fijados",
+      promptCache: "Caché del prompt",
     },
     index: {
       title: "Workspace",

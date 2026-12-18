@@ -1,25 +1,37 @@
-//! Cache de resultado de ferramenta por argumento normalizado (F7.3).
+//! Cache de resultado de ferramenta por argumento normalizado (F7.3, F8.2).
 //!
 //! Por que existe: o gate de cobertura (`rex-readstate`) barra **releitura** do que ja
 //! esta no contexto, mas nao barra a **re-execucao** de uma chamada identica quando o
-//! grant sumiu (compactacao) ou quando a entrega foi parcial (`web_fetch` cortado por
-//! `max_chars` deixa a pagina incompleta -> pedir de novo era baixar de novo). O cache
-//! resolve isso: mesma chamada, mesmo resultado, zero rede/zero disco.
+//! grant sumiu (compactacao), quando a entrega foi parcial (`web_fetch` cortado por
+//! `max_chars` deixa a pagina incompleta -> pedir de novo era baixar de novo) ou entre
+//! turnos (o turno 2 relê o mesmo `Cargo.toml` que o turno 1 já leu). O cache resolve
+//! isso: mesma chamada, mesmo disco, mesmo resultado, zero rede/zero disco.
 //!
-//! Regras (ADR-016):
+//! Regras (ADR-016, ADR-046):
 //! - **Chave canonica**: nome + argumentos serializados. `serde_json::Value` sem a
 //!   feature `preserve_order` guarda objetos em `BTreeMap`, entao `{a,b}` e `{b,a}`
-//!   produzem a mesma string — argumento em ordem diferente e cache hit.
+//!   produzem a mesma string — argumento em ordem diferente e cache hit. O `max_chars`
+//!   do `web_fetch` entra na chave (faz parte dos argumentos): pedir a mesma pagina com
+//!   outro teto e' outra chamada.
 //! - **So ferramentas puras** entram (`CACHEABLE`). `write_file`, `edit_file`,
 //!   `run_command` e `batch` tem efeito colateral e nunca sao cacheados.
-//! - **Qualquer acao limpa o cache**: `action == true` significa que o disco mudou,
-//!   e resultado purvo de disco poderia estar velho.
+//! - **Versao por arquivo**: leitura de disco grava a impressao digital `(mtime_ms,
+//!   size)` de cada arquivo-fonte tocado; o `get` confere a impressao digital com a de
+//!   agora — arquivo mudou, entrada velha (so aquela). `web_fetch` nao e' do disco: a
+//!   versao e' o proprio argumento.
+//! - **Acao invalida so o que toca**: `write_file`/`edit_file` derrubam as entradas
+//!   daquele caminho (e nada mais); `run_command` derruba tudo que veio do disco (o
+//!   comando pode ter mexido em qualquer arquivo) e preserva `web_fetch`. O cache
+//!   **atravessa turnos**: quem o guarda e' o `Agent`/`TurnService`, nao o turno.
+//! - **LRU de verdade**: ao encher, sai a entrada **menos recentemente usada** (nao
+//!   `clear()`). `MAX_ENTRIES` e' o teto.
 //! - **Hit devolve `novelty = false`**: a informacao ja era conhecida. Isso alimenta a
 //!   estagnacao do orcamento — repetir a mesma chamada deixa de zerar a trava.
 //! - Saida bloqueada ou vazia nao entra: o bloqueio depende da cobertura do momento
-//!   (pode virar `Allow` depois da compactacao) e nao do disco.
+//!   (pode virar `Allow` depois da compactacao) e nao do disco. Falha (`failure`) tambem
+//!   nao entra: erro de rede/disco costuma ser transitorio, repetir e' a acao certa.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 use crate::registry::ToolOutput;
 
@@ -32,28 +44,60 @@ pub const CACHEABLE: [&str; 5] = [
     "web_fetch",
 ];
 
-/// Teto de entradas de um turno. Ao encher, o cache e descartado (turno curto nao
-/// precisa de politica de eviccao: a memoria e desprezivel e o custo de recomecar e zero).
+/// Ferramentas cujo resultado e' funcao de **um** arquivo conhecido (`path` no argumento).
+/// Sao as que a invalidacao fina consegue derrubar sem tocar no resto do cache.
+pub const PATH_SCOPED: [&str; 4] = ["read_file", "read_files", "list_files", "search_text"];
+
+/// Teto de entradas do cache. Ao encher, sai a menos recentemente usada (LRU, F8.2).
 pub const MAX_ENTRIES: usize = 64;
 
 /// Marcador que entra no topo do texto devolvido em um hit.
 pub const HIT_MARKER: &str =
-    "[cache] resultado identico ao de uma chamada anterior neste turno (nao re-executou)\n";
+    "[cache] resultado identico ao de uma chamada anterior (nao re-executou)\n";
 
 pub fn is_cacheable(name: &str) -> bool {
     CACHEABLE.contains(&name)
 }
 
+/// A ferramenta le' do disco? (`web_fetch` nao: vem da rede, e a versao e' o argumento).
+pub fn is_disk_tool(name: &str) -> bool {
+    is_cacheable(name) && name != "web_fetch"
+}
+
 /// Chave canonica da chamada (nome + argumentos em ordem determinista).
+///
+/// `max_chars` ja esta dentro dos argumentos, entao `web_fetch` com tetos diferentes
+/// tem chaves diferentes; esta funcao existe para o resto do codigo nao precisar saber disso.
 pub fn key(name: &str, args: &serde_json::Value) -> String {
     let canonical = serde_json::to_string(args).unwrap_or_else(|_| "null".to_string());
     format!("{name}\u{1f}{canonical}")
 }
 
-/// Cache de um turno. Nunca atravessa turnos: e criado no `run_turn` e descartado no fim.
+/// Impressao digital de um arquivo-fonte: o que muda quando o arquivo muda.
+///
+/// `(mtime_ms, size)`: barato (um `stat`), sem ler o conteudo. Um arquivo reescrito com
+/// o mesmo tamanho ainda muda o `mtime`; um arquivo tocado sem mudar bytes gera um
+/// miss (aceitavel: errar para o lado de reler e' seguro).
+pub type Stamp = (u64, u64);
+
+/// Uma entrada do cache: o resultado + a versao do que o produziu.
+#[derive(Debug, Clone)]
+struct Entry {
+    out: ToolOutput,
+    /// Impressao digital dos arquivos-fonte que a chamada leu (vazio = nao depende de
+    /// disco: `web_fetch`, ou uma leitura que nao tocou arquivo nenhum).
+    stamps: Vec<(String, Stamp)>,
+    /// Contador monotonico de uso: o menor valor e' o LRU.
+    used: u64,
+}
+
+/// Cache de resultados de ferramenta. **Atravessa turnos** (F8.2): vive no `Agent`.
 #[derive(Debug, Default)]
 pub struct ToolCache {
-    entries: BTreeMap<String, ToolOutput>,
+    entries: HashMap<String, Entry>,
+    clock: u64,
+    /// Motivo do ultimo miss provocado por versao (metrica/diagnostico).
+    stale_evictions: u64,
 }
 
 impl ToolCache {
@@ -69,22 +113,110 @@ impl ToolCache {
         self.entries.is_empty()
     }
 
-    pub fn get(&self, key: &str) -> Option<&ToolOutput> {
-        self.entries.get(key)
+    /// Quantas entradas foram derrubadas por versao (arquivo mudou) ou invalidacao.
+    pub fn stale_evictions(&self) -> u64 {
+        self.stale_evictions
     }
 
-    /// Guarda o resultado se ele for elegivel (`cacheable` ja foi checado pelo chamador).
+    /// Guarda o resultado se ele for elegivel (`is_cacheable` ja foi checado pelo chamador).
     /// Bloqueio, acao, erro sem conteudo e resultado ja marcado como hit nao entram.
-    pub fn insert(&mut self, key: String, out: &ToolOutput) {
+    ///
+    /// `stamps` e a impressao digital do que a chamada leu (vazio para `web_fetch`).
+    pub fn insert(&mut self, key: String, out: &ToolOutput, stamps: Vec<(String, Stamp)>) {
         // Falha (`novelty = false` em `ToolOutput::failure`) tambem nao entra: erro de
         // rede/disco costuma ser transitorio, repetir a chamada e a acao certa.
         if out.blocked || out.action || out.content.is_empty() || !out.novelty {
             return;
         }
-        if self.entries.len() >= MAX_ENTRIES {
-            self.entries.clear();
+        self.clock += 1;
+        self.entries.insert(
+            key,
+            Entry {
+                out: out.clone(),
+                stamps,
+                used: self.clock,
+            },
+        );
+        self.evict_lru();
+    }
+
+    /// Tira a entrada menos recentemente usada ate' caber em `MAX_ENTRIES` (LRU, F8.2).
+    fn evict_lru(&mut self) {
+        while self.entries.len() > MAX_ENTRIES {
+            let Some(victim) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, e)| e.used)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            self.entries.remove(&victim);
         }
-        self.entries.insert(key, out.clone());
+    }
+
+    /// Resultado guardado, **se a versao ainda vale**.
+    ///
+    /// `stamp_of` devolve a impressao digital atual de um caminho (`None` = o arquivo
+    /// sumiu). Entrada cuja versao mudou e' removida e conta como miss: quem chama
+    /// re-executa a ferramenta (leitura barata, e o resultado esta' novo).
+    pub fn get_fresh(
+        &mut self,
+        key: &str,
+        stamp_of: &dyn Fn(&str) -> Option<Stamp>,
+    ) -> Option<&ToolOutput> {
+        let stale = match self.entries.get(key) {
+            Some(e) => e
+                .stamps
+                .iter()
+                .any(|(path, s)| stamp_of(path).as_ref() != Some(s)),
+            None => return None,
+        };
+        if stale {
+            self.entries.remove(key);
+            self.stale_evictions += 1;
+            return None;
+        }
+        self.clock += 1;
+        let clock = self.clock;
+        let entry = self.entries.get_mut(key)?;
+        entry.used = clock;
+        Some(&entry.out)
+    }
+
+    /// Leitura pura do cache, sem conferir versao (usado pelos testes e por diagnosticos).
+    pub fn get(&self, key: &str) -> Option<&ToolOutput> {
+        self.entries.get(key).map(|e| &e.out)
+    }
+
+    /// Derruba as entradas que tocaram `path` (invalicao fina de acao, F8.2).
+    ///
+    /// `write_file`/`edit_file` de `a.rs` nao invalidam a leitura cacheada de `b.rs`:
+    /// antes, qualquer acao limpava o cache inteiro.
+    pub fn invalidate_path(&mut self, path: &str) -> usize {
+        let norm = normalize_path(path);
+        let before = self.entries.len();
+        self.entries.retain(|k, e| {
+            let direct = k.contains(&norm) || k.contains(path);
+            let by_stamp = e
+                .stamps
+                .iter()
+                .any(|(p, _)| p == &norm || p == path);
+            !(direct || by_stamp)
+        });
+        before - self.entries.len()
+    }
+
+    /// Derruba tudo que veio do disco e preserva o que veio da rede (`web_fetch`).
+    ///
+    /// E' o que um `run_command` pede: o comando pode ter mexido em qualquer arquivo,
+    /// entao nenhuma leitura de disco continua confiavel — mas a pagina baixada nao
+    /// muda por causa de um comando local.
+    pub fn invalidate_disk(&mut self) -> usize {
+        let before = self.entries.len();
+        self.entries
+            .retain(|k, _| k.starts_with("web_fetch\u{1f}"));
+        before - self.entries.len()
     }
 
     pub fn clear(&mut self) {
@@ -104,10 +236,21 @@ impl ToolCache {
     }
 }
 
+/// Caminho normalizado para comparacao (barras invertidas viram `/`, sem `./` inicial).
+pub fn normalize_path(path: &str) -> String {
+    path.replace('\\', "/")
+        .trim_start_matches("./")
+        .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn stamp_now(n: u64) -> impl Fn(&str) -> Option<Stamp> {
+        move |_| Some((n, 10))
+    }
 
     #[test]
     fn chave_e_canonica_independente_da_ordem_dos_argumentos() {
@@ -122,6 +265,16 @@ mod tests {
         let b = json!({"path": "y.rs"});
         assert_ne!(key("read_file", &a), key("read_file", &b));
         assert_ne!(key("read_file", &a), key("list_files", &a));
+    }
+
+    /// F8.2: o teto do `web_fetch` faz parte da chamada — mesma pagina com outro
+    /// `max_chars` e' outra chave (antes o comentario prometia isso e a chave nao tinha).
+    #[test]
+    fn max_chars_do_web_fetch_entra_na_chave() {
+        let a = json!({"url": "https://x.dev", "max_chars": 4000});
+        let b = json!({"url": "https://x.dev", "max_chars": 8000});
+        assert_ne!(key("web_fetch", &a), key("web_fetch", &b));
+        assert!(key("web_fetch", &a).contains("4000"));
     }
 
     #[test]
@@ -150,7 +303,7 @@ mod tests {
     #[test]
     fn bloqueado_e_acao_nao_entram_no_cache() {
         let mut c = ToolCache::new();
-        c.insert("k1".into(), &ToolOutput::blocked("LEITURA BLOQUEADA: x"));
+        c.insert("k1".into(), &ToolOutput::blocked("LEITURA BLOQUEADA: x"), vec![]);
         c.insert(
             "k2".into(),
             &ToolOutput {
@@ -158,36 +311,97 @@ mod tests {
                 action: true,
                 ..Default::default()
             },
+            vec![],
         );
-        c.insert("k3".into(), &ToolOutput::failure("x", "erro"));
+        c.insert("k3".into(), &ToolOutput::failure("x", "erro"), vec![]);
         assert!(
             c.is_empty(),
             "bloqueio/acao/falha nao sao cacheaveis: {c:?}"
         );
     }
 
+    /// F8.2: ao encher, sai a menos recentemente usada — nao o cache inteiro.
     #[test]
-    fn acao_limpa_o_cache() {
+    fn cache_cheio_evicta_o_menos_recente_e_preserva_o_resto() {
         let mut c = ToolCache::new();
-        c.insert("k".into(), &ToolOutput::text("antes"));
-        assert_eq!(c.len(), 1);
-        c.clear();
-        assert!(
-            c.is_empty(),
-            "depois de uma acao o disco mudou: cache invalido"
+        for i in 0..MAX_ENTRIES {
+            c.insert(format!("k{i}"), &ToolOutput::text(format!("v{i}")), vec![]);
+        }
+        // `k0` e' o mais antigo; usar `k1` o torna mais recente que `k0`.
+        assert!(c.get_fresh("k1", &stamp_now(1)).is_some());
+        c.insert("novo".into(), &ToolOutput::text("vn"), vec![]);
+        assert_eq!(c.len(), MAX_ENTRIES, "o teto e' respeitado");
+        assert!(c.get("k0").is_none(), "o LRU (k0) tem de sair");
+        assert!(c.get("k1").is_some(), "quem acabou de ser usado fica");
+        assert!(c.get("novo").is_some(), "a insercao nova entra");
+    }
+
+    /// F8.2: versao por arquivo — disco igual e' hit, disco mudado e' miss.
+    #[test]
+    fn versao_do_arquivo_decide_hit_ou_miss() {
+        let mut c = ToolCache::new();
+        c.insert(
+            "k".into(),
+            &ToolOutput::text("conteudo"),
+            vec![("src/a.rs".to_string(), (100, 10))],
         );
+        assert!(
+            c.get_fresh("k", &|_| Some((100, 10))).is_some(),
+            "mesma versao = hit"
+        );
+        assert!(
+            c.get_fresh("k", &|_| Some((200, 10))).is_none(),
+            "mtime mudou = miss"
+        );
+        assert_eq!(c.stale_evictions(), 1, "a entrada velha sai do cache");
+        assert!(c.is_empty());
+        // Arquivo apagado tambem e' miss.
+        c.insert(
+            "k".into(),
+            &ToolOutput::text("conteudo"),
+            vec![("src/a.rs".to_string(), (100, 10))],
+        );
+        assert!(c.get_fresh("k", &|_| None).is_none());
+    }
+
+    /// F8.2: invalidacao fina — editar `a.rs` nao derruba a leitura de `b.rs`.
+    #[test]
+    fn acao_invalida_so_o_caminho_tocado() {
+        let mut c = ToolCache::new();
+        let ka = key("read_file", &json!({"path": "src/a.rs"}));
+        let kb = key("read_file", &json!({"path": "src/b.rs"}));
+        c.insert(
+            ka.clone(),
+            &ToolOutput::text("a"),
+            vec![("src/a.rs".into(), (1, 1))],
+        );
+        c.insert(
+            kb.clone(),
+            &ToolOutput::text("b"),
+            vec![("src/b.rs".into(), (1, 1))],
+        );
+        assert_eq!(c.invalidate_path("src/a.rs"), 1);
+        assert!(c.get(&ka).is_none(), "a.rs saiu");
+        assert!(c.get(&kb).is_some(), "b.rs fica (nada o tocou)");
+    }
+
+    /// F8.2: `run_command` derruba o que veio do disco mas preserva `web_fetch`.
+    #[test]
+    fn comando_invalida_disco_e_preserva_web() {
+        let mut c = ToolCache::new();
+        let kf = key("read_file", &json!({"path": "src/a.rs"}));
+        let kw = key("web_fetch", &json!({"url": "https://x.dev"}));
+        c.insert(kf.clone(), &ToolOutput::text("a"), vec![("src/a.rs".into(), (1, 1))]);
+        c.insert(kw.clone(), &ToolOutput::text("pagina"), vec![]);
+        assert_eq!(c.invalidate_disk(), 1);
+        assert!(c.get(&kf).is_none(), "leitura de disco nao vale mais");
+        assert!(c.get(&kw).is_some(), "a rede nao muda por comando local");
     }
 
     #[test]
-    fn cache_cheio_e_descartado_sem_perder_a_insercao_nova() {
-        let mut c = ToolCache::new();
-        for i in 0..(MAX_ENTRIES + 5) {
-            c.insert(format!("k{i}"), &ToolOutput::text(format!("v{i}")));
-        }
-        assert!(c.len() <= MAX_ENTRIES);
-        assert!(
-            c.get(&format!("k{}", MAX_ENTRIES + 4)).is_some(),
-            "a insercao mais nova tem de estar la"
-        );
+    fn normaliza_barras_do_windows() {
+        assert_eq!(normalize_path(".\\src\\a.rs"), "src/a.rs");
+        assert_eq!(normalize_path("./src/a.rs"), "src/a.rs");
+        assert_eq!(normalize_path("src/a.rs"), "src/a.rs");
     }
 }

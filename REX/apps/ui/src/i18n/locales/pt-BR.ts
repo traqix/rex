@@ -279,6 +279,8 @@ export const ptBR = {
       tokensChart: "Tokens entrada/saída",
       prompt: "Prompt",
       completion: "Resposta",
+      pinned: "pinados",
+      promptCache: "Cache do prompt",
     },
     index: {
       title: "Workspace",

@@ -30,6 +30,7 @@ impl ScriptedLlm {
             usage: Usage {
                 prompt_tokens: 100,
                 completion_tokens: 20,
+                cached_tokens: 0,
             },
         }
     }
@@ -42,6 +43,7 @@ impl ScriptedLlm {
             usage: Usage {
                 prompt_tokens: 100,
                 completion_tokens: 50,
+                cached_tokens: 0,
             },
         }
     }

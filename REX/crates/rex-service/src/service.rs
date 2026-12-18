@@ -72,6 +72,10 @@ pub struct TurnService {
     pub(crate) session: Arc<Mutex<Option<String>>>,
     /// Mesa de aprovacao (ADR-025): o turno bloqueia ate a janela responder.
     pub(crate) approval: Arc<ApprovalDesk>,
+    /// Cache de ferramenta entre turnos (ADR-046, F8.2): o turno 2 relê do cache o
+    /// que o turno 1 leu — zero disco/rede — e a versao `(mtime, size)` de cada
+    /// arquivo decide se a entrada ainda vale.
+    pub(crate) cache: Arc<Mutex<rex_tools::cache::ToolCache>>,
 }
 
 impl TurnService {
@@ -90,6 +94,7 @@ impl TurnService {
             index,
             session: Arc::new(Mutex::new(None)),
             approval: Arc::new(ApprovalDesk::new()),
+            cache: Arc::new(Mutex::new(rex_tools::cache::ToolCache::new())),
         }
     }
 
@@ -326,16 +331,30 @@ impl TurnService {
         }
 
         let tools = self.tool_context();
+        // Cache de ferramenta entre turnos (ADR-046, F8.2): sai daqui, roda o turno,
+        // volta para o servico. Sem isto o turno 2 releria do disco o que o 1 leu.
+        let cache = self
+            .cache
+            .lock()
+            .map(|mut c| std::mem::take(&mut *c))
+            .unwrap_or_default();
         let mut agent = Agent::new(self.cfg.clone(), self.llm.create(), tools)
             .with_index(Arc::clone(&self.index))
             .with_cancel(Arc::clone(&self.cancel))
-            .with_observer(observer);
+            .with_observer(observer)
+            .with_cache(cache);
         // Historico (ADR-024): uma sessao por janela; `Session::open` renumera do disco.
         let session = self.session_for_turn();
         if let Some(s) = &session {
             agent = agent.with_session(s.clone());
         }
-        let outcome = agent.run_turn(query)?;
+        let outcome = agent.run_turn(query);
+        // Devolve o cache (mesmo se o turno falhou: o que foi aprendido vale).
+        let cache = agent.take_cache();
+        if let Ok(mut c) = self.cache.lock() {
+            *c = cache;
+        }
+        let outcome = outcome?;
         Ok(TurnReport {
             answer: outcome.answer,
             stop: outcome.stop,
@@ -441,6 +460,7 @@ mod tests {
                     usage: Usage {
                         prompt_tokens: 1,
                         completion_tokens: 1,
+                        cached_tokens: 0,
                     },
                 })
             }

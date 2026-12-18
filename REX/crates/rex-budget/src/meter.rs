@@ -80,8 +80,18 @@ pub struct BudgetMeter {
     pub compacted_anchors: u32,
     /// Linhas-ancora estruturais (simbolos do indice, ADR-036).
     pub compacted_structural: u32,
+    /// Chamadas com argumentos volumosos trocados por marcador (ADR-045).
+    pub compacted_args: u32,
+    /// Chars de argumento que deixaram de ser reenviados a cada volta (ADR-045).
+    pub compacted_args_chars: u64,
+    /// Resultados poupados por pin do arquivo em estudo (F8.4, ADR-047).
+    pub pinned_results: u32,
+    /// Chars liberados porque o teto `context_budget` estourou (F8.5, ADR-048).
+    pub budget_freed_chars: u64,
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
+    /// Tokens do prompt servidos do cache do provedor (ADR-044, F8.1).
+    pub cached_tokens: u64,
 }
 
 impl BudgetMeter {
@@ -142,16 +152,35 @@ impl BudgetMeter {
         }
     }
 
-    pub fn count_model_call(&mut self, prompt_tokens: u64, completion_tokens: u64) {
+    pub fn count_model_call(
+        &mut self,
+        prompt_tokens: u64,
+        completion_tokens: u64,
+        cached_tokens: u64,
+    ) {
         self.model_calls += 1;
         self.prompt_tokens += prompt_tokens;
         self.completion_tokens += completion_tokens;
+        // O provedor nunca devolve mais tokens cacheados do que o prompt inteiro.
+        self.cached_tokens += cached_tokens.min(prompt_tokens);
     }
 
     pub fn count_compaction(&mut self, n: usize, anchors: usize, structural: usize) {
         self.compacted_results += n as u32;
         self.compacted_anchors += anchors as u32;
         self.compacted_structural += structural as u32;
+    }
+
+    /// Argumentos volumosos trocados por marcador (F8.3, ADR-045).
+    pub fn count_arg_stubs(&mut self, calls: usize, chars: usize) {
+        self.compacted_args += calls as u32;
+        self.compacted_args_chars += chars as u64;
+    }
+
+    /// Resultados poupados por pin (F8.4) e chars liberados pelo teto (F8.5).
+    pub fn count_pins_and_budget(&mut self, pinned: usize, freed: usize) {
+        self.pinned_results += pinned as u32;
+        self.budget_freed_chars += freed as u64;
     }
 }
 
@@ -205,5 +234,18 @@ mod tests {
         }
         let err = m.next_round(&l, true, false).unwrap_err().to_string();
         assert!(err.contains("maratona"), "{err}");
+    }
+
+    #[test]
+    fn tokens_cacheados_somam_e_nunca_passam_do_prompt() {
+        // ADR-044 (F8.1): o provedor pode devolver cache > prompt em provedor
+        // quebrado; o medidor clampa para a taxa de acerto nunca passar de 100%.
+        let mut m = BudgetMeter::new();
+        m.count_model_call(1000, 10, 640);
+        m.count_model_call(500, 10, 9_999);
+        assert_eq!(m.prompt_tokens, 1500);
+        assert_eq!(m.completion_tokens, 20);
+        assert_eq!(m.cached_tokens, 640 + 500);
+        assert!(m.cached_tokens <= m.prompt_tokens);
     }
 }

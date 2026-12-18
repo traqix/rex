@@ -98,6 +98,13 @@ export interface Metrics {
   compacted_results: number;
   compacted_anchors: number;
   compacted_structural: number;
+  // ADR-045 (F8.3): argumentos volumosos trocados por marcador.
+  compacted_args: number;
+  compacted_args_chars: number;
+  // ADR-047 (F8.4): resultados poupados por pin do arquivo em estudo.
+  pinned_results: number;
+  // ADR-048 (F8.5): chars liberados porque o teto `context_budget` estourou.
+  budget_freed_chars: number;
   prompt_tokens: number;
   completion_tokens: number;
   anticipated_chars: number;
@@ -112,6 +119,8 @@ export interface Metrics {
   resumed_chars: number;
   reread_resolved: number;
   reread_extra_lines: number;
+  // ADR-044 (F8.1): tokens de prompt servidos do cache do provedor.
+  prompt_cache_hits: number;
 }
 
 // --- relatorios -----------------------------------------------------------

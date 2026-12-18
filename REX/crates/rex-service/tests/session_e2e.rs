@@ -52,6 +52,7 @@ impl LlmClient for Grava {
             usage: Usage {
                 prompt_tokens: 10,
                 completion_tokens: 5,
+                cached_tokens: 0,
             },
         })
     }
@@ -220,6 +221,7 @@ fn cancelamento_tambem_fecha_o_turno_no_historico() {
                 usage: Usage {
                     prompt_tokens: 1,
                     completion_tokens: 1,
+                    cached_tokens: 0,
                 },
             })
         }

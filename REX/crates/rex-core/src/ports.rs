@@ -24,6 +24,10 @@ pub struct LlmRequest {
 pub struct Usage {
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
+    /// Tokens do prompt que o provedor serviu do **cache** (custo reduzido).
+    /// `prompt_tokens_details.cached_tokens` no dialeto OpenAI/OpenRouter,
+    /// `prompt_cache_hit_tokens` em provedores compativeis (ADR-044, F8.1).
+    pub cached_tokens: u64,
 }
 
 #[derive(Debug, Clone, Default)]

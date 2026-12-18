@@ -1330,3 +1330,113 @@ folha, usado por usa/usa2`; volta para contagem quando a lista vem vazia; `papel
 um_lado_aparece` atualizado) + 1 unit em `rex-cli` (`roles_of`: `--roles=a,b`, com
 espaços, e flag ausente). Os 2 e2e de papel em `role_stub_e2e` foram atualizados para a
 forma nova. Total no workspace: **421 passed, 0 failed**, 47 suítes.
+
+## ADR-044 — Métrica de cache de prompt do provedor (F8.1)
+
+**Problema.** O REX reportava `prompt_tokens` e `completion_tokens`, e só. Quem usa
+cache de prompt do provedor (OpenRouter/OpenAI `cached_tokens`, DeepSeek
+`prompt_cache_hit_tokens`) não tinha como saber se o prefixo estava de fato batendo:
+sem métrica não há como provar que a compactação/ordem estável do prompt (F8.9) está
+funcionando, e "cache hit" ficava no chute.
+
+**Decisão 1 — `cached_tokens` é campo de primeira classe em `Usage`.**
+`rex_core::Usage` ganhou `cached_tokens: u64` (default 0). Zero significa "o provedor
+não reportou ou o prefixo não bateu" — os dois casos são indistinguíveis por contrato,
+e é assim de propósito: nenhum dos dois permite ação diferente nesta camada.
+
+**Decisão 2 — o parse entende os três dialetos.** `cached_tokens_of(usage)` em
+`rex-llm::openrouter` lê, nesta ordem: `prompt_tokens_details.cached_tokens` (OpenAI /
+OpenRouter), `prompt_cache_hit_tokens` (DeepSeek e compatíveis) e `cached_tokens` no
+topo. O valor é **limitado a `prompt_tokens`**: provedor que reporta cache maior que o
+prompt (acontece com contagem assíncrona) não infla a métrica do turno.
+
+**Decisão 3 — o medidor agrega e clampa.** `BudgetMeter::cached_tokens` soma por turno
+em `count_model_call(prompt, completion, cached)`; `Metrics.prompt_cache_hits` expõe o
+total. O `finish()` copia do medidor, como os demais campos — nada de contar chamada
+em dois lugares.
+
+**Decisão 4 — a janela mostra.** `contract.ts` declara `prompt_cache_hits: number`
+(o teste `contract_ui` cobra a paridade), e a UI mostra "cache do prompt" como
+`Stat`/`KV` com `cache / prompt` ao lado de tokens. i18n nos três locales.
+
+**Não feito de propósito.** Não há, nesta fase, envio de `cache_control` nem
+reordenação do prompt para maximizar o prefixo (isso é F8.9): primeiro se mede, depois
+se otimiza — otimizar sem medir é fé, não engenharia.
+
+**Testes.** 2 unit em `rex-llm` (`cached_tokens_dos_tres_dialetos`, clamp em
+`cached_maior_que_o_prompt_e_limitado`) + 1 unit em `rex-budget`
+(`count_model_call_soma_cache_e_limita_ao_prompt`) + 3 e2e em
+`rex-service/tests/prompt_cache_e2e.rs` (métrica chega no `Metrics`; zero quando o
+provedor não reporta; clamp de ponta a ponta).
+
+---
+
+## ADR-045 — Contexto: argumentos volumosos e a volta em curso protegida (F8.3)
+
+**Problema.** Dois vazamentos de janela que o harness Python ja tratava e o REX nao:
+
+1. **Argumento reenviado em toda volta.** Um `write_file` de 30 KB volta para o modelo
+   em *todas* as chamadas seguintes do turno, dentro de `tool_calls`. O efeito da
+   escrita ja esta no disco e o resultado da ferramenta ja disse o que foi feito: o
+   texto e' peso morto. Um turno de 10 voltas pagava 300 KB de prompt por nada.
+2. **A volta em curso era elegivel a compactacao.** A compactacao roda antes de chamar
+   o modelo. Estigar um resultado que acabou de chegar (ou os argumentos que o modelo
+   acabou de emitir) entrega a ele um stub de um texto que ele **nunca viu** — o
+   modelo entao relia a faixa ou reescrevia o arquivo, gastando mais turno.
+
+**Decisao.**
+
+- `compaction::Options { proteger_desde, arg_stub_threshold }` e
+  `compact_history_opts(...)` fazem dois passos:
+  1. resultados de ferramenta antigos viram stub (como antes), **sem tocar** em nada de
+     `proteger_desde` para frente;
+  2. cada string de argumento maior que `ARG_STUB_THRESHOLD` (2 000 chars) vira
+     `<N chars omitidos - ja gravado na execucao da chamada>`, recursivamente
+     (objeto/array/string).
+- `current_round_start(messages)` = indice da ultima mensagem `assistant` (ou `None`).
+  Dali para frente esta' a volta em curso: a propria `assistant` (com os argumentos que
+  o modelo acabou de emitir) e os resultados que ainda nao foram lidos.
+- **Ferramentas de leitura nunca perdem argumento** (`ARGS_PROTEGIDOS`: `read_file`,
+  `read_files`, `find_symbols`, `read_symbol`): a releitura resolvida pelo indice
+  (ADR-037) compara `args` da chamada estigada com os da nova chamada; alem disso sao
+  curtos por natureza.
+- O **gatilho** (`keep_full + slack`) conta todo resultado vivo, inclusive os da volta
+  em curso — a janela que o modelo vai receber e' do tamanho de todos eles. A protecao
+  decide so **quem** pode virar stub. Quando nao sobra candidato fora da volta em curso,
+  o laco termina com `dropped < to_drop` e a janela fica maior por um turno: e' o
+  comportamento correto (melhor janela maior que stub para texto nao lido).
+- Metrica: `Metrics.compacted_args` (chamadas estigadas) e
+  `Metrics.compacted_args_chars` (chars que deixaram de ser reenviados).
+
+**Testes.** `crates/rex-budget/src/compaction.rs`: argumento de 30 KB vira marcador,
+ferramenta de leitura nunca e' estigada, a volta em curso fica inteira,
+`current_round_start` aponta a ultima `assistant`, e a suite `reread_batch_e2e`
+(ADR-037/042) continua verde — a ampliacao da releitura dentro de um `batch` depende
+de os argumentos da leitura sobreviverem.
+
+## ADR-046 - Cache de ferramentas com versao e invalidacao fina (F8.2)
+
+**Contexto.** O `ToolCache` (ADR-016) vivia **um turno so** (`let mut cache = ToolCache::new()`
+dentro do laco), enchia em 64 entradas e, ao encher, fazia `entries.clear()` — perdia tudo.
+Qualquer acao chamava `cache.clear()`, entao ler `a.rs`, escrever `b.rs` e reler `a.rs` era
+sempre miss. E `?novelty` nunca entrava no cache: justo o caso em que a chamada repetida
+deveria ser servida de memoria.
+
+**Decisao.**
+1. **LRU** (`evict_lru`) em vez de `clear()`: sai a entrada menos recentemente usada.
+2. **Versao por arquivo** (`Stamp = (mtime_ms, size)`): cada entrada guarda o que leu.
+   `get_fresh` confere o `stat` — disco igual e' hit, disco mudado e' miss (a entrada sai
+   e conta em `stale_evictions`). Um `stat` por caminho, sem ler conteudo.
+3. **Invalidacao fina**: `write_file`/`edit_file` derrubam so o caminho tocado
+   (`invalidate_path`); `run_command` derruba tudo que veio do disco e **preserva**
+   `web_fetch` (`invalidate_disk`).
+4. **O cache vive no `Agent`** (`Agent.cache`) e o `TurnService` o compartilha
+   (`Arc<Mutex<ToolCache>>` via `with_cache`/`take_cache`): uma leitura feita no turno 1
+   pode ser servida no turno 2 se o disco nao mudou.
+5. **Chave canonica inclui `max_chars`** do `web_fetch` (o comentario prometia, a chave nao
+   fazia).
+
+**Consequencias.** Menos disco/rede por turno, e o hit nao zera a estagnacao (`novelty=false`).
+A medicao `metrics.tool_cache_hits` agora conta hits entre turnos tambem - o teste e2e
+`cache_between_turns_e2e` fixa os quatro caminhos (hit, miss por versao, miss apos escrita
+do proprio turno, e a preservacao do `web_fetch`).

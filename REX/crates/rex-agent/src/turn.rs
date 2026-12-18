@@ -6,7 +6,10 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use rex_budget::compaction::{compact_history_with, Structure as CompactStructure};
+use rex_budget::compaction::{
+    compact_history_opts, current_round_start, Options as CompactOptions,
+    Structure as CompactStructure,
+};
 use rex_budget::meter::{BudgetMeter, Limits, StopReason};
 use rex_core::message::{Grant, Message, Role, ToolCall};
 use rex_core::structure::QueryKey;
@@ -37,8 +40,19 @@ pub struct Metrics {
     pub compacted_anchors: u32,
     /// Linhas-ancora estruturais: simbolos do indice na faixa lida (ADR-036).
     pub compacted_structural: u32,
+    /// Chamadas com argumentos volumosos trocados por marcador (ADR-045).
+    pub compacted_args: u32,
+    /// Chars de argumento que deixaram de ser reenviados (ADR-045).
+    pub compacted_args_chars: u64,
+    /// Resultados poupados por pin do arquivo em estudo (F8.4, ADR-047).
+    pub pinned_results: u32,
+    /// Chars liberados porque o teto context_budget estourou (F8.5, ADR-048).
+    pub budget_freed_chars: u64,
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
+    /// Tokens de prompt servidos do cache do provedor (ADR-044, F8.1).
+    /// `0` = o provedor nao reportou ou o prefixo nao bateu.
+    pub prompt_cache_hits: u64,
     pub anticipated_chars: usize,
     pub anticipated_files: usize,
     pub anticipated_web: usize,
@@ -89,6 +103,9 @@ pub struct Agent {
     pub history: Vec<Message>,
     /// Texto extra no prompt de sistema (contrato do canal da equipe, ADR-027).
     pub extra_prompt: String,
+    /// Cache de ferramenta que **atravessa turnos** (F8.2, ADR-046): o turno 2 relê
+    /// o mesmo `Cargo.toml` do turno 1 sem voltar ao disco.
+    pub cache: ToolCache,
 }
 
 /// Quantas mensagens (user/assistant) da memoria do agente sobrevivem entre turnos.
@@ -106,6 +123,7 @@ impl Agent {
             session: None,
             history: Vec::new(),
             extra_prompt: String::new(),
+            cache: ToolCache::new(),
         }
     }
 
@@ -113,6 +131,20 @@ impl Agent {
     pub fn with_extra_prompt(mut self, text: impl Into<String>) -> Self {
         self.extra_prompt = text.into();
         self
+    }
+
+    /// Entrega ao agente um cache de ferramenta ja' existente (ADR-046, F8.2).
+    ///
+    /// Quem guarda o cache entre turnos e' o `TurnService`: o `Agent` nasce a cada
+    /// turno, e sem isto o turno 2 releria do disco o que o turno 1 ja tinha lido.
+    pub fn with_cache(mut self, cache: ToolCache) -> Self {
+        self.cache = cache;
+        self
+    }
+
+    /// Devolve o cache de ferramenta (para o `TurnService` guardar entre turnos).
+    pub fn take_cache(&mut self) -> ToolCache {
+        std::mem::take(&mut self.cache)
     }
 
     /// Semeia a memoria do agente com a conversa de turnos anteriores (ADR-027).
@@ -203,7 +235,16 @@ impl Agent {
         }
     }
 
+    /// Envelope do laco: o cache de ferramenta vive no `Agent` (F8.2) e e' devolvido
+    /// ao lugar mesmo quando o turno falha — um erro de modelo nao pode custar o cache.
     fn run_loop(&mut self, query: &str) -> RexResult<TurnOutcome> {
+        let mut cache = std::mem::take(&mut self.cache);
+        let out = self.run_loop_with(query, &mut cache);
+        self.cache = cache;
+        out
+    }
+
+    fn run_loop_with(&mut self, query: &str, cache: &mut ToolCache) -> RexResult<TurnOutcome> {
         let mut metrics = Metrics::default();
         let limits = Limits::from_config(&self.cfg);
         let mut meter = BudgetMeter::new();
@@ -268,8 +309,6 @@ impl Agent {
         // Grants por `tool_call_id`: a cobertura e funcao dos resultados vivos (ADR-005).
         let mut grants_by_call: std::collections::BTreeMap<String, Vec<Grant>> =
             std::collections::BTreeMap::new();
-        // Cache do turno (F7.3): mesma chamada + mesmo argumento = zero rede/zero disco.
-        let mut cache = ToolCache::new();
         grants_by_call.insert(SYSTEM_GRANTS.to_string(), ant.grants.clone());
 
         self.emit(TurnEvent::Anticipated {
@@ -312,23 +351,47 @@ impl Agent {
             //
             // Com o indice vivo (ADR-036), o stub ganha a linha-ancora **estrutural**:
             // quais simbolos o indice conhece na faixa de linhas que foi entregue.
+            // A volta em curso nao e' tocada: o que o modelo ainda nao leu (resultado
+            // das ferramentas desta volta e os argumentos que ele acabou de emitir)
+            // fica inteiro (F8.3, ADR-045).
+            let opts = CompactOptions {
+                proteger_desde: current_round_start(&messages),
+                // Pins (F8.4, ADR-047): o arquivo em estudo nao e' estigado.
+                pin_files: rex_budget::compaction::PIN_FILES,
+                pin_file_results: rex_budget::compaction::PIN_FILE_RESULTS,
+                // Teto de chars pinados = fracao do orcamento (nunca menos que 1 arquivo).
+                pin_file_chars: (self.cfg.context_budget
+                    / rex_budget::compaction::PIN_CHARS_DIVISOR)
+                    .max(4_000),
+                // Segunda regua (F8.5, ADR-048): o teto de chars do turno vale de verdade.
+                context_budget: self.cfg.context_budget,
+                ..CompactOptions::default()
+            };
             let comp = match &self.index {
                 Some(handle) => {
                     let supported = SupportedStructure(handle);
-                    compact_history_with(
+                    compact_history_opts(
                         &mut messages,
                         self.cfg.tool_keep_full,
                         self.cfg.compaction_slack,
                         &supported,
+                        opts,
                     )
                 }
-                None => compact_history_with(
+                None => compact_history_opts(
                     &mut messages,
                     self.cfg.tool_keep_full,
                     self.cfg.compaction_slack,
                     &rex_budget::compaction::NoStructure,
+                    opts,
                 ),
             };
+            if comp.stub_args_calls > 0 {
+                meter.count_arg_stubs(comp.stub_args_calls, comp.stub_args_chars);
+            }
+            if comp.pinned > 0 || comp.budget_freed > 0 {
+                meter.count_pins_and_budget(comp.pinned, comp.budget_freed);
+            }
             let dropped = comp.dropped;
             if dropped > 0 {
                 meter.count_compaction(dropped, comp.anchor_lines, comp.structural_lines);
@@ -358,7 +421,11 @@ impl Agent {
                     })
                 }
             };
-            meter.count_model_call(resp.usage.prompt_tokens, resp.usage.completion_tokens);
+            meter.count_model_call(
+                resp.usage.prompt_tokens,
+                resp.usage.completion_tokens,
+                resp.usage.cached_tokens,
+            );
 
             // 5) sem ferramenta = turno concluido
             if resp.tool_calls.is_empty() {
@@ -387,7 +454,7 @@ impl Agent {
                     name: call.name.clone(),
                     args_chars: call.args.to_string().len(),
                 });
-                let out = self.run_cached(call, &cov, &mut cache, &mut metrics);
+                let out = self.run_cached(call, &cov, cache, &mut metrics);
                 if let Some(s) = &self.session {
                     // Auditoria (ADR-024): a chamada e o arquivo-alvo vao para o .jsonl.
                     let target = call.args.get("path").and_then(|v| v.as_str());
@@ -401,8 +468,10 @@ impl Agent {
                     );
                 }
                 if out.action {
-                    // O disco mudou: resultado cacheado de disco pode estar velho.
-                    cache.clear();
+                    // Invalidação fina (F8.2): só o que a ação tocou sai do cache.
+                    // Antes, qualquer ação limpava o cache inteiro e o turno seguinte
+                    // pagava disco/rede de novo por arquivos que ninguém mexeu.
+                    invalidate_for(&call.name, &call.args, cache);
                 }
                 if !out.grants.is_empty() {
                     grants_by_call.insert(call.id.clone(), out.grants.clone());
@@ -495,8 +564,12 @@ impl Agent {
             ..call.clone()
         }
     }
-    /// Despacha com cache por argumento canonico (ADR-016). So ferramentas puras
-    /// entram; acao (escrita/comando) limpa o cache porque o disco mudou.
+    /// Despacha com cache por argumento canonico + **versao do disco** (ADR-016, ADR-046).
+    ///
+    /// So ferramentas puras entram (`cache::is_cacheable`). O `get` confere a impressao
+    /// digital `(mtime, size)` dos arquivos que a chamada leu: disco igual = hit (zero
+    /// disco/rede), disco mudado = miss (re-executa). A acao que veio antes deste ponto
+    /// ja invalidou o que tocou (ver `invalidate_for`).
     fn run_cached(
         &self,
         call: &ToolCall,
@@ -504,21 +577,27 @@ impl Agent {
         cache: &mut ToolCache,
         metrics: &mut Metrics,
     ) -> ToolOutput {
-        let key = if cache::is_cacheable(&call.name) {
-            Some(cache::key(&call.name, &call.args))
-        } else {
-            None
-        };
-        if let Some(k) = &key {
-            if let Some(cached) = cache.get(k) {
-                metrics.tool_cache_hits += 1;
-                return ToolCache::hit(cached);
-            }
+        if !cache::is_cacheable(&call.name) {
+            return rex_tools::tools::dispatch(&self.tools, &call.name, &call.args, cov);
+        }
+        let key = cache::key(&call.name, &call.args);
+        let ws = self.cfg.workspace.clone();
+        if let Some(cached) = cache.get_fresh(&key, &|p| stamp_of(&ws, p)) {
+            metrics.tool_cache_hits += 1;
+            return ToolCache::hit(cached);
         }
         let out = rex_tools::tools::dispatch(&self.tools, &call.name, &call.args, cov);
-        if let Some(k) = key {
-            cache.insert(k, &out);
-        }
+        // A versao gravada e' a de AGORA (depois da leitura): e' o que aquele texto
+        // descreve. `web_fetch` nao e' do disco: a versao e' o proprio argumento.
+        let stamps: Vec<(String, cache::Stamp)> = if cache::is_disk_tool(&call.name) {
+            touched_paths(&call.name, &call.args)
+                .into_iter()
+                .filter_map(|p| stamp_of(&ws, &p).map(|s| (p, s)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        cache.insert(key, &out, stamps);
         out
     }
 }
@@ -571,11 +650,18 @@ fn finish(mut metrics: Metrics, meter: &BudgetMeter) -> Metrics {
     metrics.model_calls = meter.model_calls;
     metrics.prompt_tokens = meter.prompt_tokens;
     metrics.completion_tokens = meter.completion_tokens;
+    metrics.prompt_cache_hits = meter.cached_tokens;
     metrics.compacted_results = meter.compacted_results;
     metrics.compacted_anchors = meter.compacted_anchors;
     metrics.compacted_structural = meter.compacted_structural;
+    metrics.compacted_args = meter.compacted_args;
+    metrics.compacted_args_chars = meter.compacted_args_chars;
+    metrics.pinned_results = meter.pinned_results;
+    metrics.budget_freed_chars = meter.budget_freed_chars;
     metrics
 }
+
+/// Tokens de prompt servidos do cache do provedor neste turno (ADR-044).
 
 /// Helper publico para registrar grants vivos (usado por testes e pelo `rex-cli`).
 pub fn grant_records(grants: &[rex_core::Grant]) -> Vec<GrantRecord> {
@@ -583,4 +669,105 @@ pub fn grant_records(grants: &[rex_core::Grant]) -> Vec<GrantRecord> {
         .iter()
         .map(|g| GrantRecord::new(g.key.clone(), g.from, g.to, g.total))
         .collect()
+}
+
+/// Caminhos do disco que a chamada leu (para gravar a versao no cache, F8.2).
+///
+/// `read_file`/`list_files`: o `path` (ou `.`). `read_files`: cada item de `paths`.
+/// `search_text`: o `path` varrido (a busca depende de TODOS os arquivos da pasta,
+/// entao a versao e' a da pasta — um arquivo novo dentro dela invalida a busca).
+/// Nome desconhecido: nada.
+fn touched_paths(name: &str, args: &serde_json::Value) -> Vec<String> {
+    match name {
+        "read_files" => args
+            .get("paths")
+            .and_then(|v| v.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .map(|s| s.to_string())
+                    .collect()
+            })
+            .unwrap_or_default(),
+        "read_file" | "list_files" | "search_text" => args
+            .get("path")
+            .and_then(|v| v.as_str())
+            .map(|s| vec![s.to_string()])
+            .unwrap_or_else(|| vec![".".to_string()]),
+        _ => Vec::new(),
+    }
+}
+
+/// Impressao digital atual de um caminho do workspace (`None` = nao existe).
+///
+/// `(mtime_ms, size)`: um `stat`, sem ler o conteudo. Caminho relativo e' resolvido
+/// contra o workspace; diretorio tambem tem versao (para `list_files`/`search_text`).
+fn stamp_of(workspace: &std::path::Path, path: &str) -> Option<rex_tools::cache::Stamp> {
+    let full = if std::path::Path::new(path).is_absolute() {
+        std::path::PathBuf::from(path)
+    } else {
+        workspace.join(path)
+    };
+    let meta = std::fs::metadata(&full).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    Some((mtime, meta.len()))
+}
+
+/// Invalida no cache so o que a acao tocou (F8.2).
+///
+/// - `write_file`/`edit_file`: derruba o caminho escrito e nada mais;
+/// - `run_command`: o comando pode ter mexido em qualquer arquivo — derruba tudo que
+///   veio do disco e preserva `web_fetch` (a rede nao muda por comando local);
+/// - `batch`: derruba o que cada item tocou (nao o cache inteiro);
+/// - qualquer outra acao: derruba o disco inteiro (conservador).
+fn invalidate_for(name: &str, args: &serde_json::Value, cache: &mut rex_tools::cache::ToolCache) {
+    let path_of = |a: &serde_json::Value| -> Option<String> {
+        a.get("path").and_then(|v| v.as_str()).map(|s| s.to_string())
+    };
+    match name {
+        "write_file" | "edit_file" => {
+            if let Some(p) = path_of(args) {
+                cache.invalidate_path(&p);
+            } else {
+                cache.invalidate_disk();
+            }
+        }
+        "run_command" => {
+            cache.invalidate_disk();
+        }
+        "batch" => {
+            let mut any = false;
+            if let Some(items) = args.get("calls").and_then(|v| v.as_array()) {
+                for item in items {
+                    let tool = item.get("tool").and_then(|v| v.as_str()).unwrap_or("");
+                    let a = item.get("args").unwrap_or(&serde_json::Value::Null);
+                    match tool {
+                        "write_file" | "edit_file" => {
+                            if let Some(p) = path_of(a) {
+                                cache.invalidate_path(&p);
+                                any = true;
+                            }
+                        }
+                        "run_command" => {
+                            cache.invalidate_disk();
+                            any = true;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if !any {
+                cache.invalidate_disk();
+            }
+        }
+        _ => {
+            cache.invalidate_disk();
+        }
+    }
 }

@@ -932,6 +932,12 @@ function MetricsView({ rex }: { rex: ReturnType<typeof useRex> }) {
             <Stat label={t("app.metrics.tokens")} value={`${compact(m.prompt_tokens)} / ${compact(m.completion_tokens)}`} />
             <Stat label={t("app.metrics.anchors")} value={String(m.compacted_anchors + m.compacted_structural)} />
             <Stat label={t("app.metrics.reread")} value={String(m.reread_extra_lines)} />
+            <Stat label={t("app.metrics.pinned")} value={String(m.pinned_results)} />
+            <Stat
+              label={t("app.metrics.promptCache")}
+              value={compact(m.prompt_cache_hits)}
+              tone={m.prompt_cache_hits ? "ok" : undefined}
+            />
           </div>
 
           <div className="ds__grid-2">
@@ -956,6 +962,11 @@ function MetricsView({ rex }: { rex: ReturnType<typeof useRex> }) {
             <KV k={t("app.metrics.completion")} v={compact(m.completion_tokens)} />
             <KV k={t("app.metrics.index")} v={`${m.index_reused} / ${m.index_parsed}`} tone="ok" />
             <KV k={t("app.metrics.anchors")} v={`${m.compacted_anchors} + ${m.compacted_structural}`} />
+            <KV
+              k={t("app.metrics.promptCache")}
+              v={`${compact(m.prompt_cache_hits)} / ${compact(m.prompt_tokens)}`}
+              tone="ok"
+            />
           </Card>
         </>
       )}

@@ -63,6 +63,7 @@ impl LlmClient for PedeDestrutivo {
                 usage: Usage {
                     prompt_tokens: 10,
                     completion_tokens: 5,
+                    cached_tokens: 0,
                 },
             });
         }
@@ -72,6 +73,7 @@ impl LlmClient for PedeDestrutivo {
             usage: Usage {
                 prompt_tokens: 5,
                 completion_tokens: 2,
+                cached_tokens: 0,
             },
         })
     }
@@ -117,6 +119,7 @@ impl LlmClient for PedeEscrita {
                 usage: Usage {
                     prompt_tokens: 10,
                     completion_tokens: 5,
+                    cached_tokens: 0,
                 },
             });
         }
@@ -126,6 +129,7 @@ impl LlmClient for PedeEscrita {
             usage: Usage {
                 prompt_tokens: 5,
                 completion_tokens: 2,
+                cached_tokens: 0,
             },
         })
     }
