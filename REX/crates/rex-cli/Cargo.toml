@@ -19,6 +19,7 @@ rex-agent.workspace = true
 rex-session.workspace = true
 rex-team.workspace = true
 rex-llm.workspace = true
+rex-service.workspace = true
 serde_json.workspace = true
 
 [lints]

@@ -870,3 +870,50 @@ AST: Rust (`syn`), Python (`rustpython-parser`), JS/TS, Go e Java (`tree-sitter`
 daqui "lexico" so acontece por sintaxe invalida ou extensao sem gramatica — nao por lacuna.
 **338 testes no workspace, 0 falhas** (era 317): +16 unit em `rex_index::gojava` e +5 e2e em
 `gojava_ast_e2e`; os asserts que diziam "go ainda e lexico" foram invertidos.
+
+## ADR-034 — `rex doctor` e o plano de acao por marcador de build (F7.17)
+
+**Problema.** Saber se o chassi estava pronto exigia cinco comandos: a chave do modelo estava
+no `.env` (e `rex turn` falhava com erro de rede se ela faltasse), o motor do vigia so
+aparecia em `rex index --watch`, o AST por linguagem so saia de `metrics` de um turno, e o
+`actionplan` (ADR-014) so conhecia `Cargo.toml`, `package.json` e Python — pedido de escrita
+em projeto Go/Java ficava sem comando de verificacao, embora o AST dessas linguagens ja
+existisse desde o ADR-033.
+
+**Decisao.** Duas pecas, ambas deterministicas e sem rede:
+
+1. **`rex_service::doctor`** (`diagnose(&cfg)`, `diagnose_service(&svc)`, `diagnose_with(&cfg,
+   loader)` para teste com ambiente injetado). Devolve `Doctor { checks, healthy, fails,
+   warns }`; cada `Check` tem `group`, `name`, `value`, `level` (`ok`/`info`/`aviso`/`falha`) e
+   `hint` opcional, mais `render()` para a CLI e `problems()` para filtrar. Grupos:
+   - `ambiente`: versao (`rex <versao> (<os> <arch>)`) e workspace (existe? -> `falha` se nao);
+   - `modelo`: `api_key` **mascarada** (`sk-o…6789 (25 chars)` + a variavel de origem) ou
+     `falha` com a dica de definir `REX_API_KEY`/`OPENROUTER_API_KEY` no ambiente ou `.env`;
+     `modelo` resolvido;
+   - `indice`: arquivos/fontes/simbolos/referencias, delta da varredura (`relidos`/`reaproveitados`/
+     `removidos`), caminho e bytes do cache `.rex/index.json`, e **uma linha `ast.<linguagem>`
+     por linguagem-fonte** (`1/1` = `ok`, `0/1` = `aviso` com a dica de sintaxe invalida);
+   - `chassi`: shell (persistente/por comando), aprovacao (`off`/`destructive`/`always`),
+     historico, web (ligado/desligado + hosts privados), contexto (chars antecipados, por
+     resultado, gatilho de compactacao, guarda);
+   - `sessoes`: quantas `.jsonl` e o diretorio.
+   **`doctor` nunca falha por ambiente incompleto**: nao chama o modelo, nao abre rede e nao
+   executa shell — so relata. `healthy` e `fails == 0`; aviso nao e falha.
+   A CLI (`rex doctor [--root DIR] [--json]`) imprime `[ok   ] grupo.nome: valor` com a dica
+   embaixo (`        -> ...`), o cabecalho com `fails/warns` e sai sempre **0** — o relatorio e
+   o produto, quem decide e quem le. `--json` serve `jq`/dashboard.
+2. **`actionplan::test_command`** cresceu pelos marcadores de build das mesmas linguagens do
+   AST: `go.mod` -> `go test ./...`, `pom.xml` -> `mvn -q test`, `build.gradle`/
+   `build.gradle.kts` -> `gradle test` (depois de `Cargo.toml`, `package.json` e antes de
+   Python, mantendo a ordem de deteccao que ja existia).
+
+**Consequencia.** Um comando responde "por que nao funciona aqui" sem gastar token de modelo e
+sem vazar segredo (a chave sai mascarada; `mask("") == "(vazia)"`, chave curta vira `***…3 chars`).
+O plano de acao deixa de ter ponto cego em Go e Java. Testes: 8 unit em `rex_service::doctor`
+(mascara nao vaza, sem chave e falha com dica, com chave fica saudavel e mascarada, workspace
+inexistente e falha, relata AST por linguagem, sintaxe quebrada avisa sem falhar, render alinha
+dica, `problems` so traz aviso/falha) + 4 e2e em `doctor_e2e` (relatorio pelo servico, workspace
+real do projeto com AST em Rust/Python/JS, `--json` serializavel, indice reusa cache entre duas
+chamadas) + 2 unit em `rex_agent::actionplan` (marcadores `go.mod`/`pom.xml`/`build.gradle.kts`
+viravam comando de teste; pedido de escrita em projeto Go/Java deixa de ficar sem verificacao).
+**351 testes no workspace, 0 falhas** (era 338).

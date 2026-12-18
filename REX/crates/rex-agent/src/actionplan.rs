@@ -189,6 +189,16 @@ fn test_command(root: &Path) -> Option<String> {
     if root.join("package.json").is_file() {
         return Some("npm test".to_string());
     }
+    // Go e Java (ADR-033 fechou o AST dessas linguagens; o plano segue o mesmo).
+    if root.join("go.mod").is_file() {
+        return Some("go test ./...".to_string());
+    }
+    if root.join("pom.xml").is_file() {
+        return Some("mvn -q test".to_string());
+    }
+    if root.join("build.gradle").is_file() || root.join("build.gradle.kts").is_file() {
+        return Some("gradle test".to_string());
+    }
     if root.join("pyproject.toml").is_file()
         || root.join("setup.py").is_file()
         || root.join("pytest.ini").is_file()
@@ -263,6 +273,27 @@ mod tests {
         std::fs::write(py.join("pyproject.toml"), "[project]\n").unwrap();
         let plan = plan_action(&RexConfig::new(&py), "crie mod.py");
         assert!(plan.text.contains("pytest"), "{}", plan.text);
+    }
+
+    #[test]
+    fn marcadores_de_build_de_go_e_java_viram_comando_de_teste() {
+        // ADR-034: o plano segue as linguagens que ja tem AST (ADR-033).
+        let go = ws("go");
+        std::fs::write(go.join("go.mod"), "module exemplo\n").unwrap();
+        let plan = plan_action(&RexConfig::new(&go), "crie main.go");
+        assert!(plan.text.contains("go test ./..."), "{}", plan.text);
+        assert!(plan.steps.iter().any(|s| s.contains("go test")), "{:?}", plan.steps);
+
+        let mvn = ws("maven");
+        std::fs::write(mvn.join("pom.xml"), "<project/>\n").unwrap();
+        let plan = plan_action(&RexConfig::new(&mvn), "crie App.java");
+        assert!(plan.text.contains("mvn -q test"), "{}", plan.text);
+
+        let gradle = ws("gradle");
+        std::fs::write(gradle.join("build.gradle.kts"), "")
+            .unwrap();
+        let plan = plan_action(&RexConfig::new(&gradle), "crie App.kt");
+        assert!(plan.text.contains("gradle test"), "{}", plan.text);
     }
 
     #[test]

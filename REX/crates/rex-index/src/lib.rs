@@ -26,3 +26,4 @@ pub use ast::RustAst;
 pub use gojava::GoJavaAst;
 pub use jsast::JsAst;
 pub use symbols::{extract_symbols, is_source_file, Lang, Symbol, SymbolExtractor, SymbolKind};
+

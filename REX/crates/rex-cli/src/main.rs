@@ -7,6 +7,7 @@
 //! rex plan    "pedido" [--root DIR]  antecipacao deterministica (sem LLM)
 //! rex web     URL [--max-chars N] [--focus T]
 //! rex turn    "pedido" [--root DIR]  turno real (precisa de REX_API_KEY)
+//! rex doctor  [--root DIR] [--json]  diagnostico de ambiente (sem rede, sem LLM)
 //! ```
 //!
 //! Regra: subcomando nunca entra em `panic` por erro de entrada - imprime e sai != 0.
@@ -39,6 +40,7 @@ fn run(args: &[String]) -> i32 {
         "web" => cmd_web(rest),
         "turn" => cmd_turn(rest),
         "sessions" => cmd_sessions(rest),
+        "doctor" => cmd_doctor(rest),
         "team" => cmd_team(rest),
         "version" | "--version" | "-V" => {
             println!("{}", version_line());
@@ -82,6 +84,7 @@ fn help_text() -> String {
           rex web     URL [--max-chars N] [--focus TERMO]\n  \
           rex turn    \"pedido\" [--session ID|new]   turno real (precisa de REX_API_KEY)\n  \
           rex sessions [--show ID] [--resume ID]\n  \
+          rex doctor  [--root DIR] [--json]      diagnostico de ambiente (sem rede)\n  \
           rex team    \"pedido\" [--root DIR] [--rounds N]  equipe de papeis (precisa de REX_API_KEY)\n  \
           rex version | --version | -V\n  \
           rex help | --help | -h\n\n\
@@ -102,7 +105,7 @@ mod tests {
     fn ajuda_traz_versao_e_todos_os_subcomandos() {
         let h = help_text();
         assert!(h.starts_with(&format!("rex {}", env!("CARGO_PKG_VERSION"))));
-        for cmd in ["selftest", "index", "plan", "web", "turn", "sessions", "team", "version"] {
+        for cmd in ["selftest", "index", "plan", "web", "turn", "sessions", "team", "doctor", "version"] {
             assert!(h.contains(cmd), "ajuda sem o subcomando {cmd}");
         }
     }
@@ -542,6 +545,27 @@ fn cmd_sessions(args: &[String]) -> i32 {
             s.id, s.turns, s.bytes, s.last_stop, s.last_query
         );
     }
+    0
+}
+
+/// `rex doctor` - diagnostico de ambiente sem rede e sem LLM (ADR-034).
+///
+/// Sai 0 sempre: o relatorio e o produto; quem decide o que fazer e quem le.
+/// `--json` imprime a mesma coisa em JSON (para `jq`/dashboard).
+fn cmd_doctor(args: &[String]) -> i32 {
+    let cfg = config(args);
+    let doc = rex_service::diagnose(&cfg);
+    if args.iter().any(|a| a == "--json") {
+        println!("{}", serde_json::to_string_pretty(&doc).unwrap_or_default());
+        return 0;
+    }
+    println!("{}", doc.render().trim_end());
+    println!(
+        "\n{} falha(s), {} aviso(s) · {}",
+        doc.fails,
+        doc.warns,
+        if doc.healthy { "saudavel" } else { "pede atencao" }
+    );
     0
 }
 

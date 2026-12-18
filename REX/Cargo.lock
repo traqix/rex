@@ -827,6 +827,7 @@ dependencies = [
  "rex-index",
  "rex-llm",
  "rex-readstate",
+ "rex-service",
  "rex-session",
  "rex-team",
  "rex-tools",

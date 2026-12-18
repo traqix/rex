@@ -1,0 +1,19 @@
+{
+  "name": "ui",
+  "version": "1.0.0",
+  "description": "",
+  "main": "main.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "@iconify-json/solar": "^1.2.18",
+    "@iconify/core": "^4.1.4",
+    "i18next": "^27.2.13",
+    "recharts": "^3.11.3"
+  }
+}

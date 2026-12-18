@@ -177,6 +177,21 @@ Legenda: ✅ feito neste chassi · ⏳ fase seguinte
 ## Pendências conhecidas (fora do escopo das fases)
 - nenhuma das anotadas: tema claro/escuro e painel de respostas por papel foram fechados
   no item 12 (ADR-030).
+
+## F7.17 — Diagnóstico de ambiente ✅
+
+13. **`rex doctor` + marcadores de build** ✅ — `rex_service::doctor` (`diagnose`,
+    `diagnose_service`, `diagnose_with` com ambiente injetado) junta num relatório os cinco
+    lugares que antes exigiam cinco comandos: chave do modelo **mascarada** com a origem,
+    índice do workspace (arquivos/fontes/símbolos/referências, delta, cache e **AST por
+    linguagem** com `aviso` quando algum arquivo caiu no léxico), comportamento do chassi
+    (shell, aprovação, histórico, web, contexto) e sessões gravadas. Nunca chama o modelo,
+    nunca abre rede, nunca executa shell: `healthy` é `fails == 0` e aviso não é falha. CLI
+    `rex doctor [--root DIR] [--json]` sai sempre 0. O `actionplan` ganhou os marcadores de
+    build das linguagens que já têm AST: `go.mod` → `go test ./...`, `pom.xml` →
+    `mvn -q test`, `build.gradle`/`.kts` → `gradle test` (ADR-034).
+    **Testes: 4 e2e em `doctor_e2e` + 8 unit em `rex_service::doctor` + 2 unit em
+    `rex_agent::actionplan`. Total no workspace: 351 passed, 0 failed, 0 warnings.**
 - Fora do produto: `apps/ui/main.js` continua sem teste de execução (não há navegador no
   CI); o que o protege é o contrato de campos em `crates/rex-service/tests/contract_ui.rs`,
   que lê o JS real e compara com o JSON que o Rust serializa.
