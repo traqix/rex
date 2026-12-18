@@ -214,10 +214,21 @@ fn cmd_index(args: &[String]) -> i32 {
         match index.file(&path) {
             Some(file) => {
                 println!("\nOUTLINE {path} ({} linhas)", file.lines);
+                // O papel de cada simbolo (ADR-039) sai do grafo: e o mesmo numero
+                // que a compactacao escreve na linha estrutural, so que aqui para
+                // todos os simbolos do arquivo de uma vez.
+                let graph = rex_index::RefGraph::build(&index);
                 for sym in &file.symbols {
+                    let (chama, usado) = graph.role(&sym.name);
+                    let papel = match (chama, usado) {
+                        (0, 0) => String::new(),
+                        (c, 0) => format!("  chama {c}"),
+                        (0, u) => format!("  usado por {u}"),
+                        (c, u) => format!("  chama {c}, usado por {u}"),
+                    };
                     println!(
-                        "  {:>5}-{:<5} {:?} {}",
-                        sym.line, sym.end_line, sym.kind, sym.name
+                        "  {:>5}-{:<5} {:?} {}{}",
+                        sym.line, sym.end_line, sym.kind, sym.name, papel
                     );
                 }
             }

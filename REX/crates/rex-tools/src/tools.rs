@@ -205,27 +205,23 @@ fn render_range(lines: &[&str], from: u32, to: u32, max_chars: usize) -> (String
 }
 
 fn read_files(ctx: &ToolContext, args: &serde_json::Value, cov: &Coverage) -> ToolOutput {
-    let paths: Vec<String> = args
-        .get("paths")
-        .and_then(|v| v.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(|x| x.to_string()))
-                .collect()
-        })
-        .unwrap_or_default();
-    if paths.is_empty() {
+    // A faixa de cada arquivo sai de `read_keys` (rex-core): a MESMA traducao que a
+    // ancora estrutural usa (F7.23, ADR-040). `paths` aceita string (herda o topo) ou
+    // objeto `{"path", "offset", "limit"}` (faixa propria).
+    let keys = rex_core::structure::read_keys(args);
+    if keys.is_empty() {
         return ToolOutput::failure("read_files", "argumento 'paths' obrigatorio");
     }
-    let limit = u(args, "limit").unwrap_or(120);
     let mut out = String::new();
     let mut grants = Vec::new();
     let mut any = false;
-    for p in paths {
-        let mut sub = serde_json::json!({"path": p, "limit": limit});
-        if let Some(obj) = sub.as_object_mut() {
-            obj.remove("paths");
-        }
+    for key in keys {
+        let p = key.path.clone();
+        let limit = key
+            .to
+            .map(|to| to.saturating_sub(key.from).saturating_add(1))
+            .unwrap_or(rex_core::structure::READ_FILES_DEFAULT_LIMIT);
+        let sub = serde_json::json!({"path": p, "offset": key.from, "limit": limit});
         let res = read_file(ctx, &sub, cov);
         out.push_str(&format!("=== {p} ===\n{}\n", res.content));
         if res.blocked {

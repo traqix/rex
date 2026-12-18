@@ -1149,3 +1149,49 @@ sairiam do resumo. Número + o `IMPACTO` que já vai em `messages[0]` (ADR-020)
 cobrem o caso.
 
 **Testes: 5 unit + 3 e2e (`role_stub_e2e`). Total no workspace: 394 passed, 0 failed.**
+
+---
+
+## ADR-040 — Faixa por arquivo em `read_files` e papel no `--outline` (F7.23)
+
+**Problema.** `read_files` recebia `paths: ["a.rs", "b.rs"]` e um `limit` só, comum a
+todos. Quem precisava da linha 300 de um arquivo e da linha 10 de outro pagava duas
+chamadas `read_file`. A F7.21 (ADR-038) deixou `read_files` de fora da ampliação
+justamente por isso: com uma faixa só para vários arquivos, ampliar significaria
+inventar uma faixa que o argumento não consegue expressar.
+
+**Decisão.** `paths` aceita **duas formas na mesma chamada**:
+
+```json
+{"paths": [{"path": "a.rs", "offset": 300, "limit": 20}, "b.rs"], "limit": 40}
+```
+
+item objeto = faixa própria daquele arquivo; item string = herda a faixa do topo. A
+entrada herda **o que não declarou** (só `offset` na entrada + `limit` no topo dá
+`from = offset` com o limite comum) e o que declarou vence o topo — não soma nem
+mistura. Entrada sem `path`, com caminho vazio ou de tipo errado é ignorada, como já
+era com a string vazia.
+
+**Uma tradução só.** `rex_core::structure::read_keys(args)` é a única fonte: a
+ferramenta (`rex-tools::tools::read_files`) e a âncora estrutural do stub
+(`rex-budget::summary`) chamam a mesma função. Se cada lado interpretasse o
+`paths` do seu jeito, o stub diria "linhas 10-40" e a leitura entregaria o arquivo
+inteiro — o pior defeito possível num resumo, que é mentir com cara de dado.
+
+**`limit` padrão virou explícito.** Sem nenhum `limit`, a chave ia aberta (`to = None`,
+"até o fim") enquanto a ferramenta lia 120 linhas de fato. `READ_FILES_DEFAULT_LIMIT =
+120` mora em `rex-core` e fecha o `to` dos dois lados. Era um stub errado de antes que
+só aparecia em arquivo com mais de 120 linhas.
+
+**`rex index --outline` mostra o papel.** `chama N, usado por M` ao lado de cada
+símbolo, o mesmo número que a linha estrutural do stub já escrevia (ADR-039), agora
+para todos os símbolos do arquivo de uma vez. Sai do mesmo `RefGraph::role`.
+
+**Não feito (de propósito).** A ampliação pós-compactação (ADR-037/ADR-038) continua
+não valendo para `read_files`: a chamada agrupada pode ter uma faixa por arquivo, e a
+ampliação é um par `(offset, limit)` só — ampliar um item exigiria reescrever o objeto
+daquele item dentro de `paths`, o que é a chamada seguinte (F7.24 candidata), não uma
+reescrita silenciosa de argumento.
+
+**Testes: 6 unit (4 em `rex_core::structure`, 2 de spec) + 2 e2e
+(`read_files_range_e2e`). Total no workspace: 399 passed, 0 failed.**

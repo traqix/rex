@@ -251,6 +251,19 @@ Legenda: ✅ feito neste chassi · ⏳ fase seguinte
   idêntico ao formato anterior); `rex-budget` continua sem depender de `rex-index`.
   **Testes: 5 unit + 3 e2e em `role_stub_e2e`. Total no workspace: 394 passed, 0 failed.**
 
+- [x] **F7.23 — faixa por arquivo em `read_files` (ADR-040).**
+  `paths` aceitava só strings e um `limit` único valia para todos; agora cada item pode
+  ser `{"path", "offset", "limit"}` com faixa própria, herdando do topo o que não declarou.
+  A tradução é **uma só** (`rex_core::structure::read_keys`): a leitura e a âncora
+  estrutural do stub leem a mesma faixa — se divergissem, o stub diria uma coisa e a
+  leitura entregaria outra. `read_files` sem `limit` nenhum passou a fechar em
+  `READ_FILES_DEFAULT_LIMIT` (120), que é o que a ferramenta sempre fez de fato; antes a
+  chave ia aberta (`to = None`) e o stub dizia "até o fim" num arquivo de 900 linhas.
+  `rex index --outline` passa a imprimir o papel de cada símbolo (`chama N, usado por M`),
+  o mesmo número do stub, agora para todos os símbolos do arquivo de uma vez.
+  **Testes: 6 unit (4 em `rex-core::structure`, 2 de spec) + 2 e2e em `read_files_range_e2e`.
+  Total no workspace: 399 passed, 0 failed.**
+
 
 ## Riscos e mitigação
 | Risco | Mitigação |

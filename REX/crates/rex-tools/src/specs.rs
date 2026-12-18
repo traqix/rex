@@ -42,10 +42,27 @@ pub fn tool_specs() -> Vec<ToolSchema> {
         },
         ToolSchema {
             name: "read_files".into(),
-            description: "Le varios arquivos numa chamada. Cada um vem como '=== caminho ==='.".into(),
+            description: "Le varios arquivos numa chamada. Cada um vem como '=== caminho ==='. Em 'paths' cada item e o caminho (usa o limit do topo) ou um objeto {path, offset, limit} para dar faixa propria aquele arquivo.".into(),
             parameters: schema(
                 serde_json::json!({
-                    "paths": {"type": "array", "items": {"type": "string"}},
+                    "paths": {
+                        "type": "array",
+                        "items": {
+                            "oneOf": [
+                                {"type": "string"},
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "path": {"type": "string"},
+                                        "offset": {"type": "integer"},
+                                        "limit": {"type": "integer"}
+                                    },
+                                    "required": ["path"]
+                                }
+                            ]
+                        }
+                    },
+                    "offset": {"type": "integer", "description": "1a linha comum a todos (1-based)"},
                     "limit": {"type": "integer", "description": "linhas por arquivo (padrao 120)"}
                 }),
                 &["paths"],

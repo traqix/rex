@@ -119,12 +119,26 @@ pub fn normalize_path(path: &str) -> String {
         .to_string()
 }
 
+/// `(offset, limit)` como vieram nos argumentos - `None` = nao informado.
+///
+/// Separado de [`QueryKey`] porque `read_files` pode ter faixa **por arquivo**
+/// (F7.23, ADR-040): a entrada do arquivo sobrepoe a faixa comum do topo.
+fn range_of(args: &Value) -> (Option<u32>, Option<u32>) {
+    let from = args
+        .get("offset")
+        .and_then(u64_of)
+        .map(|v| v.clamp(1, u32::MAX as u64) as u32);
+    let limit = args
+        .get("limit")
+        .and_then(u64_of)
+        .map(|v| v.min(u32::MAX as u64) as u32);
+    (from, limit)
+}
+
 fn key_of(path: &str, args: &Value) -> QueryKey {
-    let from = args.get("offset").and_then(u64_of).unwrap_or(1).max(1) as u32;
-    let to = args.get("limit").and_then(u64_of).map(|l| {
-        from.saturating_add(l.min(u32::MAX as u64) as u32)
-            .saturating_sub(1)
-    });
+    let (from, limit) = range_of(args);
+    let from = from.unwrap_or(1);
+    let to = limit.map(|l| from.saturating_add(l).saturating_sub(1));
     QueryKey {
         path: normalize_path(path),
         from,
@@ -138,28 +152,66 @@ fn u64_of(v: &Value) -> Option<u64> {
         .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
 }
 
+/// Quantas linhas `read_files` le por arquivo quando o modelo nao diz nada.
+///
+/// Mora aqui (e nao no `read_files`) porque a **ancora estrutural** e a leitura tem
+/// de concordar sobre a faixa: `read_keys` (rex-core) fecha o `to` com este mesmo
+/// numero. Duas fontes de verdade dariam stub dizendo 1-fim e leitura entregando 120.
+pub const READ_FILES_DEFAULT_LIMIT: u32 = 120;
+
+/// Faixas pedidas por `read_files` (F7.23, ADR-040).
+///
+/// `paths` aceita **duas formas**, e as duas convivem na mesma chamada:
+///
+/// - string: `"src/x.rs"` - usa a faixa comum do topo (`offset`/`limit`);
+/// - objeto: `{"path": "src/x.rs", "offset": 10, "limit": 5}` - faixa propria
+///   daquele arquivo (o que a leitura agrupada nao conseguia expressar).
+///
+/// O que a entrada nao declarar herda do topo: `offset` so na entrada e `limit` no
+/// topo vale `from = offset` com o `limit` comum, e assim por diante. Entrada sem
+/// `path` ou com caminho vazio e ignorada (nao vira faixa de lugar nenhum).
+pub fn read_keys(args: &Value) -> Vec<QueryKey> {
+    let Some(arr) = args.get("paths").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let (shared_from, shared_limit) = range_of(args);
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let (path, own) = match item {
+            Value::String(p) => (p.as_str(), None),
+            Value::Object(_) => match item.get("path").and_then(|v| v.as_str()) {
+                Some(p) => (p, Some(item)),
+                None => continue,
+            },
+            _ => continue,
+        };
+        if path.trim().is_empty() {
+            continue;
+        }
+        let (own_from, own_limit) = own.map(range_of).unwrap_or((None, None));
+        let from = own_from.or(shared_from).unwrap_or(1);
+        let limit = own_limit.or(shared_limit).or(Some(READ_FILES_DEFAULT_LIMIT));
+        out.push(QueryKey {
+            path: normalize_path(path),
+            from,
+            to: limit.map(|l| from.saturating_add(l).saturating_sub(1)),
+        });
+    }
+    out
+}
+
 /// Chaves que a chamada pediria ao indice.
 ///
 /// So leitura de arquivo tem "faixa": `read_file` (um arquivo) e `read_files`
-/// (varios, com o mesmo `limit`/`offset`). Qualquer outra ferramenta devolve vazio -
-/// nao existe faixa de linhas num resultado de shell ou de busca.
+/// (varios, cada um com a sua - ver [`read_keys`]). Qualquer outra ferramenta devolve
+/// vazio - nao existe faixa de linhas num resultado de shell ou de busca.
 pub fn keys_of(name: &str, args: &Value) -> Vec<QueryKey> {
     match name {
         "read_file" => match args.get("path").and_then(|v| v.as_str()) {
             Some(p) if !p.trim().is_empty() => vec![key_of(p, args)],
             _ => Vec::new(),
         },
-        "read_files" => args
-            .get("paths")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str())
-                    .filter(|p| !p.trim().is_empty())
-                    .map(|p| key_of(p, args))
-                    .collect()
-            })
-            .unwrap_or_default(),
+        "read_files" => read_keys(args),
         _ => Vec::new(),
     }
 }
@@ -221,6 +273,93 @@ mod tests {
                 to: Some(40)
             }
         );
+    }
+
+    // --- faixa por arquivo em read_files (F7.23, ADR-040) ------------------
+
+    #[test]
+    fn read_files_aceita_faixa_propria_por_arquivo() {
+        let k = keys_of(
+            "read_files",
+            &json!({"paths": [
+                {"path": "a.rs", "offset": 10, "limit": 5},
+                "b.py"
+            ], "limit": 40}),
+        );
+        assert_eq!(k.len(), 2, "{k:?}");
+        assert_eq!(
+            k[0],
+            QueryKey {
+                path: "a.rs".into(),
+                from: 10,
+                to: Some(14)
+            }
+        );
+        // A string herda a faixa comum do topo.
+        assert_eq!(
+            k[1],
+            QueryKey {
+                path: "b.py".into(),
+                from: 1,
+                to: Some(40)
+            }
+        );
+    }
+
+    #[test]
+    fn entrada_de_read_files_herda_so_o_que_nao_declarou() {
+        let so_offset = keys_of(
+            "read_files",
+            &json!({"paths": [{"path": "a.rs", "offset": 20}], "limit": 10}),
+        );
+        assert_eq!(
+            so_offset[0],
+            QueryKey {
+                path: "a.rs".into(),
+                from: 20,
+                to: Some(29)
+            }
+        );
+        let so_limit = keys_of("read_files", &json!({"paths": [{"path": "a.rs", "limit": 3}]}));
+        assert_eq!(
+            so_limit[0],
+            QueryKey {
+                path: "a.rs".into(),
+                from: 1,
+                to: Some(3)
+            }
+        );
+        // Faixa do arquivo vence a do topo (nao soma nem mistura).
+        let vence = keys_of(
+            "read_files",
+            &json!({"paths": [{"path": "a.rs", "offset": 5, "limit": 2}], "offset": 100, "limit": 50}),
+        );
+        assert_eq!(
+            vence[0],
+            QueryKey {
+                path: "a.rs".into(),
+                from: 5,
+                to: Some(6)
+            }
+        );
+    }
+
+    #[test]
+    fn entrada_invalida_de_read_files_e_ignorada() {
+        let k = keys_of(
+            "read_files",
+            &json!({"paths": [
+                {"offset": 1},
+                {"path": "   "},
+                42,
+                {"path": "ok.rs"}
+            ]}),
+        );
+        assert_eq!(k.len(), 1, "{k:?}");
+        assert_eq!(k[0].path, "ok.rs");
+        // Sem `paths` (ou `paths` que nao e array): nada.
+        assert!(keys_of("read_files", &json!({})).is_empty());
+        assert!(keys_of("read_files", &json!({"paths": "a.rs"})).is_empty());
     }
 
     #[test]
