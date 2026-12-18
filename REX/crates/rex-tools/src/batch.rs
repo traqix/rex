@@ -232,6 +232,8 @@ pub fn run(ctx: &ToolContext, args: &serde_json::Value, cov: &Coverage) -> ToolO
     let mut grants = Vec::new();
     let mut novelty = false;
     let mut action = false;
+    let mut denied = false;
+    let mut diffs: Vec<String> = Vec::new();
     for (i, item) in items.iter().enumerate() {
         let res = results[i]
             .take()
@@ -240,6 +242,10 @@ pub fn run(ctx: &ToolContext, args: &serde_json::Value, cov: &Coverage) -> ToolO
         grants.extend(res.grants);
         novelty |= res.novelty;
         action |= res.action;
+        denied |= res.approval_denied;
+        if let Some(d) = res.diff {
+            diffs.push(d);
+        }
     }
     ToolOutput {
         content: truncate_chars(&out, ctx.cfg.max_result_chars).to_string(),
@@ -247,7 +253,9 @@ pub fn run(ctx: &ToolContext, args: &serde_json::Value, cov: &Coverage) -> ToolO
         novelty,
         action,
         blocked: false,
+        approval_denied: denied,
         cached: false,
+        diff: if diffs.is_empty() { None } else { Some(diffs.join("\n")) },
     }
 }
 

@@ -4,6 +4,8 @@
 //! transmite o stream de `TurnEvent` e expoe o cancelamento. Todo o resto do chassi
 //! continua igual - este crate e so o ponto de entrada "de fora".
 
+pub mod approval;
 pub mod service;
 
+pub use approval::{ApprovalDesk, APPROVAL_TIMEOUT};
 pub use service::{IndexStatus, LlmSource, TurnReport, TurnService};

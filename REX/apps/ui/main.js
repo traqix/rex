@@ -29,6 +29,8 @@ function describe(ev) {
       return `  ← ${ev.name}${ev.blocked ? " [bloqueada]" : ""}${ev.novelty ? " [novidade]" : ""}`;
     case "stopped":
       return `parada: ${ev.reason}`;
+    case "approval_requested":
+      return `APROVAÇÃO PEDIDA: ${ev.summary}`;
     default:
       return JSON.stringify(ev);
   }
@@ -90,8 +92,32 @@ async function send() {
   }
 }
 
+function showApproval(ev) {
+  $("ap-sum").textContent = ev.summary;
+  $("ap-detail").textContent = ev.detail;
+  $("approval").hidden = false;
+  $("approval").dataset.id = ev.id;
+}
+
+async function respondApproval(allow) {
+  const id = $("approval").dataset.id;
+  $("approval").hidden = true;
+  $("approval").dataset.id = "";
+  try {
+    await invoke("respond_approval", { id, allow });
+  } catch (e) {
+    line(`aprovação falhou: ${e}`, "stop");
+  }
+}
+
 window.addEventListener("DOMContentLoaded", async () => {
-  await listen("turn-event", (msg) => line(describe(msg.payload), "ev"));
+  await listen("turn-event", (msg) => {
+    const ev = msg.payload;
+    line(describe(ev), "ev");
+    if (ev.kind === "approval_requested") showApproval(ev);
+  });
+  $("ap-allow").addEventListener("click", () => respondApproval(true));
+  $("ap-deny").addEventListener("click", () => respondApproval(false));
   $("send").addEventListener("click", send);
   $("stop").addEventListener("click", () => invoke("cancel_turn"));
   $("query").addEventListener("keydown", (e) => {

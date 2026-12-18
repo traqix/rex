@@ -10,6 +10,7 @@ use rex_readstate::coverage::{Coverage, Gate};
 use rex_readstate::keys::{file_key, web_key};
 use rex_readstate::policy::{gate_message, read_coverage};
 
+use crate::diff;
 use crate::registry::{relative_path, resolve_in_workspace, ToolContext, ToolOutput};
 use crate::spill::{spill_output, spill_web_raw};
 use rex_web::charset::decode as decode_charset;
@@ -142,7 +143,9 @@ fn read_file(ctx: &ToolContext, args: &serde_json::Value, cov: &Coverage) -> Too
         novelty: true,
         action: false,
         blocked: false,
+        approval_denied: false,
         cached: false,
+        diff: None,
     }
 }
 
@@ -210,7 +213,9 @@ fn read_files(ctx: &ToolContext, args: &serde_json::Value, cov: &Coverage) -> To
         novelty: any,
         action: false,
         blocked: !any,
+        approval_denied: false,
         cached: false,
+        diff: None,
     }
 }
 
@@ -302,20 +307,39 @@ fn write_file(ctx: &ToolContext, args: &serde_json::Value) -> ToolOutput {
         Ok(p) => p,
         Err(e) => return ToolOutput::failure("write_file", e),
     };
+    let before = std::fs::read_to_string(&abs).unwrap_or_default();
+    let excerpt = diff::preview(rel, &before, content, 2, DIFF_CHARS);
+    if let Err(why) = ctx.gate.check_write("write_file", rel, &excerpt) {
+        return approval_denied(why);
+    }
     if let Some(parent) = abs.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
     match std::fs::write(&abs, content) {
         Ok(_) => ToolOutput {
-            content: format!("escrito {rel} ({} chars)", char_count(content)),
+            content: format!(
+                "escrito {rel} ({} chars)\n{excerpt}",
+                char_count(content)
+            ),
             grants: Vec::new(),
             novelty: true,
             action: true,
             blocked: false,
+            approval_denied: false,
             cached: false,
+            diff: Some(excerpt),
         },
         Err(e) => ToolOutput::failure("write_file", format!("{rel}: {e}")),
     }
+}
+
+/// Teto do diff que acompanha a escrita/edicao (modelo + janela + aprovacao).
+const DIFF_CHARS: usize = 4_000;
+
+/// Acao barrada pelo gate de aprovacao (ADR-025): nao mudou o disco, entao **nao**
+/// conta como acao para a maratona de leitura.
+fn approval_denied(why: String) -> ToolOutput {
+    ToolOutput { content: why, approval_denied: true, ..Default::default() }
 }
 
 fn edit_file(ctx: &ToolContext, args: &serde_json::Value) -> ToolOutput {
@@ -347,14 +371,20 @@ fn edit_file(ctx: &ToolContext, args: &serde_json::Value) -> ToolOutput {
         );
     }
     let updated = body.replacen(old, new, 1);
+    let excerpt = diff::preview(rel, &body, &updated, 2, DIFF_CHARS);
+    if let Err(why) = ctx.gate.check_write("edit_file", rel, &excerpt) {
+        return approval_denied(why);
+    }
     match std::fs::write(&abs, updated) {
         Ok(_) => ToolOutput {
-            content: format!("editado {rel} (1 substituicao)"),
+            content: format!("editado {rel} (1 substituicao)\n{excerpt}"),
             grants: Vec::new(),
             novelty: true,
             action: true,
             blocked: false,
+            approval_denied: false,
             cached: false,
+            diff: Some(excerpt),
         },
         Err(e) => ToolOutput::failure("edit_file", format!("{rel}: {e}")),
     }
@@ -365,6 +395,9 @@ fn run_command(ctx: &ToolContext, args: &serde_json::Value) -> ToolOutput {
         Some(c) if !c.trim().is_empty() => c,
         _ => return ToolOutput::failure("run_command", "argumento 'command' obrigatorio"),
     };
+    if let Err(why) = ctx.gate.check_command(command) {
+        return approval_denied(why);
+    }
     let timeout = u(args, "timeout_ms").map(|v| v as u64).unwrap_or(ctx.cfg.web_timeout_ms);
     let out = match ctx.shell.run(command, ctx.root(), timeout) {
         Ok(o) => o,
@@ -388,7 +421,9 @@ fn run_command(ctx: &ToolContext, args: &serde_json::Value) -> ToolOutput {
         novelty: true,
         action: true,
         blocked: false,
+        approval_denied: false,
         cached: false,
+        diff: None,
     }
 }
 
@@ -456,7 +491,9 @@ fn web_fetch(ctx: &ToolContext, args: &serde_json::Value, cov: &Coverage) -> Too
         novelty: true,
         action: false,
         blocked: false,
+        approval_denied: false,
         cached: false,
+        diff: None,
     }
 }
 

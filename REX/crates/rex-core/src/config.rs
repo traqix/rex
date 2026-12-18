@@ -57,6 +57,9 @@ pub struct RexConfig {
     pub session_resume_turns: usize,
     /// Orcamento de caracteres do bloco de retomada.
     pub session_resume_chars: usize,
+    /// Quando a acao pede aprovacao humana (ADR-025).
+    /// `REX_APPROVAL=off|destructive|always`.
+    pub approval: crate::ports::ApprovalMode,
 }
 
 impl Default for RexConfig {
@@ -90,6 +93,7 @@ impl Default for RexConfig {
             sessions_enabled: true,
             session_resume_turns: 3,
             session_resume_chars: 1_200,
+            approval: crate::ports::ApprovalMode::Destructive,
         }
     }
 }
@@ -152,6 +156,14 @@ impl RexConfig {
         }
         if let Some(v) = env_parse::<usize>("REX_SESSION_CHARS") {
             self.session_resume_chars = v;
+        }
+        if let Ok(v) = std::env::var("REX_APPROVAL") {
+            self.approval = match v.trim().to_ascii_lowercase().as_str() {
+                "off" | "0" | "no" => crate::ports::ApprovalMode::Off,
+                "always" | "all" | "2" => crate::ports::ApprovalMode::Always,
+                "destructive" | "1" | "on" => crate::ports::ApprovalMode::Destructive,
+                _ => self.approval,
+            };
         }
         if let Ok(v) = std::env::var("REX_MODEL") {
             if !v.trim().is_empty() {

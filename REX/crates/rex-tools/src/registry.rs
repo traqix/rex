@@ -23,8 +23,12 @@ pub struct ToolOutput {
     pub action: bool,
     /// A chamada foi barrada pelo gate de leitura (nao gastou volta nem rede).
     pub blocked: bool,
+    /// A acao foi negada (ou ficou sem aprovador) pelo gate de aprovacao (ADR-025).
+    pub approval_denied: bool,
     /// O texto veio do cache do turno (mesma chamada, mesmo argumento).
     pub cached: bool,
+    /// Diff unificado da escrita/edicao (ADR-025): vai para a janela e para o modelo.
+    pub diff: Option<String>,
 }
 
 impl ToolOutput {
@@ -47,11 +51,19 @@ pub struct ToolContext {
     pub cfg: RexConfig,
     pub fetcher: Arc<dyn Fetcher>,
     pub shell: Arc<dyn ShellRunner>,
+    /// Gate de aprovacao humana (ADR-025). `Gate::off()` = nunca pergunta.
+    pub gate: Arc<crate::gate::Gate>,
 }
 
 impl ToolContext {
     pub fn new(cfg: RexConfig, fetcher: Arc<dyn Fetcher>, shell: Arc<dyn ShellRunner>) -> Self {
-        Self { cfg, fetcher, shell }
+        Self { cfg, fetcher, shell, gate: crate::gate::Gate::off() }
+    }
+
+    /// Liga o gate de aprovacao (a casca injeta o aprovador; CLI pode nao ter nenhum).
+    pub fn with_gate(mut self, gate: Arc<crate::gate::Gate>) -> Self {
+        self.gate = gate;
+        self
     }
 
     pub fn root(&self) -> &Path {

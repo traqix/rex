@@ -102,7 +102,17 @@ Legenda: ✅ feito neste chassi · ⏳ fase seguinte
    `rex sessions [--show ID] [--resume ID]` (ADR-024); 8 unit em `rex_session` + 4 e2e
    (`session_e2e`: retomada, sessão nova isolada, desligado não escreve, cancelamento fecha).
 8. **multi-agente** (`team`/`bus` do Python): handoff via mensagens tipadas.
-9. **Tauri**: diff de arquivos, aprovação de comando destrutivo, tema claro/escuro.
+9. **aprovação humana + diff** ✅ — `rex_tools::guard` (classificação de risco por segmento,
+   aspas descartadas, `rm` recursivo/glob, `git reset --hard`/`clean -f`/`push --force`,
+   `del`/`rmdir`/`Remove-Item`, `format`/`dd`, `shutdown`, DDL, fork bomb; falso positivo
+   aceitável), `rex_tools::gate::Gate` (`REX_APPROVAL=off|destructive|always`, default
+   `Destructive`, sem aprovador não executa e explica), `rex_tools::diff` (unificado próprio,
+   `preview` corta em fronteira de linha) e `rex_service::ApprovalDesk` (bloqueia a thread do
+   turno no `Condvar`, prazo = Deny, `deny_all()` no cancelar). `ToolOutput.diff` +
+   `approval_denied`, `TurnEvent::ApprovalRequested { id, what, summary, detail }`, comando
+   Tauri `respond_approval`, painel `<section id="approval">` com diff e Permitir/Negar
+   (ADR-025); 9 unit em `guard`, 5 em `gate`, 5 em `diff`, 5 em `approval`, 7 e2e em `approval_e2e`.
+   Pendente do item: tema claro/escuro.
 10. **Empacotamento**: `cargo bundle`/`tauri build` para dmg (macOS), msi (Windows), appimage.
 
 ## Riscos e mitigação

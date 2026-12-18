@@ -35,4 +35,7 @@ pub enum TurnEvent {
     },
     /// O turno vai encerrar por teto/cancelamento.
     Stopped { reason: String },
+    /// Uma acao destrutiva espera resposta humana (ADR-025): o turno fica bloqueado
+    /// ate a casca responder (`respond_approval`). `detail` e o diff ou o comando.
+    ApprovalRequested { id: String, what: String, summary: String, detail: String },
 }

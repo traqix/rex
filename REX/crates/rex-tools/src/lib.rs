@@ -5,6 +5,9 @@
 
 pub mod batch;
 pub mod cache;
+pub mod diff;
+pub mod gate;
+pub mod guard;
 pub mod pshell;
 pub mod registry;
 pub mod shell;
@@ -12,6 +15,8 @@ pub mod specs;
 pub mod spill;
 pub mod tools;
 
+pub use gate::Gate;
+pub use guard::{classify, Risk};
 pub use registry::{ToolContext, ToolOutput, ToolRegistry};
 pub use shell::{FakeShell, StdShell};
 pub use specs::{tool_names, tool_specs};

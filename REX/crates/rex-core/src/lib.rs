@@ -13,6 +13,7 @@ pub use config::RexConfig;
 pub use error::{RexError, RexResult};
 pub use message::{Grant, Message, Role, ToolCall};
 pub use ports::{
-    FetchRequest, FetchResponse, Fetcher, LlmClient, LlmRequest, LlmResponse, NoNetworkFetcher,
-    ShellOutput, ShellRunner, ToolSchema, Usage,
+    ApprovalDecision, ApprovalMode, ApprovalRequest, Approver, FetchRequest, FetchResponse,
+    Fetcher, LlmClient, LlmRequest, LlmResponse, NoNetworkFetcher, ShellOutput, ShellRunner,
+    ToolSchema, Usage,
 };

@@ -89,6 +89,12 @@ fn todos_os_eventos() -> Vec<TurnEvent> {
         TurnEvent::Stopped {
             reason: "completed".into(),
         },
+        TurnEvent::ApprovalRequested {
+            id: "ap-1".into(),
+            what: "command".into(),
+            summary: "comando destrutivo: rm recursivo".into(),
+            detail: "rm -rf build".into(),
+        },
     ]
 }
 

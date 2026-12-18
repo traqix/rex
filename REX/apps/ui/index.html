@@ -85,6 +85,26 @@
       button:disabled { opacity: 0.45; cursor: default; }
       .ev { color: var(--dim); font-size: 12px; }
       .ev strong { color: var(--text); }
+      #approval {
+        border-top: 1px solid var(--warn);
+        padding: 10px 14px;
+        background: #241f14;
+      }
+      #approval[hidden] { display: none; }
+      #approval .sum { color: var(--warn); font-size: 13px; }
+      #approval pre {
+        margin: 8px 0;
+        max-height: 180px;
+        overflow: auto;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 8px;
+        font: inherit;
+        font-size: 12px;
+        white-space: pre-wrap;
+      }
+      #approval .row { display: flex; gap: 8px; }
       .stop { color: var(--warn); }
       .answer { color: var(--ok); }
     </style>
@@ -115,6 +135,14 @@
   <div class="kv"><span>âncoras</span><span id="m-comp">-</span></div>
       </aside>
     </main>
+    <section id="approval" hidden>
+      <div class="sum" id="ap-sum"></div>
+      <pre id="ap-detail"></pre>
+      <div class="row">
+        <button id="ap-allow">Permitir</button>
+        <button id="ap-deny">Negar</button>
+      </div>
+    </section>
     <footer>
       <textarea id="query" placeholder="pedido para o REX… (Ctrl+Enter envia)"></textarea>
       <button id="stop" disabled>Parar</button>

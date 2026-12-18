@@ -10,6 +10,8 @@ use rex_core::{LlmClient, RexConfig, RexError, RexResult, ShellRunner};
 use rex_index::{IndexHandle, IndexWatcher};
 use rex_tools::registry::ToolContext;
 
+use crate::approval::ApprovalDesk;
+
 /// Quem fabrica o cliente do modelo para cada turno (a casca injeta o provedor).
 pub trait LlmSource: Send + Sync {
     fn create(&self) -> Box<dyn LlmClient>;
@@ -63,6 +65,8 @@ pub struct TurnService {
     index: Arc<IndexHandle>,
     /// Sessao corrente da janela (ADR-024): `None` ate o primeiro turno.
     session: Arc<Mutex<Option<String>>>,
+    /// Mesa de aprovacao (ADR-025): o turno bloqueia ate a janela responder.
+    approval: Arc<ApprovalDesk>,
 }
 
 impl TurnService {
@@ -80,6 +84,7 @@ impl TurnService {
             running: Arc::new(AtomicBool::new(false)),
             index,
             session: Arc::new(Mutex::new(None)),
+            approval: Arc::new(ApprovalDesk::new()),
         }
     }
 
@@ -174,14 +179,28 @@ impl TurnService {
         }
     }
 
+    /// Mesa de aprovacao (ADR-025). A casca responde com `respond_approval`.
+    pub fn approval(&self) -> Arc<ApprovalDesk> {
+        Arc::clone(&self.approval)
+    }
+
+    /// Resposta da janela a um pedido de aprovacao. `false` = ja nao existia.
+    pub fn respond_approval(&self, id: &str, allow: bool) -> bool {
+        self.approval.respond(id, allow)
+    }
+
     pub fn is_running(&self) -> bool {
         self.running.load(Ordering::SeqCst)
     }
 
     /// Pede parada. Devolve `true` se havia um turno em andamento para parar.
+    ///
+    /// Tambem nega pedidos de aprovacao pendentes (ADR-025): sem isso o turno ficaria
+    /// bloqueado no gate ate o prazo vencer, mesmo com o "parar" acionado.
     pub fn cancel(&self) -> bool {
         let was = self.running.load(Ordering::SeqCst);
         self.cancel.store(true, Ordering::SeqCst);
+        self.approval.deny_all();
         was
     }
 
@@ -217,8 +236,32 @@ impl TurnService {
             })
         };
 
+        // Aviso da mesa de aprovacao (ADR-025): o pedido vira evento no stream do turno,
+        // que e o canal por onde a janela descobre o que esta esperando resposta.
+        {
+            let sink = Arc::clone(&sink);
+            let counter = Arc::clone(&counter);
+            self.approval.set_notify(Arc::new(
+                move |req: &rex_core::ApprovalRequest| {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    if let Ok(mut f) = sink.lock() {
+                        f(&TurnEvent::ApprovalRequested {
+                            id: req.id.clone(),
+                            what: req.kind.clone(),
+                            summary: req.summary.clone(),
+                            detail: req.detail.clone(),
+                        });
+                    }
+                },
+            ));
+        }
+
         let tools =
-            ToolContext::new(self.cfg.clone(), rex_web::default_fetcher(), self.shell.clone());
+            ToolContext::new(self.cfg.clone(), rex_web::default_fetcher(), self.shell.clone())
+                .with_gate(Arc::new(rex_tools::gate::Gate::new(
+                    self.cfg.approval,
+                    Some(Arc::clone(&self.approval) as Arc<dyn rex_core::Approver>),
+                )));
         let mut agent = Agent::new(self.cfg.clone(), self.llm.create(), tools)
             .with_index(Arc::clone(&self.index))
             .with_cancel(Arc::clone(&self.cancel))

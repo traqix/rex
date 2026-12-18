@@ -53,6 +53,13 @@ fn cancel_turn(svc: State<'_, Arc<TurnService>>) -> bool {
     svc.cancel()
 }
 
+/// Resposta da janela a um pedido de aprovacao (ADR-025). `false` = o pedido ja
+/// nao existia (prazo vencido ou turno cancelado) — a UI pode ignorar.
+#[tauri::command]
+fn respond_approval(id: String, allow: bool, svc: State<'_, Arc<TurnService>>) -> bool {
+    svc.respond_approval(&id, allow)
+}
+
 /// Roda um turno fora da thread da interface e transmite o progresso por evento.
 ///
 /// `async` + `spawn_blocking`: a janela continua respondendo enquanto o turno roda
@@ -129,6 +136,7 @@ pub fn run() {
             info,
             index_status,
             cancel_turn,
+            respond_approval,
             run_turn
         ])
         .run(tauri::generate_context!())

@@ -96,3 +96,43 @@ impl Fetcher for NoNetworkFetcher {
         Err(crate::error::RexError::Tool(format!("rede desligada: {}", req.url)))
     }
 }
+
+/// Quando uma ação precisa de aprovação humana (ADR-025).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalMode {
+    /// Nunca pergunta (`REX_APPROVAL=off`).
+    Off,
+    /// Só comando destrutivo (`rm -rf`, `git reset --hard`, `del /s`, …).
+    #[default]
+    Destructive,
+    /// Toda escrita/edição de arquivo e todo comando destrutivo.
+    Always,
+}
+
+/// Pedido de aprovação que chega a quem decide (janela ou dublê de teste).
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct ApprovalRequest {
+    /// Identificador do pedido (`ap-1`, `ap-2`, …) para a casca responder.
+    pub id: String,
+    /// `command` | `write_file` | `edit_file`.
+    pub kind: String,
+    /// Uma linha legível: "comando destrutivo: git reset --hard …".
+    pub summary: String,
+    /// Comando inteiro ou diff unificado do que seria escrito.
+    pub detail: String,
+}
+
+/// Resposta de quem decide.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalDecision {
+    Allow,
+    Deny,
+}
+
+/// Porta de aprovação. Implementação de produção: `rex-service::ApprovalDesk`
+/// (bloqueia a thread do turno até a janela responder); dublê em teste: fixa.
+pub trait Approver: Send + Sync {
+    fn approve(&self, req: &ApprovalRequest) -> ApprovalDecision;
+}
+

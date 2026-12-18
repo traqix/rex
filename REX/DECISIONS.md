@@ -428,3 +428,66 @@ escrita em caminho invalido sem panico); `rex-service/tests/session_e2e.rs` com 
 grava e o seguinte recebe a retomada, sessao nova nao herda, historico desligado nao escreve,
 cancelamento fecha o turno com `cancelled`); `Metrics.resumed_chars` e `TurnReport.session` no
 contrato da janela.
+
+## ADR-025 — Diff de arquivos e aprovacao humana de acao destrutiva (F7.12)
+
+**Problema:** duas lacunas de confianca numa casca que executa comandos e escreve no disco:
+
+1. o modelo escrevia sem que ninguem visse **o que** mudou. O resultado de `write_file` era
+   `escrito x.rs (N chars)` — nem o modelo nem a janela tinham o diff;
+2. um `rm -rf`, um `git reset --hard` ou um `git push --force` rodava direto. Numa janela
+   grafica entregue a um usuario isso e inaceitavel — a decisao de risco nao pode ser do modelo.
+
+**Decisao:** o harness **decide o risco** (local, deterministico) e **pede a resposta humana**
+por uma porta. Tres pecas novas, sem LLM e sem `unsafe`:
+
+1. **`rex_tools::guard` — classificacao de risco.** `classify(cmd) -> Risk::{Safe,
+   Destructive(motivo)}`. Tokeniza em minusculas **descartando o conteudo entre aspas** (`echo
+   "rm -rf /"` nao e um `rm`), separa em segmentos por `&&`/`||`/`;`/`|`/`&` e examina **so o
+   primeiro token** de cada segmento (`echo rm -rf x` nao e destrutivo). Regras: `rm` recursivo
+   ou com glob/`~`; `del`/`erase` `/s`/`/q`/glob; `rmdir`/`rd` `/s`; `Remove-Item` `-Recurse`/
+   `-Force`; `format`/`mkfs`/`dd of=`; `shutdown`/`reboot`; `git reset --hard`, `git clean -f`,
+   `git push --force` (mas **nao** `--force-with-lease`), `git push -f`; `chmod`/`chown`
+   recursivo na raiz; `DROP TABLE`/`TRUNCATE` soltos; fork bomb. Postura: **falso positivo e
+   aceitavel, falso negativo nao e**.
+2. **`rex_tools::gate::Gate` — a ponte politca->decisao.** `ApprovalMode::{Off, Destructive,
+   Always}` (`REX_APPROVAL=off|destructive|always`, default `Destructive`); `check_command(cmd)`
+   consulta o guard e `check_write(tool, path, diff)` pede no modo `Always`. Sem `Approver`
+   conectado a acao **nao roda** e o texto explica ao modelo como permitir. Cada pedido recebe
+   id `ap-N` e vem com `summary` legivel + `detail` (o comando ou o diff).
+3. **`rex_tools::diff` — diff unificado proprio.** `unified(path, before, after, ctx)` com
+   cabecalho `--- a/<path>` / `+++ b/<path>`, hunks `@@ -a,b +c,d @@`, igualdade por linha,
+   e `preview(...)` que corta em `max_chars` numa fronteira de linha (nunca no meio de um
+   `@@`). `write_file`/`edit_file` devolvem `ToolOutput.diff = Some(diff_unificado)` e o texto
+   que vai para o modelo passa a **incluir** esse diff — o modelo enxerga o que acabou de mudar
+   (antes so tinha a contagem de chars).
+4. **`rex_service::approval::ApprovalDesk` — aprovador de producao.** Clonavel, estado atras de
+   `Mutex`: `approve(req)` registra o pedido num `Condvar`, chama o **aviso** (se houver) e
+   **bloqueia a thread do turno** ate `respond(id, allow)` ou o prazo (`APPROVAL_TIMEOUT`).
+   Prazo vencido ou pedido abandonado = **Deny** (nunca Allow por omissao). `deny_all()` derruba
+   todos os pendentes — o `TurnService::cancel()` chama isso, entao "parar" tambem solta o
+   gate e nao espera o prazo. `set_timeout`/`set_notify` sao configuraveis (testes usam prazo
+   zero = "ninguem responde").
+5. **Ligacao no turno e na janela.** `TurnEvent::ApprovalRequested { id, what, summary, detail }`
+   (campo `what` porque `kind` ja e o discriminante da tag) e emitido pelo aviso da mesa;
+   `TurnService::respond_approval(id, allow)` e o comando Tauri `respond_approval`; o agente
+   passa a receber o `Gate` no `ToolContext` (`with_gate`). Acao barrada volta com
+   `approval_denied = true`, `action = false` (nao mudou o disco: **nao** conta para a maratona
+   de leitura) e o texto `APROVACAO NEGADA pelo usuario: ...` / `APROVACAO NECESSARIA e nenhum
+   aprovador esta conectado: ...` — o modelo sabe que a acao nao aconteceu e por que.
+   `batch` propaga `approval_denied` e concatena os diffs das escritas.
+   No front, `index.html` ganhou `<section id="approval">` (resumo + `<pre>` do diff/comando +
+   botao Permitir/Negar) e o `main.js` mostra `APROVAÇÃO PEDIDA: <summary>` no stream; o
+   `contract_ui.rs` cobre a variante nova (senão o switch do JS ficaria sem case).
+
+**Custo:** zero no caminho comum — o guard so roda quando `run_command`/`write_file`/`edit_file`
+e um comando destrutivo/escrita em modo `Always` bloqueia de proposito (e por tempo limitado).
+O diff e O(linhas) e so existe nas escritas.
+
+**Consequencia:** 9 unit em `rex_tools::guard`, 5 em `rex_tools::gate`, 5 em `rex_tools::diff`,
+5 em `rex_service::approval`, `REX_APPROVAL` em `RexConfig`, e
+`rex-service/tests/approval_e2e.rs` com **7 e2e**: ninguem responde no prazo (equivalente a
+"sem janela") e o comando nao roda com o modelo informado; `Allow` executa; `Deny` nao
+executa; `always` pede escrita com o diff; `write`/`edit` devolvem o diff ao modelo; `off`
+desliga tudo; cancelar nega os pendentes em vez de esperar o prazo. Total do workspace
+depois desta fase: **237 testes, 0 falhas, exit 0**.
