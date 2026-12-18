@@ -381,3 +381,50 @@ testado e ativo para sintaxe invalida.
 `rex-index` depende de `rustpython-parser`/`rustpython-ast`; 9 unit em `rex_index::pyast` +
 4 unit de refs por AST em `rex_index::ast`; `ast_e2e` ganhou o caso Python (AST marca, `class`
 e metodos saem certos).
+
+## ADR-024 — Historico e sessoes em `.rex/sessions/<id>.jsonl` (F7.11)
+
+**Problema:** cada turno era **isolado**. Tres consequencias praticas: (a) a janela nao
+relembrava o pedido anterior — o usuario repetia contexto e o modelo gastava voltas
+redescobrindo o que ja tinha sido feito; (b) nao havia **auditoria**: depois do turno, o que
+foi lido, escrito e por que parou desaparecia com o processo; (c) um turno interrompido por teto
+ou cancelamento nao deixava rastro nenhum.
+
+**Decisao:** um arquivo **append-only** por sessao, uma linha JSON por evento, com `kind` como
+discriminante — mesma forma dos `TurnEvent` que a janela ja consome, e mesma regra de ouro dos
+caches do chassi (ADR-016/018): **escrita e otimizacao, nunca correcao**.
+
+1. **`rex-session` (crate novo, sem dependencia de rede/shell).** `Line`: `Header{version,id,
+   created_ms,workspace,model}`, `Turn{n}`, `User{text}`, `Tool{round,name,target,chars,blocked,
+   action}`, `Answer{text}`, `Stop{reason,rounds,tokens}`. `Session::open` cria o `Header` quando
+   o arquivo nao existe e **renumera do disco** (`max(Turn)+1`) — duas alcas da mesma sessao (a
+   casca e o agente) nao colidem; `begin_turn`, `tool`, `end_turn`.
+2. **Retomada e resumo, nao replay.** `resume_text(path, turns, max_chars)` devolve os ultimos
+   `turns` turnos **fechados** (os que tem `Stop`) em ordem cronologica: pedido, resposta, parada,
+   voltas, tokens e os arquivos tocados. **Resultado de ferramenta nao volta**: o disco mudou
+   desde entao e o harness rele do disco, nao do log (mesma logica do ADR-021). O bloco entra no
+   prompt como `=== HISTORICO DA SESSAO (turnos anteriores, resumo) ===` e o tamanho que ocupou
+   fica em `Metrics.resumed_chars`.
+3. **O fechamento e garantido por wrapper.** `Agent::run_turn` virou `begin_turn` -> `run_loop`
+   -> `end_turn`, entao **toda** saida (conclusao, teto, erro do modelo, cancelamento) grava
+   `Answer`+`Stop`; o `run_loop` anterior ficou intacto. Falha de escrita e ignorada.
+4. **Uma sessao por janela.** `TurnService` guarda o id corrente (`session_id`, `new_session`),
+   `session_for_turn` abre a corrente ou a mais recente do workspace e injeta no agente.
+   `TurnReport.session` devolve o id que a janela mostra; `sessions_enabled=false`
+   (`REX_SESSIONS=off`) desliga tudo e devolve `None`.
+5. **`.rex/sessions` ja esta em `SKIP_DIRS`** do indice e no `.gitignore` (`**/.rex/`) — o
+   historico nao entra no proprio indice nem na contagem de arquivos.
+6. **CLI**: `rex turn --session new|ID` (sem flag continua a mais recente), e
+   `rex sessions [--show ID] [--resume ID]` lista (mais recente primeiro) e imprime o historico
+   em texto.
+
+**Custo:** um `writeln!` append por evento (abertura+fechamento por linha, ~4 linhas por volta) e
+a leitura do `.jsonl` no inicio do turno para montar o resumo. Aceitavel: o arquivo e local,
+sequencial e linear no numero de turnos — e so e lido quando a sessao e retomada.
+
+**Consequencia:** `REX/crates/rex-session` com 8 unit (round-trip, renumeracao, retomada so de
+turnos fechados, `list`/`latest`, JSONL corrompido tolerado, `clip` em fronteira de char,
+escrita em caminho invalido sem panico); `rex-service/tests/session_e2e.rs` com 4 e2e (turno
+grava e o seguinte recebe a retomada, sessao nova nao herda, historico desligado nao escreve,
+cancelamento fecha o turno com `cancelled`); `Metrics.resumed_chars` e `TurnReport.session` no
+contrato da janela.

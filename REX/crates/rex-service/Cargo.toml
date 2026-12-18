@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 rex-core.workspace = true
+rex-session.workspace = true
 rex-budget.workspace = true
 rex-index.workspace = true
 rex-web.workspace = true

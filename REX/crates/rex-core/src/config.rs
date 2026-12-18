@@ -50,6 +50,13 @@ pub struct RexConfig {
     pub allow_private_hosts: bool,
     pub model: String,
     pub max_output_tokens: Option<u32>,
+    /// Grava o historico de sessoes em `.rex/sessions/<id>.jsonl` (ADR-024).
+    /// `REX_SESSIONS=off` desliga (auditoria e retomada).
+    pub sessions_enabled: bool,
+    /// Turnos anteriores que entram na retomada da sessao.
+    pub session_resume_turns: usize,
+    /// Orcamento de caracteres do bloco de retomada.
+    pub session_resume_chars: usize,
 }
 
 impl Default for RexConfig {
@@ -80,6 +87,9 @@ impl Default for RexConfig {
             allow_private_hosts: false,
             model: "openrouter/auto".to_string(),
             max_output_tokens: None,
+            sessions_enabled: true,
+            session_resume_turns: 3,
+            session_resume_chars: 1_200,
         }
     }
 }
@@ -133,6 +143,15 @@ impl RexConfig {
         }
         if let Some(v) = env_bool("REX_ALLOW_PRIVATE_HOSTS") {
             self.allow_private_hosts = v;
+        }
+        if let Some(v) = env_bool("REX_SESSIONS") {
+            self.sessions_enabled = v;
+        }
+        if let Some(v) = env_parse::<usize>("REX_SESSION_TURNS") {
+            self.session_resume_turns = v;
+        }
+        if let Some(v) = env_parse::<usize>("REX_SESSION_CHARS") {
+            self.session_resume_chars = v;
         }
         if let Ok(v) = std::env::var("REX_MODEL") {
             if !v.trim().is_empty() {

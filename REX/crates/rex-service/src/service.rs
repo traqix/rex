@@ -47,6 +47,8 @@ pub struct TurnReport {
     pub metrics: Metrics,
     /// Quantos eventos foram emitidos no stream (prova de que a UI recebeu progresso).
     pub events: usize,
+    /// Sessao onde este turno foi gravado (`None` = historico desligado, ADR-024).
+    pub session: Option<String>,
 }
 
 /// Toda a API da casca grafica. Clonavel: cada clone compartilha o mesmo estado.
@@ -59,6 +61,8 @@ pub struct TurnService {
     running: Arc<AtomicBool>,
     /// Indice vivo do workspace (ADR-018): um so por servico, compartilhado pelos turnos.
     index: Arc<IndexHandle>,
+    /// Sessao corrente da janela (ADR-024): `None` ate o primeiro turno.
+    session: Arc<Mutex<Option<String>>>,
 }
 
 impl TurnService {
@@ -75,7 +79,48 @@ impl TurnService {
             cancel: Arc::new(AtomicBool::new(false)),
             running: Arc::new(AtomicBool::new(false)),
             index,
+            session: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// Sessao corrente (a que recebe os turnos desta janela).
+    pub fn session_id(&self) -> Option<String> {
+        self.session.lock().ok().and_then(|g| g.clone())
+    }
+
+    /// Abre uma sessao nova: os proximos turnos vao para outro arquivo e a retomada
+    /// comeca vazia.
+    pub fn new_session(&self, id: Option<&str>) -> Option<String> {
+        let id = id.map(|s| s.to_string()).unwrap_or_else(rex_session::new_id);
+        if let Ok(mut g) = self.session.lock() {
+            *g = Some(id.clone());
+        }
+        Some(id)
+    }
+
+    /// Sessao a usar neste turno: abre a corrente (ou a mais recente do workspace)
+    /// quando o historico esta ligado. Falha de disco = `None` (o turno roda sem log).
+    fn session_for_turn(&self) -> Option<rex_session::Session> {
+        if !self.cfg.sessions_enabled {
+            return None;
+        }
+        let root = &self.cfg.workspace;
+        let id = self
+            .session
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .or_else(|| rex_session::latest(root))
+            .unwrap_or_else(rex_session::new_id);
+        if let Ok(mut g) = self.session.lock() {
+            *g = Some(id.clone());
+        }
+        Some(rex_session::Session::open(
+            root,
+            &id,
+            &root.display().to_string(),
+            &self.cfg.model,
+        ))
     }
 
     /// Indice vivo do servico (a casca pode ligar o vigia: `index_handle().start_watch(..)`).
@@ -178,12 +223,18 @@ impl TurnService {
             .with_index(Arc::clone(&self.index))
             .with_cancel(Arc::clone(&self.cancel))
             .with_observer(observer);
+        // Historico (ADR-024): uma sessao por janela; `Session::open` renumera do disco.
+        let session = self.session_for_turn();
+        if let Some(s) = &session {
+            agent = agent.with_session(s.clone());
+        }
         let outcome = agent.run_turn(query)?;
         Ok(TurnReport {
             answer: outcome.answer,
             stop: outcome.stop,
             metrics: outcome.metrics,
             events: counter.load(Ordering::SeqCst),
+            session: session.map(|s| s.id().to_string()),
         })
     }
 

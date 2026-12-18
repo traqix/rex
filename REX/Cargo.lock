@@ -741,6 +741,7 @@ dependencies = [
  "rex-core",
  "rex-index",
  "rex-readstate",
+ "rex-session",
  "rex-tools",
  "rex-web",
  "serde",
@@ -766,6 +767,7 @@ dependencies = [
  "rex-index",
  "rex-llm",
  "rex-readstate",
+ "rex-session",
  "rex-tools",
  "rex-web",
  "serde_json",
@@ -820,8 +822,17 @@ dependencies = [
  "rex-core",
  "rex-index",
  "rex-llm",
+ "rex-session",
  "rex-tools",
  "rex-web",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "rex-session"
+version = "0.1.0"
+dependencies = [
  "serde",
  "serde_json",
 ]

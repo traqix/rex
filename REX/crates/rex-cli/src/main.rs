@@ -38,6 +38,7 @@ fn run(args: &[String]) -> i32 {
         "plan" => cmd_plan(rest),
         "web" => cmd_web(rest),
         "turn" => cmd_turn(rest),
+        "sessions" => cmd_sessions(rest),
         "help" | "--help" | "-h" => {
             print_help();
             0
@@ -58,7 +59,8 @@ fn print_help() {
            rex index   [--root DIR] [--outline NOME]\n  \
            rex plan    \"pedido\" [--root DIR]\n  \
            rex web     URL [--max-chars N] [--focus TERMO]\n  \
-           rex turn    \"pedido\" [--root DIR]   (precisa de REX_API_KEY)"
+           rex turn    \"pedido\" [--root DIR] [--session ID|new]   (precisa de REX_API_KEY)\n  \
+           rex sessions [--root DIR] [--show ID] [--resume ID]"
     );
 }
 
@@ -289,7 +291,9 @@ fn cmd_selftest() -> i32 {
     };
     let _ = prompt_sizes;
 
-    let mut agent = Agent::new(cfg, Box::new(llm), tools);
+    let sess = rex_session::Session::create(&root, &root.display().to_string(), "selftest");
+    println!("sessao: {}", sess.id());
+    let mut agent = Agent::new(cfg, Box::new(llm), tools).with_session(sess);
     let outcome = match agent.run_turn("leia Cargo.toml e rode os testes") {
         Ok(o) => o,
         Err(e) => {
@@ -311,13 +315,45 @@ fn cmd_selftest() -> i32 {
 fn cmd_turn(args: &[String]) -> i32 {
     let cfg = config(args);
     let Some(query) = positional(args) else {
-        eprintln!("uso: rex turn \"pedido\" [--root DIR]");
+        eprintln!("uso: rex turn \"pedido\" [--root DIR] [--session ID|new]");
         return 2;
     };
     let client: Box<dyn LlmClient> = Box::new(OpenRouterClient::from_env());
     let tools =
         ToolContext::new(cfg.clone(), rex_web::default_fetcher(), rex_tools::default_shell(&cfg));
-    let mut agent = Agent::new(cfg, client, tools);
+    let mut agent = Agent::new(cfg.clone(), client, tools);
+
+    // Historico (ADR-024): `--session new` abre uma nova; `--session ID` retoma; sem flag,
+    // continua a sessao mais recente do workspace (ou cria a primeira).
+    let session = match flag(args, "--session").as_deref() {
+        Some("new") => Some(rex_session::Session::create(
+            &cfg.workspace,
+            &cfg.workspace.display().to_string(),
+            &cfg.model,
+        )),
+        Some(id) => Some(rex_session::Session::open(
+            &cfg.workspace,
+            id,
+            &cfg.workspace.display().to_string(),
+            &cfg.model,
+        )),
+        None => {
+            let id = rex_session::latest(&cfg.workspace).unwrap_or_else(rex_session::new_id);
+            Some(rex_session::Session::open(
+                &cfg.workspace,
+                &id,
+                &cfg.workspace.display().to_string(),
+                &cfg.model,
+            ))
+        }
+    };
+    let sid = session.as_ref().map(|s| s.id().to_string());
+    if let Some(id) = &sid {
+        eprintln!("sessao={id}");
+    }
+    if let Some(s) = session {
+        agent = agent.with_session(s);
+    }
     match agent.run_turn(&query) {
         Ok(outcome) => {
             println!("{}", outcome.answer);
@@ -336,6 +372,65 @@ fn cmd_turn(args: &[String]) -> i32 {
             1
         }
     }
+}
+
+/// `rex sessions` - lista, mostra ou imprime a retomada de uma sessao (ADR-024).
+fn cmd_sessions(args: &[String]) -> i32 {
+    let cfg = config(args);
+    let root = &cfg.workspace;
+    if let Some(id) = flag(args, "--show") {
+        let path = rex_session::Session::path_of(root, &id);
+        if !path.exists() {
+            eprintln!("sessao nao encontrada: {id}");
+            return 1;
+        }
+        for line in rex_session::read(&path) {
+            match line {
+                rex_session::Line::Turn { n } => println!("--- turno {n} ---"),
+                rex_session::Line::User { text } => println!("  pedido: {text}"),
+                rex_session::Line::Tool { round, name, target, chars, blocked, action } => println!(
+                    "  [volta {round}] {name}{} {chars} chars{}{}",
+                    target.map(|t| format!(" -> {t}")).unwrap_or_default(),
+                    if blocked { " (bloqueada)" } else { "" },
+                    if action { " (acao)" } else { "" }
+                ),
+                rex_session::Line::Answer { text } => println!("  resposta: {text}"),
+                rex_session::Line::Stop { reason, rounds, tokens } => {
+                    println!("  parada: {reason} · {rounds} volta(s) · {tokens} tokens")
+                }
+                rex_session::Line::Header { version, id, workspace, model, .. } => println!(
+                    "cabecalho v{version} id={id} workspace={workspace} modelo={model}"
+                ),
+            }
+        }
+        return 0;
+    }
+    if let Some(id) = flag(args, "--resume") {
+        let path = rex_session::Session::path_of(root, &id);
+        let text = rex_session::resume_text(
+            &path,
+            cfg.session_resume_turns,
+            cfg.session_resume_chars,
+        );
+        if text.is_empty() {
+            println!("{id}: nada para retomar (sem turno fechado)");
+            return 0;
+        }
+        println!("{text}");
+        return 0;
+    }
+    let list = rex_session::list(root);
+    if list.is_empty() {
+        println!("nenhuma sessao em {}", rex_session::Session::dir(root).display());
+        return 0;
+    }
+    for s in &list {
+        println!(
+            "{} · {} turno(s) · {} bytes · {} · {}",
+            s.id, s.turns, s.bytes, s.last_stop, s.last_query
+        );
+    }
+    0
 }
 
 /// Nao usado em producao: mantido para o compilador nao reclamar de import.

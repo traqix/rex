@@ -149,6 +149,7 @@ fn relatorio_do_turno_tem_os_campos_que_a_janela_mostra() {
         stop: StopReason::Completed,
         metrics: Metrics::default(),
         events: 3,
+        session: Some("1750000000000-1".into()),
     };
     let json = serde_json::to_value(&report).expect("report serializa");
     let chaves: BTreeSet<&str> = json.as_object().unwrap().keys().map(|s| s.as_str()).collect();

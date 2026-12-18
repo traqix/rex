@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
   "crates/rex-core",
+  "crates/rex-session",
   "crates/rex-budget",
   "crates/rex-readstate",
   "crates/rex-index",
@@ -37,6 +38,7 @@ rustpython-parser = { version = "0.4", features = ["location"] }
 rustpython-ast = { version = "0.4", features = ["visitor"] }
 
 rex-core = { path = "crates/rex-core" }
+rex-session = { path = "crates/rex-session" }
 rex-budget = { path = "crates/rex-budget" }
 rex-readstate = { path = "crates/rex-readstate" }
 rex-index = { path = "crates/rex-index" }

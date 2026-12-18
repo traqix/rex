@@ -48,6 +48,8 @@ pub struct Metrics {
     pub index_parsed: usize,
     /// Arquivos-fonte reaproveitados do cache do indice (nao voltaram ao disco).
     pub index_reused: usize,
+    /// Caracteres do bloco de retomada da sessao que entraram no prompt (ADR-024).
+    pub resumed_chars: usize,
 }
 
 /// Como o turno terminou.
@@ -70,11 +72,13 @@ pub struct Agent {
     pub cancel: Option<Arc<AtomicBool>>,
     /// Observador de progresso. `None` = custo zero.
     pub observer: Option<Arc<dyn Fn(&TurnEvent) + Send + Sync>>,
+    /// Historico persistente da sessao (ADR-024). `None` = nada vai para o disco.
+    pub session: Option<rex_session::Session>,
 }
 
 impl Agent {
     pub fn new(cfg: RexConfig, llm: Box<dyn LlmClient>, tools: ToolContext) -> Self {
-        Self { cfg, llm, tools, index: None, cancel: None, observer: None }
+        Self { cfg, llm, tools, index: None, cancel: None, observer: None, session: None }
     }
 
     /// Liga o indice vivo: a antecipacao le o indice ja indexado e so re-parseia o
@@ -96,6 +100,12 @@ impl Agent {
         self
     }
 
+    /// Liga o historico da sessao (ADR-024): pedido, ferramentas e parada vao para o `.jsonl`.
+    pub fn with_session(mut self, session: rex_session::Session) -> Self {
+        self.session = Some(session);
+        self
+    }
+
     fn emit(&self, event: TurnEvent) {
         if let Some(observer) = &self.observer {
             observer(&event);
@@ -108,7 +118,23 @@ impl Agent {
 
     /// Roda um turno completo para `query`. Erros de teto voltam como `TurnOutcome`
     /// (nao como `Err`): o turno termina, o processo nao.
+    ///
+    /// Envolve `run_loop` para que o fechamento do turno no historico (ADR-024)
+    /// aconteca em **toda** saida — conclusao, teto, erro do modelo ou cancelamento.
+    /// Falha de escrita no `.jsonl` e ignorada: historico e auditoria, nunca correcao.
     pub fn run_turn(&mut self, query: &str) -> RexResult<TurnOutcome> {
+        if let Some(s) = &mut self.session {
+            let _ = s.begin_turn(query);
+        }
+        let outcome = self.run_loop(query);
+        if let (Ok(o), Some(s)) = (&outcome, self.session.as_ref()) {
+            let tokens = o.metrics.prompt_tokens + o.metrics.completion_tokens;
+            let _ = s.end_turn(&o.answer, o.stop.as_str(), o.metrics.rounds, tokens);
+        }
+        outcome
+    }
+
+    fn run_loop(&mut self, query: &str) -> RexResult<TurnOutcome> {
         let mut metrics = Metrics::default();
         let limits = Limits::from_config(&self.cfg);
         let mut meter = BudgetMeter::new();
@@ -132,6 +158,20 @@ impl Agent {
         metrics.action_target = ant.action_target.clone();
 
         let mut system = system_prompt(&self.cfg);
+        // Retomada da sessao (ADR-024): resumo dos turnos anteriores ja fechados.
+        // Turno em aberto nao entra (o `Stop` dele ainda nao existe).
+        if let Some(s) = &self.session {
+            let resume = rex_session::resume_text(
+                s.path(),
+                self.cfg.session_resume_turns,
+                self.cfg.session_resume_chars,
+            );
+            if !resume.is_empty() {
+                metrics.resumed_chars = resume.chars().count();
+                system.push_str("\n\n=== HISTORICO DA SESSAO (turnos anteriores, resumo) ===\n");
+                system.push_str(&resume);
+            }
+        }
         if !ant.is_empty() {
             system.push_str("\n\n=== CONTEXTO ANTECIPADO (indice local + web, sem LLM) ===\n");
             system.push_str(&ant.text);
@@ -234,6 +274,18 @@ impl Agent {
                     args_chars: call.args.to_string().len(),
                 });
                 let out = self.run_cached(call, &cov, &mut cache, &mut metrics);
+                if let Some(s) = &self.session {
+                    // Auditoria (ADR-024): a chamada e o arquivo-alvo vao para o .jsonl.
+                    let target = call.args.get("path").and_then(|v| v.as_str());
+                    let _ = s.tool(
+                        meter.rounds,
+                        &call.name,
+                        target,
+                        out.content.chars().count(),
+                        out.blocked,
+                        out.action,
+                    );
+                }
                 if out.action {
                     // O disco mudou: resultado cacheado de disco pode estar velho.
                     cache.clear();

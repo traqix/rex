@@ -90,7 +90,17 @@ Legenda: ✅ feito neste chassi · ⏳ fase seguinte
    não faz parse; cache v4 (ADR-023); 9 unit em `rex_index::pyast` + 4 unit de refs por
    AST em `rex_index::ast`.
    Pendente: JS/TS (`tree-sitter-typescript`).
-7. **histórico e sessões** em `.rex/sessions/<id>.jsonl` (retomada + auditoria).
+7. **histórico e sessões** ✅ — crate `rex-session` (`.rex/sessions/<id>.jsonl`
+   append-only, `kind` por linha: `Header`/`Turn`/`User`/`Tool`/`Answer`/`Stop`; numeração
+   `max(Turn)+1` recalculada do disco); **retomada é resumo, não replay** — os últimos N turnos
+   fechados (pedido, resposta, parada, voltas, tokens, arquivos) entram no prompt em
+   `=== HISTORICO DA SESSAO ===`, resultado de ferramenta **não** volta (o disco mudou);
+   `Agent::run_turn` virou wrapper (`begin_turn` → `run_loop` → `end_turn`) para fechar o turno
+   em **toda** saída (teto, erro, cancelamento); `TurnService` mantém a sessão da janela
+   (`session_id`/`new_session`), `TurnReport.session`, `Metrics.resumed_chars`,
+   `REX_SESSIONS=off` desliga; CLI `rex turn --session new|ID` e
+   `rex sessions [--show ID] [--resume ID]` (ADR-024); 8 unit em `rex_session` + 4 e2e
+   (`session_e2e`: retomada, sessão nova isolada, desligado não escreve, cancelamento fecha).
 8. **multi-agente** (`team`/`bus` do Python): handoff via mensagens tipadas.
 9. **Tauri**: diff de arquivos, aprovação de comando destrutivo, tema claro/escuro.
 10. **Empacotamento**: `cargo bundle`/`tauri build` para dmg (macOS), msi (Windows), appimage.

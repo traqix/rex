@@ -21,6 +21,19 @@ pub enum StopReason {
 }
 
 impl StopReason {
+    /// Texto estavel (o mesmo do `serde`, snake_case) — vai para o `.jsonl` da sessao.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            StopReason::Completed => "completed",
+            StopReason::TurnCeiling => "turn_ceiling",
+            StopReason::MaxTurns => "max_turns",
+            StopReason::Stagnation => "stagnation",
+            StopReason::ReadMarathon => "read_marathon",
+            StopReason::LlmError => "llm_error",
+            StopReason::Cancelled => "cancelled",
+        }
+    }
+
     pub fn message(&self) -> &'static str {
         match self {
             StopReason::Completed => "turno concluido pelo modelo",

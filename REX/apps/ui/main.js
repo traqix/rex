@@ -80,7 +80,7 @@ async function send() {
     const report = await invoke("run_turn", { query });
     showMetrics(report.metrics);
     line(report.answer, "answer");
-    line(`parada: ${report.stop} · ${report.events} eventos`, "stop");
+    line(`parada: ${report.stop} · ${report.events} eventos · sessao ${report.session ?? "-"}`, "stop");
   } catch (e) {
     line(`falhou: ${e}`, "stop");
   } finally {
