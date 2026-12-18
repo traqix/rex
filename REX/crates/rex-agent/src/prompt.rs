@@ -15,6 +15,9 @@ pub fn system_prompt(cfg: &RexConfig) -> String {
          `depends_on: [id]` dentro do mesmo `batch` em vez de gastar outra volta.\n\
          - Nao releia o que ja esta visivel: o prefixo LEITURA BLOQUEADA avisa que a faixa \
          ja foi entregue.\n\
+         - Resultado compactado nao perde a pista: o stub traz `nome(args)` e as linhas-ancora \
+         (erro, `arquivo:linha`, `exit=`). Repita a chamada com os MESMOS argumentos se precisar \
+         do texto inteiro.\n\
          - Saida grande vem resumida (cabeca + cauda) com o caminho do arquivo bruto.\n\
          - INTERNET: use `web_fetch`; nunca `run_command` com curl/Invoke-WebRequest.\n\n",
     );

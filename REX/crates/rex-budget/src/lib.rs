@@ -8,6 +8,8 @@
 
 pub mod compaction;
 pub mod meter;
+/// F7.8 (ADR-021): resumo deterministico do resultado compactado.
+pub mod summary;
 
-pub use compaction::{compact_history, live_tool_results};
+pub use compaction::{compact_history, live_tool_results, Compaction};
 pub use meter::{BudgetMeter, Limits, StopReason};

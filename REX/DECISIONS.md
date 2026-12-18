@@ -222,3 +222,88 @@ varredura que o vigia já fez — `index_parsed == 0`; vigia morre quando o últ
 **Custo aceito:** uma dependência nova (`notify`), que traz `inotify`/`kqueue`/`ReadDirectoryChangesW`
 por baixo. Para um chassi de harness code é troca justa: o vigia é o componente que fica ligado o
 dia todo.
+
+## ADR-020 — Grafo de referências: quem usa quem (F7.7)
+
+**Problema:** o índice sabia **onde** cada símbolo está declarado, não **quem o usa**. Pergunta
+corriqueira numa edição — "mudei `retry_after`, o que quebra?" — só era respondida se o modelo
+gastasse voltas procurando o nome do símbolo com `search_text` em todo o projeto, e ainda assim
+sem saber a distância (usuário direto ou usuário de usuário). O `ContextPlanner` entregava outline e
+trechos, nunca impacto.
+
+**Decisão:** extrair referências no **mesmo passe** do parsing (o conteúdo do arquivo já está em
+memória — custo marginal zero) e montar o grafo em memória.
+
+1. **Tokenizador léxico com strings e comentários fora** (`tokens`): sem isso, `"fire"` dentro de uma
+   string ou `// fire` num comentário virariam "uso de `fire`". Cobre `//`, `#` (Python) e `/* */`,
+   e ainda pula literais Rust `'a` (tempo de vida ≠ literal).
+2. **Referência ≠ declaração**: só conta se o identificador for **chamada** (`nome(`) ou
+   **qualificado** (`.nome`, `::nome`, `->nome`), e o identificador imediatamente depois de palavra
+   declarativa (`fn`, `def`, `struct`, `class`, `impl`, `let`, `const`, `type`, …) é descartado. `fn
+   foo` declara; `foo()` usa.
+3. **Fronteira de identificador**, não substring: `retry_after` não casa com `retry`. Palavras-chave
+   (`if`, `return`, `self`, `match`, …) nunca viram referência; `new` **não** está na lista — é nome
+   de função legítimo (`Foo::new()` precisa contar).
+4. **O grafo ignora referência a nome desconhecido**: só entra o que o índice declara. Isso é o que
+   mantém o grafo honesto (sem falso impacto de `println!`/`Vec`).
+5. **A própria linha da declaração não é uso** (salvo quando é chamada — `fn` com mesmo nome em
+   outro arquivo).
+6. **Cache em disco vira v2**: `CachedFile.refs` viaja junto com `symbols`; o que passa na prova de
+   `mtime`+tamanho não é re-tokenizado. `CACHE_VERSION` subiu, então cache v1 é descartado e refeito
+   uma vez.
+7. **`Impact` é o produto**: `impact(symbol, depth) -> { arquivos (path+depth), símbolos, max_depth }`.
+   Nível 1 = quem referencia direto; nível 2 = quem usa esses; e assim por diante (DFS com
+   `visited`, resistente a ciclo).
+
+**Consequência:** `rex-index` ganhou `refs.rs` (`extract_refs`, `FileRef`, `RefGraph`, `Site`, `Decl`,
+`Impact`, `ImpactFile`, `DEFAULT_IMPACT_DEPTH = 2`); `IndexedFile` carrega `refs` e `BuildStats`
+conta `refs`; `ContextPlanner` monta a seção `IMPACTO (quem usa o que foi pedido)` com `path (nível N)`
+quando o pedido nomeia um símbolo — isso viaja em `messages[0]`, sem gastar volta; `Metrics` ganhou
+`anticipated_refs`; `rex index --refs NOME` lista quem referencia e `--impact NOME [--depth N]`
+imprime arquivos, símbolos e profundidade. 8 unit em `rex_index::refs` + 3 e2e (`impact_e2e`:
+pedido que nomeia símbolo chega com quem o usa; o impacto entra antes da 1ª volta com
+`tool_calls == 0`; depois de editar com o vigia ligado o turno seguinte já reflete o novo grafo).
+
+**Nota honesta:** é análise **lexical**, não resolução de nomes. Dois símbolos homônimos em crates
+diferentes produzem impacto somado (falso positivo). Resolver isso exige AST real com tipos — o item
+6 do backlog. Preferi o falso positivo ao falso negativo: quem lê o bloco sabe que é "provável".
+
+## ADR-021 — Compactação por resumo: a pista sobrevive ao stub (F7.8)
+
+**Problema:** ao cruzar o gatilho de compactação, o resultado de ferramenta virava
+`[resultado antigo omitido]` — texto **inteiro** perdido. O modelo então (a) não sabia qual chamada
+produziu aquilo, (b) não sabia que a saída trazia `error[E0308]` ou `src/x.rs:12`, e (c) a ação
+seguinte previsível era **chamar a mesma ferramenta de novo** — pagando uma volta inteira para
+recuperar o que já tinha em mãos. É a raiz medida do "loop caro" (ADR-006/016).
+
+**Decisão:** o stub passa a carregar um **resumo determinístico** do resultado, extraído por regra
+léxica (zero LLM, zero custo):
+
+1. **Linhas-âncora** (`rex_budget::summary::anchors`), até `MAX_ANCHORS = 6`, cortadas em 160 chars:
+   assinaturas de erro (`error[`, `panicked at`, `FAILED`, `test result:`, `Traceback`, `warning:`…),
+   localizações `arquivo:linha` (`-- > a.rs:9:3` e o `a.rs:9: texto` da busca), `exit=` do shell,
+   `[web_fetch]`, `[busca truncada`, `[cortado em`, e por fim a **primeira linha** (identidade do
+   resultado). Ordem de prioridade: erro → localização → resto; sem repetição.
+2. **Resumo da chamada** (`summary::digest`): `nome(path="src/x.rs", limit=40)` — o `nome` vem da
+   mensagem `assistant` (`index_calls`), os argumentos saem em ordem **canônica** (`serde_json::Value`
+   guarda objeto em `BTreeMap`), então dois argumentos iguais dão o mesmo resumo.
+3. **Guarda contra falso positivo**: `has_location` exige `/`, `.` ou `\` à esquerda do `:`, então
+   `2024-05-01 12:30:00` e `   42 | fn foo()` **não** viram âncora — só `crates/x/src/lib.rs:1: …`.
+4. **O stub diz o que fazer**: `Chame a mesma ferramenta com os mesmos argumentos se precisar do
+   texto inteiro.` — e o cache (ADR-016) não devolve esse texto, e o gate de cobertura também não
+   (a cobertura é reconstruída após esticar, `live_coverage`): o modelo tem o número da faixa e o
+   digest para decidir se vale reabrir.
+
+**Consequência:** `rex-budget` ganhou `summary.rs` (e a dependência `serde_json`) e
+`compaction.rs` muda `Compaction` de `{ dropped }` para `{ dropped, anchor_lines }`; `compact_history`
+usa o nome+args da chamada; `BudgetMeter::count_compaction(n, anchor_lines)` e `Metrics` ganharam
+`compacted_anchors`; `TurnEvent::Compacted` carrega `anchors`, e o painel mostra
+`compactação: N resultado(s) estigado(s), M linha(s)-âncora preservada(s)` + `m.compacted_anchors`.
+8 unit em `rex_budget::summary` (erro de compilador, `arquivo:linha` de busca, horário não é âncora,
+código-fonte sem erro, digest canônico, limite, stub com/sem âncora) + 4 unit em `compaction` +
+3 e2e (`compaction_e2e`: o stub chega ao prompt com digest e âncora; `exit=1` sobrevive; sem âncora
+o stub diz isso explicitamente).
+
+**Custo aceito:** o stub cresce de ~1 linha para ~9 — mas só **para os estigados**, e a alternativa
+era reabrir a ferramenta (custa uma volta inteira de prompt). O ganho é o ponto: compactar deixa de
+ser perda de informação.

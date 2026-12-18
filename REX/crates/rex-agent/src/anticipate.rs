@@ -25,6 +25,8 @@ pub struct Anticipation {
     pub action_steps: Vec<String>,
     /// Arquivo-alvo resolvido pelo plano de acao.
     pub action_target: Option<String>,
+    /// Arquivos afetados pelo impacto calculado no plano do indice (ADR-020).
+    pub impact_refs: usize,
     pub chars: usize,
 }
 
@@ -77,6 +79,7 @@ pub fn anticipate(index: &Index, cfg: &RexConfig, query: &str) -> Anticipation {
         out.action_target = action.target.clone();
     }
 
+    out.impact_refs = plan.impact_refs;
     out.chars = out.text.chars().count();
     out
 }

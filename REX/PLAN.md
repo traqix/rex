@@ -59,6 +59,19 @@ Legenda: ✅ feito neste chassi · ⏳ fase seguinte
    observável; queda automática para polling quando o sistema nega o registro ou o canal cai;
    `TurnService::watch_index` e `rex index --watch` mostram o motor (ADR-019); 3 unit em
    `rex_index::watch` + 3 e2e (`watch_e2e`).
+5c. **grafo de referências** ✅ — `rex_index::refs`: tokenizador léxico (strings e comentários fora),
+   referência = chamada (`nome(`) ou qualificada (`.nome`, `::nome`, `->nome`), declaração descartada
+   (palavra declarativa antes), fronteira de identificador (`retry_after` não casa com `retry`),
+   `RefGraph` (referencers/callees/callers_of_file), `Impact` transitivo com profundidade e
+   `visited`; cache em disco v2 carrega `refs`; `ContextPlanner` emite `IMPACTO (quem usa o que foi
+   pedido)` em `messages[0]`; `Metrics.anticipated_refs`; CLI `rex index --refs NOME` e
+   `--impact NOME [--depth N]` (ADR-020); 8 unit em `rex_index::refs` + 3 e2e (`impact_e2e`).
+5d. **compactação por resumo** ✅ — `rex_budget::summary`: o stub que substitui o resultado estigado
+   carrega `nome(args)` (ordem canônica) + até 6 **linhas-âncora** (assinatura de erro, `arquivo:linha`,
+   `exit=`, `[web_fetch]`, primeira linha); `has_location` exige `/`, `.` ou `\` antes do `:` (horário
+   de log não vira âncora); `Compaction { dropped, anchor_lines }`, `Metrics.compacted_anchors`,
+   `TurnEvent::Compacted { anchors }` e painel mostram a contagem (ADR-021); 8 unit em
+   `rex_budget::summary` + 3 e2e (`compaction_e2e`).
 6. **AST real** por linguagem (syn para Rust, rustpython/ruff para Python) atrás de `SymbolExtractor`.
 7. **histórico e sessões** em `.rex/sessions/<id>.jsonl` (retomada + auditoria).
 8. **multi-agente** (`team`/`bus` do Python): handoff via mensagens tipadas.

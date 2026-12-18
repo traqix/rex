@@ -154,6 +154,46 @@ fn cmd_index(args: &[String]) -> i32 {
             }
         }
     }
+
+    // Grafo de referencias (ADR-020): quem usa quem.
+    let graph_wanted = flag(args, "--refs").or_else(|| flag(args, "--impact"));
+    if let Some(name) = graph_wanted {
+        let graph = rex_index::RefGraph::build(&index);
+        if args.iter().any(|a| a == "--impact") {
+            let depth = flag(args, "--depth").and_then(|v| v.parse::<usize>().ok()).unwrap_or(rex_index::refs::DEFAULT_IMPACT_DEPTH);
+            let imp = graph.impact(&name, depth);
+            if imp.files.is_empty() {
+                println!("impacto de {name}: nenhum arquivo afetado (ate {depth} salto(s))");
+                return 0;
+            }
+            println!(
+                "impacto de {name}: {} arquivo(s), {} simbolo(s), ate {} salto(s)",
+                imp.files.len(),
+                imp.symbols.len(),
+                imp.max_depth
+            );
+            for f in &imp.files {
+                println!("  - {} (nivel {})", f.path, f.depth);
+            }
+            if !imp.symbols.is_empty() {
+                println!("  simbolos: {}", imp.symbols.join(", "));
+            }
+        } else {
+            let sites = graph.referencers(&name);
+            if sites.is_empty() {
+                println!("{name}: nenhuma referencia (ou nao e simbolo indexado)");
+                return 0;
+            }
+            println!("{name}: {} referencia(s)", sites.len());
+            for s in &sites {
+                println!("  {}:{} {}", s.path, s.line, if s.call { "(chamada)" } else { "(acesso)" });
+            }
+            let callees = graph.callees(&name);
+            if !callees.is_empty() {
+                println!("  chama: {}", callees.join(", "));
+            }
+        }
+    }
     0
 }
 

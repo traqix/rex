@@ -13,6 +13,8 @@ pub struct ContextPlan {
     pub hits: usize,
     pub outline_symbols: usize,
     pub files_mentioned: Vec<String>,
+    /// Arquivos afetados por mexer nos simbolos que o pedido nomeia (ADR-020).
+    pub impact_refs: usize,
     pub chars: usize,
 }
 
@@ -67,6 +69,34 @@ impl ContextPlanner {
             out.push_str(&format!("\nSIMBOLOS RELACIONADOS AO PEDIDO ({hits})\n{hit_block}"));
         }
 
+        // 2b) impacto: quem usa o que o pedido nomeia (ADR-020).
+        let graph = crate::refs::RefGraph::build(index);
+        let mut impact_refs = 0usize;
+        let mut impact_block = String::new();
+        for term in terms.iter().take(6) {
+            for (path, sym) in index.find_symbols(term, 3) {
+                let imp = graph.impact(&sym.name, crate::refs::DEFAULT_IMPACT_DEPTH);
+                if imp.files.is_empty() {
+                    continue;
+                }
+                impact_refs += imp.files.len();
+                impact_block.push_str(&format!(
+                    "IMPACTO de {} (em {}:{}): {} arquivo(s) ate {} salto(s)\n",
+                    sym.name,
+                    path,
+                    sym.line,
+                    imp.files.len(),
+                    imp.max_depth
+                ));
+                for f in imp.files.iter().take(6) {
+                    impact_block.push_str(&format!("  - {} (nivel {})\n", f.path, f.depth));
+                }
+            }
+        }
+        if !impact_block.is_empty() {
+            out.push_str(&format!("\nIMPACTO (quem usa o que foi pedido)\n{impact_block}"));
+        }
+
         // 3) linhas com os termos (busca lexical) - so se ainda houver orcamento
         if out.len() < budget {
             let lexical = lexical_hits(index, &terms, 12);
@@ -82,6 +112,7 @@ impl ContextPlanner {
             hits,
             outline_symbols,
             files_mentioned: mentioned,
+            impact_refs,
         }
     }
 }

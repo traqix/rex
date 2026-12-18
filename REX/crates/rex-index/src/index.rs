@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use rex_core::{RexError, RexResult};
 
 use crate::cache::{self, CachedFile, IndexCache, CACHE_VERSION};
+use crate::refs::{extract_refs, FileRef};
 use crate::symbols::{extract_symbols, is_source_file, Lang, Symbol};
 
 /// Diretorios que nunca entram no indice.
@@ -17,6 +18,8 @@ pub struct BuildStats {
     pub source_files: usize,
     pub symbols: usize,
     pub bytes: usize,
+    /// Referencias (chamadas/acessos qualificados) conhecidas pelo indice (ADR-020).
+    pub refs: usize,
 }
 
 /// O que mudou entre duas varreduras (ADR-018).
@@ -45,6 +48,8 @@ pub struct IndexedFile {
     pub lang: Lang,
     pub lines: u32,
     pub symbols: Vec<Symbol>,
+    /// Referencias do arquivo (ADR-020): extraidas no mesmo passe do parsing.
+    pub refs: Vec<FileRef>,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize)]
@@ -123,12 +128,14 @@ impl Index {
                 if let Some(hit) = prev.and_then(|c| c.lookup(&rel, mtime, size)) {
                     idx.stats.source_files += 1;
                     idx.stats.symbols += hit.symbols.len();
+                    idx.stats.refs += hit.refs.len();
                     idx.stats.bytes += size as usize;
                     idx.files.push(IndexedFile {
                         path: rel,
                         lang,
                         lines: hit.lines,
                         symbols: hit.symbols.clone(),
+                        refs: hit.refs.clone(),
                     });
                     entries.push(hit.clone());
                     delta.reused += 1;
@@ -144,8 +151,11 @@ impl Index {
                 };
                 let lines = content.lines().count() as u32;
                 let symbols = extract_symbols(&rel, &content);
+                // Referencias no mesmo passe: o arquivo ja esta em memoria (ADR-020).
+                let refs = extract_refs(&rel, &content);
                 idx.stats.source_files += 1;
                 idx.stats.symbols += symbols.len();
+                idx.stats.refs += refs.len();
                 idx.stats.bytes += content.len();
                 delta.parsed += 1;
                 entries.push(CachedFile {
@@ -154,8 +164,9 @@ impl Index {
                     size,
                     lines,
                     symbols: symbols.clone(),
+                    refs: refs.clone(),
                 });
-                idx.files.push(IndexedFile { path: rel, lang, lines, symbols });
+                idx.files.push(IndexedFile { path: rel, lang, lines, symbols, refs });
             }
         }
         idx.files.sort_by(|a, b| a.path.cmp(&b.path));

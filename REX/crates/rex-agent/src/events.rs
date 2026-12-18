@@ -20,8 +20,8 @@ pub enum TurnEvent {
     },
     /// Comecou uma volta: a chamada ao modelo esta para sair.
     RoundStarted { round: u32 },
-    /// A compactacao estigou resultados antigos.
-    Compacted { dropped: usize },
+    /// A compactacao estigou resultados antigos (ADR-021: o stub leva linhas-ancora).
+    Compacted { dropped: usize, anchors: usize },
     /// Uma tool call vai ser despachada.
     ToolCalled { round: u32, name: String, args_chars: usize },
     /// Uma tool call terminou.

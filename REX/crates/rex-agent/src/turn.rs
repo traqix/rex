@@ -29,6 +29,8 @@ pub struct Metrics {
     pub tool_calls: u32,
     pub tool_blocked: u32,
     pub compacted_results: u32,
+    /// Linhas-ancora preservadas nos stubs pela compactacao (ADR-021).
+    pub compacted_anchors: u32,
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     pub anticipated_chars: usize,
@@ -40,6 +42,8 @@ pub struct Metrics {
     pub action_target: Option<String>,
     /// Chamadas resolvidas pelo cache do turno (nao re-executaram).
     pub tool_cache_hits: u32,
+    /// Arquivos afetados pelo grafo de referencias (ADR-020).
+    pub anticipated_refs: usize,
     /// Arquivos-fonte re-parseados na atualizacao do indice vivo (ADR-018).
     pub index_parsed: usize,
     /// Arquivos-fonte reaproveitados do cache do indice (nao voltaram ao disco).
@@ -124,6 +128,7 @@ impl Agent {
         metrics.anticipated_files = ant.files.len();
         metrics.anticipated_web = ant.web_urls.len();
         metrics.anticipated_actions = ant.action_steps.len();
+        metrics.anticipated_refs = ant.impact_refs;
         metrics.action_target = ant.action_target.clone();
 
         let mut system = system_prompt(&self.cfg);
@@ -176,14 +181,15 @@ impl Agent {
             self.emit(TurnEvent::RoundStarted { round: meter.rounds });
 
             // 3) compactacao antes de chamar o modelo
-            let dropped = compact_history(
+            let comp = compact_history(
                 &mut messages,
                 self.cfg.tool_keep_full,
                 self.cfg.compaction_slack,
             );
+            let dropped = comp.dropped;
             if dropped > 0 {
-                meter.count_compaction(dropped);
-                self.emit(TurnEvent::Compacted { dropped });
+                meter.count_compaction(dropped, comp.anchor_lines);
+                self.emit(TurnEvent::Compacted { dropped, anchors: comp.anchor_lines });
                 // estigar resultado descarta o grant: a cobertura e reconstruida
                 cov = live_coverage(&messages, &grants_by_call);
             }
@@ -316,6 +322,7 @@ fn finish(mut metrics: Metrics, meter: &BudgetMeter) -> Metrics {
     metrics.prompt_tokens = meter.prompt_tokens;
     metrics.completion_tokens = meter.completion_tokens;
     metrics.compacted_results = meter.compacted_results;
+    metrics.compacted_anchors = meter.compacted_anchors;
     metrics
 }
 

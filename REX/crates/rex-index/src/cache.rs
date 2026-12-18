@@ -10,13 +10,15 @@ use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
+use crate::refs::FileRef;
 use crate::symbols::Symbol;
 
 /// Diretorio do cache dentro do workspace (ja entra em `SKIP_DIRS` do indice).
 pub const CACHE_DIR: &str = ".rex";
 pub const CACHE_FILE: &str = "index.json";
 /// Formato do arquivo. Incrementar invalida caches antigos.
-pub const CACHE_VERSION: u32 = 1;
+/// v2: cada entrada passou a guardar tambem as referencias (ADR-020).
+pub const CACHE_VERSION: u32 = 2;
 
 /// Uma entrada do cache: o que foi extraido de um arquivo-fonte na ultima varredura.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -26,6 +28,9 @@ pub struct CachedFile {
     pub size: u64,
     pub lines: u32,
     pub symbols: Vec<Symbol>,
+    /// Referencias extraidas no mesmo passe do parsing (ADR-020).
+    #[serde(default)]
+    pub refs: Vec<FileRef>,
 }
 
 /// O cache inteiro: so um invalido por versao ou por raiz diferente.
@@ -121,6 +126,7 @@ mod tests {
                 size: 12,
                 lines: 1,
                 symbols: vec![],
+                refs: vec![],
             }],
         };
         cache.save(&dir).unwrap();
@@ -163,6 +169,7 @@ mod tests {
                 size: 10,
                 lines: 1,
                 symbols: vec![],
+                refs: vec![],
             }],
         };
         assert!(cache.lookup("a.rs", 100, 10).is_some());
