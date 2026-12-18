@@ -322,6 +322,19 @@ fn is_keyword(s: &str) -> bool {
 /// Declaracoes ficam de fora: `fn foo` declara, `foo(` usa.
 pub fn extract_refs(path: &str, content: &str) -> Vec<FileRef> {
     let lang = Lang::from_path(path);
+    // Python tem AST (ADR-024): chamada/acesso vem do parser, nao de heuristica
+    // de forma. Se o arquivo nao fizer parse, cai no scanner lexico abaixo.
+    if lang == Lang::Python {
+        if let Some(refs) = crate::pyast::refs(path, content) {
+            return refs;
+        }
+    }
+    // Rust tambem tem AST (ADR-024): `syn::visit` da chamada/metodo/campo de verdade.
+    if lang == Lang::Rust {
+        if let Some(refs) = crate::ast::refs(path, content) {
+            return refs;
+        }
+    }
     let toks = tokens(content, lang);
     let mut out: Vec<FileRef> = Vec::new();
     let mut seen: BTreeSet<(String, u32)> = BTreeSet::new();

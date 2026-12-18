@@ -79,7 +79,17 @@ Legenda: ✅ feito neste chassi · ⏳ fase seguinte
    nunca perde arquivo) e devolve `ast: bool`; cache v3 (`CachedFile.ast`/`IndexedFile.ast`),
    `BuildStats.ast_files`, `rex index` imprime `(M com AST)`, painel `AST: M/N` (ADR-022);
    7 unit em `rex_index::ast` + 3 e2e (`ast_e2e`).
-   Pendente: Python (`rustpython`/`ruff`) e JS.
+6b. **AST do Python + grafo por AST** ✅ — `rex_index::pyast::PyAst` (`rustpython-parser` /
+   `rustpython-ast`, features `visitor`/`location`): `class`/`def`/`async def`
+   (`Method` dentro de classe, `Function` fora), docstring por `Constant::Str`, função
+   aninhada não entra no outline, linha/fim pelo `range` do parser (decorador não é a
+   linha do símbolo); `pyast::refs` (chamada/atributo do visitor) e `ast::refs`
+   (`syn::visit`: `ExprCall`/`ExprMethodCall`/`ExprField`/`ExprPath` com **todos** os
+   segmentos — `Foo::new()` marca `Foo` e `new`; nomes de `let`/parâmetro são locais e não
+   viram referência); `extract_refs` escolhe AST quando há parser e cai no léxico quando
+   não faz parse; cache v4 (ADR-023); 9 unit em `rex_index::pyast` + 4 unit de refs por
+   AST em `rex_index::ast`.
+   Pendente: JS/TS (`tree-sitter-typescript`).
 7. **histórico e sessões** em `.rex/sessions/<id>.jsonl` (retomada + auditoria).
 8. **multi-agente** (`team`/`bus` do Python): handoff via mensagens tipadas.
 9. **Tauri**: diff de arquivos, aprovação de comando destrutivo, tema claro/escuro.

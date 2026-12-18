@@ -341,3 +341,43 @@ extrator sem tocar em quem consome (`Index::build`, `RefGraph`, `ContextPlanner`
 depende de `syn` e `proc-macro2(span-locations)`. 7 unit em `rex_index::ast` + 3 e2e
 (`ast_e2e`: `impl` fora do outline, `ast_files` > 0 no indice, e o fallback lexico preserva o
 arquivo quando a sintaxe quebra).
+
+## ADR-023 — AST do Python e grafo de referencias por AST (F7.10)
+
+**Problema:** o ADR-022 deixou Python/JS no scanner lexico e o grafo de referencias (ADR-020)
+inteiro em heuristica de forma. Duas consequencias medidas:
+
+1. **Falso positivo de homonimo.** `let foo = 1;` (Rust) e `foo = 1` (Python) viravam "uso de
+   `foo`" porque a heuristica so olhava a forma `nome(`; e qualquer campo `.x` ou variavel local
+   entrava no grafo de impacto, inflando `referencers("x")` e a lista de arquivos afetados.
+2. **Python sem AST**: `class`/`def`/decorador/docstring dependiam de indentacao e contagem de
+   linhas; docstring de varias linhas virava `doc` truncado e funcao aninhada entrava no outline.
+
+**Decisao:** levar o AST onde o parser e real e barato, e **trocar o extrator de refs por AST
+quando houver AST** — mantendo o scanner lexico como fallback (nunca se perde arquivo):
+
+1. **`PyAst`** (`pyast.rs`, `rustpython-parser` 0.4 + `rustpython-ast` com features
+   `visitor`/`location`): `Stmt::FunctionDef`/`AsyncFunctionDef`/`ClassDef` + `Constant::Str`
+   como docstring; `SymbolKind::Method` dentro de `ClassDef`, `Function` fora; funcao aninhada
+   em funcao **nao** entra no outline (so classe/funcao de topo e metodos). Linhas via
+   `Ranged::range()` -> `text_size::TextSize` -> `to_u32`, convertidas em offset->linha
+   `1-based`. Decorador **nao** e a linha do simbolo.
+2. **`pyast::refs`**: `ExprCall`/`ExprAttribute` do visitor; `def`/`class`/atribuicao/local
+   nao sao uso. Instanciar classe (`Foo()`) conta como chamada.
+3. **`ast::refs` (Rust)**: `syn::visit::Visit` — `ExprCall`, `ExprMethodCall`, `ExprField`,
+   `ExprPath` (todos os segmentos qualificados: `Foo::new()` marca `Foo` **e** `new`). Nomes
+   ligados por `let`/parametros (`visit_local`/`visit_fn_arg`) sao **locais** e nao viram
+   referencia de projeto — e o que mata o falso positivo de homonimo.
+4. **`extract_refs` escolhe**: Python usa `pyast::refs`, Rust usa `ast::refs`; parse falhou ->
+   scanner lexico. `RefGraph` nao mudou: ganha precisao de graca.
+5. **Cache v4**: `CACHE_VERSION = 4` (o que os parsers novos extraem substitui o que o lexico
+   gravou).
+
+**Custo:** `rustpython-parser` traz `malachite` (bigint) — aceitavel no crate de indice, que
+roda uma vez por arquivo alterado e guarda o resultado em cache. O fallback lexico continua
+testado e ativo para sintaxe invalida.
+
+**Consequencia:** `symbols.rs::ast_extractor` mapeia `Lang::Python => PyAst`;
+`rex-index` depende de `rustpython-parser`/`rustpython-ast`; 9 unit em `rex_index::pyast` +
+4 unit de refs por AST em `rex_index::ast`; `ast_e2e` ganhou o caso Python (AST marca, `class`
+e metodos saem certos).

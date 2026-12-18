@@ -9,6 +9,7 @@ pub mod cache;
 pub mod handle;
 pub mod index;
 pub mod planner;
+pub mod pyast;
 pub mod refs;
 pub mod symbols;
 pub mod watch;

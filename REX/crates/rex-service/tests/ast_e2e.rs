@@ -75,10 +75,13 @@ fn ast_e_marcado_atravessa_o_cache_em_disco() {
 #[test]
 fn outras_linguagens_continuam_lexicas() {
     let dir = temp("py");
+    // Python ja tem AST (ADR-024); o scanner lexico segue valendo para JS/Go/Java.
     std::fs::write(dir.join("src/a.py"), "def alpha():\n    pass\n").unwrap();
+    std::fs::write(dir.join("src/a.js"), "function alpha() {}\n").unwrap();
     let idx = rex_index::Index::build(&dir).unwrap();
-    assert_eq!(idx.stats.ast_files, 0, "python ainda e scanner lexico");
-    assert!(!idx.file("src/a.py").unwrap().ast);
+    assert!(idx.file("src/a.py").unwrap().ast, "python agora vem do AST");
+    assert!(!idx.file("src/a.js").unwrap().ast, "javascript ainda e scanner lexico");
+    assert_eq!(idx.stats.ast_files, 1, "so o .py contou como AST: {:?}", idx.stats);
     assert_eq!(idx.file("src/a.py").unwrap().symbols.len(), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }

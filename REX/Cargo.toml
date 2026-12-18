@@ -32,6 +32,9 @@ notify = "9"
 syn = { version = "2", features = ["full", "visit"] }
 # `span-locations` e o que permite `Span::start().line` (linha 1-based exata de cada item).
 proc-macro2 = { version = "1", features = ["span-locations"] }
+# AST real do Python (ADR-024): `visitor` gera o caminhador de nos para tirar chamadas.
+rustpython-parser = { version = "0.4", features = ["location"] }
+rustpython-ast = { version = "0.4", features = ["visitor"] }
 
 rex-core = { path = "crates/rex-core" }
 rex-budget = { path = "crates/rex-budget" }
