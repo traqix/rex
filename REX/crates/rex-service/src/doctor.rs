@@ -280,6 +280,32 @@ pub fn diagnose_with(cfg: &RexConfig, loader: &dyn Fn(&[&str]) -> Option<String>
         checks.push(c);
     }
 
+    // Grafo de referencias (ADR-020/ADR-039): quantos simbolos sao usados por
+    // outro. Indice que so catalogou nomes responde 0 aqui - e isso e informacao,
+    // nao falha.
+    let (usados, total_sym) = handle.read_graph(|idx, g| {
+        let mut usados = 0usize;
+        let mut total = 0usize;
+        for f in &idx.files {
+            for s in &f.symbols {
+                total += 1;
+                if !g.referencers(&s.name).is_empty() {
+                    usados += 1;
+                }
+            }
+        }
+        (usados, total)
+    });
+    checks.push(Check::new(
+        "indice",
+        "grafo",
+        format!("{usados}/{total_sym} simbolo(s) usados por outro"),
+        // Zero aqui nao e defeito: workspace de exemplo ou de arquivo unico tem
+        // simbolos que ninguem chama. O numero e informacao, nao cobranca - quem
+        // decide se aquilo e pouco ou muito e quem le o diagnostico.
+        if usados > 0 { Level::Ok } else { Level::Info },
+    ));
+
     // --- comportamento do chassi -------------------------------------------
     checks.push(Check::new(
         "chassi",
@@ -488,6 +514,40 @@ mod tests {
         assert!(text.contains("[falha] modelo.api_key: ausente"), "{text}");
         assert!(text.contains("        -> "), "{text}");
         assert!(text.contains("ambiente.versao"), "{text}");
+    }
+
+    #[test]
+    fn grafo_relata_simbolos_usados() {
+        let dir = ws("grafo");
+        std::fs::write(
+            dir.join("a.rs"),
+            "pub fn usada() {}\npub fn chama() { usada(); }\n",
+        )
+        .unwrap();
+        let d = diagnose_with(&RexConfig::new(&dir), &com_chave("sk-or-v1-0123456789abcdef"));
+        let g = d.checks.iter().find(|c| c.name == "grafo").expect("linha do grafo");
+        assert!(
+            g.value.ends_with("simbolo(s) usados por outro"),
+            "{}",
+            g.value
+        );
+        assert!(
+            g.value.starts_with('1') || g.value.starts_with('2'),
+            "esperava ao menos um simbolo usado: {}",
+            g.value
+        );
+        assert_eq!(g.level, Level::Ok, "{g:?}");
+    }
+
+    #[test]
+    fn grafo_zerado_e_informacao_e_nao_aviso() {
+        // Projeto de exemplo: funcoes que ninguem chama. Nao e defeito do chassi.
+        let dir = ws("grafo-zero");
+        std::fs::write(dir.join("a.rs"), "pub fn solta() {}\n").unwrap();
+        let d = diagnose_with(&RexConfig::new(&dir), &com_chave("sk-or-v1-0123456789abcdef"));
+        let g = d.checks.iter().find(|c| c.name == "grafo").expect("linha do grafo");
+        assert_eq!(g.level, Level::Info, "zero nao pode sujar o diagnostico: {g:?}");
+        assert!(d.healthy, "{:?}", d.problems());
     }
 
     #[test]

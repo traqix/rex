@@ -1193,5 +1193,101 @@ ampliação é um par `(offset, limit)` só — ampliar um item exigiria reescre
 daquele item dentro de `paths`, o que é a chamada seguinte (F7.24 candidata), não uma
 reescrita silenciosa de argumento.
 
+> **Superado pelo ADR-041 (F7.24).** Agora que `paths` expressa faixa por arquivo, a
+> ampliação pós-compactação passou a valer também para `read_files`, entrada por entrada.
+> O texto acima fica como registro do motivo pelo qual ela esperou uma fase.
+
 **Testes: 6 unit (4 em `rex_core::structure`, 2 de spec) + 2 e2e
 (`read_files_range_e2e`). Total no workspace: 399 passed, 0 failed.**
+
+## ADR-041 — Ampliação pós-compactação para `read_files` (F7.24)
+
+**Problema.** A F7.20/ADR-037 e a F7.21/ADR-038 ampliam a releitura de um resultado
+estigado até o símbolo inteiro, mas só para `read_file`. `read_files` ficou de fora com
+uma razão explícita (registrada no ADR-040): a chamada agrupada recebia um `(offset,
+limit)` só, e não havia como expressar "a faixa deste arquivo é outra". Sem isso, quem
+lia dois arquivos numa chamada e tinha o resultado compactado relia **meia função** dos
+dois.
+
+**Decisão.** A objeção caiu com o ADR-040: `paths` já sabe expressar faixa por arquivo
+(item objeto). Então a ampliação passou a valer também para `read_files`, **entrada por
+entrada** — e a reescrita acontece na própria entrada:
+
+- entrada **string** vira objeto `{"path", "offset", "limit"}` (é a única forma de dizer
+  a faixa daquele arquivo; o `path` é preservado como veio);
+- entrada que **já era objeto** ganha `offset`/`limit` próprios, mantendo os campos que
+  já tinha;
+- entrada que não precisa de ampliação, e qualquer outro campo dos argumentos (o `limit`
+  do topo, por exemplo), ficam **exatamente como vieram**;
+- a chamada só é reconhecida como releitura se `(ferramenta, argumentos canônicos)`
+  bater com uma chamada estigada — a comparação é a mesma do ADR-037, agora contra o
+  objeto de argumentos inteiro (a ferramenta agrupada não é `ToolCall`, então
+  `resolve_range`, que só conhece `read_file`, não servia: `reread::repetida` compara
+  nome + `serde_json::Value`, com ordem de chaves irrelevante por `BTreeMap`);
+- item de `batch` com `read_files` também é ampliado (a regra do `depends_on` continua:
+  quem declara dependência não é reescrito).
+
+**Uma tradução só, de novo.** `rex_core::structure::read_keys_indexed(args)` devolve
+`(posição_no_array, QueryKey)` — a posição é o que permite reescrever **aquela** entrada
+— e `with_entry_range(args, pos, from, to)` faz a reescrita. As duas moram em `rex-core`
+porque são a mesma gramática que `read_keys` já usava: se a ampliação interpretasse
+`paths` de um jeito e a leitura de outro, o stub diria uma faixa e a leitura entregaria
+outra.
+
+**Contabilidade.** `Widen::extra_lines` continua sendo o que era para `read_file`;
+`read_files` sempre fecha a faixa (ADR-040), então "linhas a mais" é a diferença entre a
+faixa pedida pela entrada e a faixa que ela passa a pedir — somada por entrada. As
+métricas são as mesmas de antes (`reread_resolved`, `reread_extra_lines`), sem campo novo
+e sem tocar no painel.
+
+**Não feito (de propósito).** `read_files` dentro de `batch` com `depends_on` continua
+fora, pela mesma razão do ADR-038 (o arquivo pode ter sido escrito na mesma leva). E a
+ampliação não mexe no `limit` do topo: a faixa ampliada mora na entrada, e o topo volta
+intacto — reescrever os dois daria uma faixa que nenhum dos dois lados combinou.
+
+**Testes: 5 unit (3 em `rex_core::structure`, 2 em `rex_agent::reread`) + 3 e2e
+(`reread_read_files_e2e`). Total no workspace: 408 passed, 47 suítes, 0 failed.**
+
+## ADR-042 — `depends_on` seletivo na ampliação + grafo visível (F7.25)
+
+**Problema (dois pontos, mesma família: o chassi sabia algo e não contava).**
+
+1. A ampliação pós-compactação dentro de `batch` (ADR-038) barrava o item por **qualquer**
+   `depends_on`: `{"id":"a", "tool":"read_file", ..., "depends_on":["b"]}` onde `b` era um
+   `list_files` continuava com a faixa curta, embora `list_files` não mude o disco. O
+   modelo pedia a função inteira e recebia meia — sem motivo.
+2. O índice sabia quantas referências extraiu (`stats.refs`, ADR-020) e o `doctor` sabia
+   quantos símbolos são usados por outro (F7.17), mas o **painel** só mostrava símbolos e
+   AST: quem olhava a janela não distinguia "índice que catalogou nomes" de "índice que
+   sabe quem usa quem".
+
+**Decisão 1 — allowlist de leitura (`rex_agent::reread::NAO_ESCREVE`).** A pergunta deixou
+de ser "tem `depends_on`?" e passou a ser "a dependência pode ter mudado o disco?":
+
+- `write_file`, `edit_file`, `run_command` e **ferramenta desconhecida** são tratadas como
+  escritoras (o conservadorismo fica do lado de não ampliar: faixa velha com cara de nova
+  é pior que faixa curta);
+- `list_files`, `read_file`, `read_files`, `search_text`, `send_message`, `read_messages`
+  e `web_fetch` não escrevem nada;
+- `ids_sujos(calls)` devolve os ids sujos e é **fechado por transitividade**: item que
+  espera por outro que espera por uma escrita roda depois dela e também lê disco novo;
+- `id_de` espelha a regra de id do `batch` (sem `id`, o próprio índice vira id).
+
+**Decisão 2 — o grafo ao alcance de quem olha.** `IndexStatus` ganhou `refs` (arestas
+extraídas) ao lado de `symbols`, o painel ganhou a linha `referências` (`#st-refs`) e o
+`doctor` ganhou o item `indice.grafo` (`N/M simbolo(s) usados por outro`). O nível desse
+item é `Ok` quando há símbolo usado e `Info` quando não há: workspace de arquivo único
+tem símbolos que ninguém chama, e isso é informação, não defeito — **corrigido no caminho**,
+porque a primeira versão emitia `Warn` e sujava o diagnóstico de um projeto de exemplo
+saudável.
+
+**Contrato.** `st.refs` é cobrado pelo `contract_ui` (o teste que lê o `main.js` de verdade
+e exige cada `st.*` no `IndexStatus` serializado) — campo renomeado sem trocar o JS quebra
+ali, não em produção.
+
+**Testes.** 2 unit em `rex_agent::reread` (`item_que_depende_de_leitura_e_ampliado`,
+`dependencia_transitiva_de_escrita_barra_a_ampliacao`), 2 e2e em `reread_batch_e2e`
+(`item_que_espera_leitura_ainda_e_ampliado`,
+`dependencia_transitiva_de_escrita_continua_barrando`) e 2 unit em
+`rex_service::doctor` (`grafo_relata_simbolos_usados`,
+`grafo_zerado_e_informacao_e_nao_aviso`). Total no workspace: 414 passed, 0 failed.

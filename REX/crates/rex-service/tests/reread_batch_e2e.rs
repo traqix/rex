@@ -206,3 +206,56 @@ fn faixa_que_ja_cabe_no_simbolo_nao_e_reescrita_no_batch() {
         "a leitura de 12 linhas entrega tudo: {prompt}"
     );
 }
+
+/// 4) F7.25 (ADR-042): depender de uma LEITURA nao barra mais a ampliacao.
+///
+/// `list_files` nao muda o disco: o item que espera por ele le exatamente o que
+/// leria sem a dependencia, entao a faixa do indice continua valendo.
+#[test]
+fn item_que_espera_leitura_ainda_e_ampliado() {
+    let leva = serde_json::json!([
+        {"id": "b", "tool": "list_files", "args": {"path": "src"}},
+        {"id": "a", "tool": "read_file", "args": {"path": "src/f0.rs", "limit": 8},
+         "depends_on": ["b"]}
+    ]);
+    let (m, prompt) = rodar("depende_leitura", leva);
+
+    assert!(m.compacted_results > 0, "{m:?}");
+    assert_eq!(
+        m.reread_resolved, 1,
+        "depender de leitura nao impede a ampliacao: {m:?}"
+    );
+    assert_eq!(m.reread_extra_lines, 4, "{m:?}");
+    assert_eq!(m.tool_blocked, 0, "{m:?}");
+    assert!(
+        prompt.contains("miolo_f0"),
+        "a faixa ampliada entrega a linha 11: {prompt}"
+    );
+}
+
+/// 5) A dependencia que leva a uma ESCRITA (em qualquer nivel) continua barrando.
+///
+/// `r` espera por `m`, que espera por `w` (`write_file`): `r` roda depois da escrita
+/// e a faixa do indice seria a de antes - ampliar entregaria conteudo velho com cara
+/// de certo, que e pior que entregar a faixa pedida.
+#[test]
+fn dependencia_transitiva_de_escrita_continua_barrando() {
+    let leva = serde_json::json!([
+        {"id": "w", "tool": "write_file", "args": {"path": "src/novo.md", "content": "nota\n"}},
+        {"id": "m", "tool": "list_files", "args": {"path": "src"}, "depends_on": ["w"]},
+        {"id": "r", "tool": "read_file", "args": {"path": "src/f0.rs", "limit": 8},
+         "depends_on": ["m"]}
+    ]);
+    let (m, prompt) = rodar("transitiva", leva);
+
+    assert!(m.compacted_results > 0, "{m:?}");
+    assert_eq!(
+        m.reread_resolved, 0,
+        "escrita no caminho das dependencias barra a ampliacao: {m:?}"
+    );
+    assert_eq!(m.reread_extra_lines, 0, "{m:?}");
+    assert!(
+        !prompt.contains("miolo_f0"),
+        "limit=8 nao alcanca a linha 11: {prompt}"
+    );
+}

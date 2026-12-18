@@ -264,6 +264,26 @@ Legenda: ✅ feito neste chassi · ⏳ fase seguinte
   **Testes: 6 unit (4 em `rex-core::structure`, 2 de spec) + 2 e2e em `read_files_range_e2e`.
   Total no workspace: 399 passed, 0 failed.**
 
+- [x] **F7.24 — ampliação pós-compactação para `read_files` (ADR-041).**
+  A objeção que segurou a F7.21 caiu com o ADR-040: `paths` já expressa faixa por arquivo.
+  A releitura de um `read_files` estigado agora amplia **entrada por entrada** — string vira
+  `{"path", "offset", "limit"}`, objeto ganha os seus, o resto dos argumentos fica como veio.
+  `rex_core::structure::read_keys_indexed` (posição no array + chave) e `with_entry_range`
+  (reescrita daquela posição) são a gramática única, a mesma que a leitura usa;
+  `reread::repetida` compara nome + argumentos canônicos (a agrupada não é `ToolCall`, então
+  `resolve_range`, que só conhece `read_file`, não servia). Item de `batch` com `read_files`
+  também amplia; `depends_on` continua fora. Métricas as mesmas, sem campo novo.
+  **Testes: 5 unit (3 `rex-core::structure`, 2 `rex_agent::reread`) + 3 e2e em
+  `reread_read_files_e2e`. Total no workspace: 408 passed, 47 suítes, 0 failed.**
+
+- [x] **F7.25 — `depends_on` seletivo + grafo visível (ADR-042).**
+  `depends_on` deixou de barrar a ampliação por si só: a pergunta virou "a dependência
+  escreve?". Allowlist de leitura (`NAO_ESCREVE`) + fecho transitivo por `ids_sujos`:
+  ferramenta desconhecida conta como escritora (conservadorismo do lado de não ampliar).
+  `IndexStatus.refs` + linha `referências` no painel + item `indice.grafo` no `doctor`.
+  **Testes: 2 unit (`rex_agent::reread`) + 2 unit (`rex_service::doctor`) + 2 e2e em
+  `reread_batch_e2e`. Total no workspace: 414 passed, 0 failed.**
+
 
 ## Riscos e mitigação
 | Risco | Mitigação |

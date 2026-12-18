@@ -471,6 +471,20 @@ impl Agent {
             };
         }
 
+        if call.name == "read_files" {
+            // Leitura agrupada: cada entrada de `paths` e ampliada no lugar dela (F7.24).
+            let (args, quantos, extra) =
+                crate::reread::widen_read_files(messages, &call.args, &ask);
+            if quantos == 0 {
+                return call.clone();
+            }
+            metrics.reread_resolved += quantos;
+            metrics.reread_extra_lines += extra;
+            return ToolCall {
+                args,
+                ..call.clone()
+            };
+        }
         let Some(w) = crate::reread::widen_call(messages, call, &ask) else {
             return call.clone();
         };

@@ -21,7 +21,9 @@
 use rex_budget::compaction::index_calls;
 use rex_budget::summary::resolve_range;
 use rex_core::message::{Message, Role, ToolCall};
-use rex_core::structure::{expand_range, keys_of, QueryAnswer, QueryKey};
+use rex_core::structure::{
+    expand_range, keys_of, read_keys_indexed, with_entry_range, QueryAnswer, QueryKey,
+};
 use rex_index::index::Index;
 
 /// Faixa ampliada de uma releitura: argumentos prontos + o que foi pedido antes.
@@ -151,6 +153,7 @@ pub fn widen_batch(
     let Some(calls) = args.get("calls").and_then(|v| v.as_array()) else {
         return (args.clone(), 0, 0);
     };
+    let sujos = ids_sujos(calls);
     let mut novos: Vec<serde_json::Value> = Vec::with_capacity(calls.len());
     let mut quantos = 0u32;
     let mut extra = 0u32;
@@ -160,20 +163,27 @@ pub fn widen_batch(
             .get("args")
             .cloned()
             .unwrap_or_else(|| serde_json::json!({}));
-        let tem_dep = item
-            .get("depends_on")
-            .and_then(|v| v.as_array())
-            .map(|a| !a.is_empty())
-            .unwrap_or(false);
-        if tool == "read_file" && !tem_dep {
-            if let Some(w) = widen_from(messages, tool, &item_args, ask) {
-                // Contabiliza antes de mover `w.args` para dentro do item.
-                let linhas = w.extra_lines();
+        if !depende_de_escrita(item, &sujos) {
+            // `read_file`: um arquivo, uma faixa. `read_files`: uma faixa por entrada
+            // (F7.24, ADR-041) - cada entrada e ampliada no lugar dela em `paths`.
+            let (novos_args, q, linhas) = match tool {
+                "read_file" => match widen_from(messages, tool, &item_args, ask) {
+                    Some(w) => {
+                        // Contabiliza antes de mover `w.args` para dentro do item.
+                        let linhas = w.extra_lines();
+                        (w.args, 1, linhas)
+                    }
+                    None => (item_args.clone(), 0, 0),
+                },
+                "read_files" => widen_read_files(messages, &item_args, ask),
+                _ => (item_args.clone(), 0, 0),
+            };
+            if q > 0 {
                 let mut it = item.clone();
                 if let Some(o) = it.as_object_mut() {
-                    o.insert("args".into(), w.args);
+                    o.insert("args".into(), novos_args);
                 }
-                quantos += 1;
+                quantos += q;
                 extra = extra.saturating_add(linhas);
                 novos.push(it);
                 continue;
@@ -187,6 +197,153 @@ pub fn widen_batch(
     let mut out = args.clone();
     if let Some(o) = out.as_object_mut() {
         o.insert("calls".into(), serde_json::Value::Array(novos));
+    }
+    (out, quantos, extra)
+}
+
+/// Ferramentas que **nao** alteram o disco (allowlist, ADR-042).
+///
+/// Ferramenta fora desta lista e tratada como escritora: o conservadorismo e para o
+/// lado de nao ampliar (ampliar com faixa velha e pior que nao ampliar).
+const NAO_ESCREVE: [&str; 7] = [
+    "list_files",
+    "read_file",
+    "read_files",
+    "search_text",
+    "send_message",
+    "read_messages",
+    "web_fetch",
+];
+
+/// Ids dos itens do batch que podem mudar o disco (`write_file`, `edit_file`,
+/// `run_command`, ferramenta desconhecida) e de quem depende deles.
+///
+/// Espelha a regra de id default do `batch` (sem `id`, o proprio indice vira id).
+/// Fechado por transitividade: item que espera por outro que espera por uma escrita
+/// roda depois dela, entao tambem le disco novo (ADR-042).
+fn ids_sujos(calls: &[serde_json::Value]) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    for (index, item) in calls.iter().enumerate() {
+        let tool = item.get("tool").and_then(|v| v.as_str()).unwrap_or("");
+        if NAO_ESCREVE.contains(&tool) {
+            continue;
+        }
+        out.insert(id_de(item, index));
+    }
+    // Fecho transitivo: quem depende de sujo tambem e sujo.
+    loop {
+        let antes = out.len();
+        for (index, item) in calls.iter().enumerate() {
+            let deps: Vec<&str> = item
+                .get("depends_on")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|d| d.as_str()).collect())
+                .unwrap_or_default();
+            if deps.iter().any(|d| out.contains(*d)) {
+                out.insert(id_de(item, index));
+            }
+        }
+        if out.len() == antes {
+            break;
+        }
+    }
+    out
+}
+
+/// Id do item como o `batch` o enxerga (sem `id`, o indice vira id).
+fn id_de(item: &serde_json::Value, index: usize) -> String {
+    item.get("id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| index.to_string())
+}
+
+/// O item **pode** ler depois de uma escrita da mesma leva? (F7.25, ADR-042)
+///
+/// Antes qualquer `depends_on` barrava a ampliacao. Agora so barra quando a
+/// dependencia (em qualquer nivel) pode ter mudado o disco - item que espera por
+/// `list_files`/`search_text` le exatamente o que leria sem a dependencia, entao a
+/// faixa do indice continua valendo.
+fn depende_de_escrita(
+    item: &serde_json::Value,
+    sujos: &std::collections::BTreeSet<String>,
+) -> bool {
+    item.get("depends_on")
+        .and_then(|v| v.as_array())
+        .map(|deps| {
+            deps.iter()
+                .filter_map(|d| d.as_str())
+                .any(|d| sujos.contains(d))
+        })
+        .unwrap_or(false)
+}
+
+/// A chamada repete os argumentos de uma chamada **estigada**? (F7.24)
+///
+/// Versao sem [`resolve_range`] (que so conhece `read_file`): a regra e a mesma de
+/// ADR-037 - mesma ferramenta e mesmos argumentos (chave canonica, ordem nao conta).
+fn repetida(messages: &[Message], name: &str, args: &serde_json::Value) -> bool {
+    let calls = index_calls(messages);
+    for msg in messages {
+        if msg.role != Role::Tool || !msg.compacted {
+            continue;
+        }
+        let Some(id) = msg.tool_call_id.as_deref() else {
+            continue;
+        };
+        let Some((prev_name, prev_args)) = calls.get(id) else {
+            continue;
+        };
+        if prev_name.as_str() == name && prev_args == args {
+            return true;
+        }
+    }
+    false
+}
+
+/// Releitura de `read_files` cujas faixas foram estigadas (F7.24, ADR-041).
+///
+/// Cada entrada de `paths` e ampliada **no lugar dela**: entrada string vira objeto
+/// `{"path", "offset", "limit"}` (a unica forma de expressar faixa por arquivo) e
+/// entrada que ja era objeto ganha `offset`/`limit` proprios. As demais entradas e
+/// qualquer outro campo dos argumentos ficam como vieram.
+///
+/// Devolve `(args, entradas_ampliadas, linhas_a_mais)`. Zero entradas => os argumentos
+/// originais voltam intactos.
+pub fn widen_read_files(
+    messages: &[Message],
+    args: &serde_json::Value,
+    ask: &dyn Fn(&QueryKey) -> QueryAnswer,
+) -> (serde_json::Value, u32, u32) {
+    if !repetida(messages, "read_files", args) {
+        return (args.clone(), 0, 0);
+    }
+    let mut out = args.clone();
+    let mut quantos = 0u32;
+    let mut extra = 0u32;
+    for (pos, key) in read_keys_indexed(args) {
+        let ans = ask(&key);
+        let Some((from, to)) = expand_range(&key, &ans) else {
+            continue;
+        };
+        let Some(novo) = with_entry_range(&out, pos, from, to) else {
+            continue;
+        };
+        out = novo;
+        quantos += 1;
+        // `read_files` sempre fecha a faixa (ADR-040), entao "linhas a mais" e a
+        // diferenca entre o que a entrada pedia e o que ela passa a pedir.
+        let antes = key
+            .to
+            .unwrap_or(to)
+            .saturating_sub(key.from)
+            .saturating_add(1);
+        let depois = to.saturating_sub(from).saturating_add(1);
+        extra = extra.saturating_add(depois.saturating_sub(antes));
+    }
+    if quantos == 0 {
+        return (args.clone(), 0, 0);
     }
     (out, quantos, extra)
 }
@@ -362,6 +519,129 @@ mod tests {
             "quem depende de escrita nao e ampliado"
         );
         assert_eq!(novos, args, "argumentos intactos quando nada foi reescrito");
+    }
+
+    #[test]
+    fn item_que_depende_de_leitura_e_ampliado() {
+        // F7.25 (ADR-042): a dependencia e `list_files`, que nao muda o disco - a faixa
+        // do indice continua valendo e a releitura sai ampliada.
+        let mut msgs = conversa(false);
+        msgs[0] = {
+            let c = chamada("c1", serde_json::json!({"path": "src/x.rs", "limit": 8}));
+            let mut m = Message::assistant(String::new(), vec![c]);
+            m.role = Role::Assistant;
+            m
+        };
+        msgs[1].compacted = true;
+
+        let args = serde_json::json!({"calls": [
+            {"id": "l", "tool": "list_files", "args": {"path": "src"}},
+            {"id": "r", "tool": "read_file", "args": {"path": "src/x.rs", "limit": 8},
+             "depends_on": ["l"]}
+        ]});
+        let (novos, quantos, extra) = widen_batch(&msgs, &args, &ask_cortado());
+        assert_eq!(
+            (quantos, extra),
+            (1, 4),
+            "depender de leitura nao barra a ampliacao: {novos}"
+        );
+        let calls = novos.get("calls").and_then(|v| v.as_array()).unwrap();
+        assert_eq!(calls[1]["args"]["limit"], 12, "{novos}");
+        assert_eq!(
+            calls[1]["depends_on"][0], "l",
+            "a dependencia continua no item: {novos}"
+        );
+    }
+
+    #[test]
+    fn dependencia_transitiva_de_escrita_barra_a_ampliacao() {
+        // `r` depende de `m`, que depende de `w` (write_file): `r` roda depois da
+        // escrita, entao a faixa do indice seria a de antes. Fecho transitivo.
+        let mut msgs = conversa(false);
+        msgs[0] = {
+            let c = chamada("c1", serde_json::json!({"path": "src/x.rs", "limit": 8}));
+            let mut m = Message::assistant(String::new(), vec![c]);
+            m.role = Role::Assistant;
+            m
+        };
+        msgs[1].compacted = true;
+
+        let args = serde_json::json!({"calls": [
+            {"id": "w", "tool": "write_file", "args": {"path": "src/x.rs", "content": "novo"}},
+            {"id": "m", "tool": "list_files", "args": {"path": "src"}, "depends_on": ["w"]},
+            {"id": "r", "tool": "read_file", "args": {"path": "src/x.rs", "limit": 8},
+             "depends_on": ["m"]}
+        ]});
+        let (novos, quantos, extra) = widen_batch(&msgs, &args, &ask_cortado());
+        assert_eq!(
+            (quantos, extra),
+            (0, 0),
+            "cadeia ate uma escrita barra a ampliacao: {novos}"
+        );
+        assert_eq!(novos, args);
+    }
+
+    /// Conversa cuja chamada estigada e um `read_files` (F7.24).
+    fn conversa_read_files(com_compactado: bool) -> Vec<Message> {
+        let call = ToolCall {
+            id: "c1".into(),
+            name: "read_files".into(),
+            args: serde_json::json!({"paths": ["src/x.rs", "src/y.rs"], "limit": 8}),
+        };
+        let mut user = Message::assistant(String::new(), vec![call]);
+        user.role = Role::Assistant;
+        let mut tool = Message::tool("c1", "[resultado compactado]");
+        tool.compacted = com_compactado;
+        vec![user, tool]
+    }
+
+    #[test]
+    fn read_files_estigado_e_ampliado_por_entrada() {
+        let msgs = conversa_read_files(true);
+        let args = serde_json::json!({"paths": ["src/x.rs", "src/y.rs"], "limit": 8});
+        let (novos, quantos, extra) = widen_read_files(&msgs, &args, &ask_cortado());
+        assert_eq!((quantos, extra), (2, 8), "{novos}");
+        let paths = novos.get("paths").and_then(|v| v.as_array()).unwrap();
+        // Entrada string virou objeto: e a unica forma de expressar faixa por arquivo.
+        assert_eq!(paths[0]["path"], "src/x.rs");
+        assert_eq!(paths[0]["offset"], 1);
+        assert_eq!(paths[0]["limit"], 12, "ampliada ate o fim do simbolo");
+        assert_eq!(paths[1]["path"], "src/y.rs");
+        assert_eq!(paths[1]["limit"], 12);
+        // A faixa comum do topo fica: quem nao foi ampliado continua usando-a.
+        assert_eq!(novos["limit"], 8);
+    }
+
+    #[test]
+    fn read_files_sem_releitura_estigada_volta_intacto() {
+        // Resultado vivo: quem decide e o gate de cobertura, nao esta funcao.
+        let msgs = conversa_read_files(false);
+        let args = serde_json::json!({"paths": ["src/x.rs"], "limit": 8});
+        let (novos, quantos, extra) = widen_read_files(&msgs, &args, &ask_cortado());
+        assert_eq!((quantos, extra), (0, 0));
+        assert_eq!(novos, args);
+        // Argumento diferente: leitura nova, nao releitura.
+        let msgs = conversa_read_files(true);
+        let outro = serde_json::json!({"paths": ["src/x.rs"], "limit": 5});
+        let (_, quantos, _) = widen_read_files(&msgs, &outro, &ask_cortado());
+        assert_eq!(quantos, 0);
+    }
+
+    #[test]
+    fn read_files_dentro_do_batch_tambem_e_ampliado() {
+        let msgs = conversa_read_files(true);
+        let args = serde_json::json!({"calls": [
+            {"id": "a", "tool": "read_files",
+             "args": {"paths": ["src/x.rs", "src/y.rs"], "limit": 8}},
+            {"id": "b", "tool": "list_files", "args": {"path": "src"}}
+        ]});
+        let (novos, quantos, extra) = widen_batch(&msgs, &args, &ask_cortado());
+        assert_eq!((quantos, extra), (2, 8), "{novos}");
+        let calls = novos.get("calls").and_then(|v| v.as_array()).unwrap();
+        assert_eq!(calls[0]["args"]["paths"][0]["limit"], 12);
+        assert_eq!(calls[0]["args"]["paths"][1]["limit"], 12);
+        assert_eq!(calls[0]["args"]["paths"][0]["offset"], 1);
+        assert_eq!(calls[1]["tool"], "list_files", "o outro item fica intacto");
     }
 
     #[test]

@@ -171,12 +171,25 @@ pub const READ_FILES_DEFAULT_LIMIT: u32 = 120;
 /// topo vale `from = offset` com o `limit` comum, e assim por diante. Entrada sem
 /// `path` ou com caminho vazio e ignorada (nao vira faixa de lugar nenhum).
 pub fn read_keys(args: &Value) -> Vec<QueryKey> {
+    read_keys_indexed(args)
+        .into_iter()
+        .map(|(_, k)| k)
+        .collect()
+}
+
+/// As mesmas faixas de [`read_keys`], **com a posicao da entrada** no array `paths`.
+///
+/// `read_keys` perde a posicao (entrada invalida e pulada, entao o indice do vetor de
+/// saida nao e mais o do array). Quem precisa **reescrever** uma entrada especifica -
+/// a ampliacao pos-compactacao (ADR-041) - usa esta: e a mesma traducao, com o indice
+/// da entrada junto.
+pub fn read_keys_indexed(args: &Value) -> Vec<(usize, QueryKey)> {
     let Some(arr) = args.get("paths").and_then(|v| v.as_array()) else {
         return Vec::new();
     };
     let (shared_from, shared_limit) = range_of(args);
     let mut out = Vec::with_capacity(arr.len());
-    for item in arr {
+    for (pos, item) in arr.iter().enumerate() {
         let (path, own) = match item {
             Value::String(p) => (p.as_str(), None),
             Value::Object(_) => match item.get("path").and_then(|v| v.as_str()) {
@@ -190,14 +203,50 @@ pub fn read_keys(args: &Value) -> Vec<QueryKey> {
         }
         let (own_from, own_limit) = own.map(range_of).unwrap_or((None, None));
         let from = own_from.or(shared_from).unwrap_or(1);
-        let limit = own_limit.or(shared_limit).or(Some(READ_FILES_DEFAULT_LIMIT));
-        out.push(QueryKey {
-            path: normalize_path(path),
-            from,
-            to: limit.map(|l| from.saturating_add(l).saturating_sub(1)),
-        });
+        let limit = own_limit
+            .or(shared_limit)
+            .or(Some(READ_FILES_DEFAULT_LIMIT));
+        out.push((
+            pos,
+            QueryKey {
+                path: normalize_path(path),
+                from,
+                to: limit.map(|l| from.saturating_add(l).saturating_sub(1)),
+            },
+        ));
     }
     out
+}
+
+/// Reescreve a faixa de **uma** entrada de `paths` (F7.24, ADR-041).
+///
+/// Entrada que era string vira objeto `{"path", "offset", "limit"}` (a unica forma de
+/// expressar faixa por arquivo); entrada que ja era objeto ganha `offset`/`limit`
+/// proprios, que vencem a faixa comum do topo. As demais entradas - e qualquer outro
+/// campo dos argumentos - ficam exatamente como vieram.
+///
+/// `None` = `paths` nao existe, ou nao ha entrada naquela posicao (nada a reescrever).
+pub fn with_entry_range(args: &Value, pos: usize, from: u32, to: u32) -> Option<Value> {
+    let limit = to.saturating_sub(from).saturating_add(1);
+    let mut out = args.clone();
+    let arr = out.get_mut("paths")?.as_array_mut()?;
+    let entry = arr.get_mut(pos)?;
+    match entry {
+        Value::String(p) => {
+            let p = p.clone();
+            *entry = serde_json::json!({
+                "path": p,
+                "offset": from,
+                "limit": limit,
+            });
+        }
+        Value::Object(map) => {
+            map.insert("offset".to_string(), Value::from(from));
+            map.insert("limit".to_string(), Value::from(limit));
+        }
+        _ => return None,
+    }
+    Some(out)
 }
 
 /// Chaves que a chamada pediria ao indice.
@@ -320,7 +369,10 @@ mod tests {
                 to: Some(29)
             }
         );
-        let so_limit = keys_of("read_files", &json!({"paths": [{"path": "a.rs", "limit": 3}]}));
+        let so_limit = keys_of(
+            "read_files",
+            &json!({"paths": [{"path": "a.rs", "limit": 3}]}),
+        );
         assert_eq!(
             so_limit[0],
             QueryKey {
@@ -360,6 +412,63 @@ mod tests {
         // Sem `paths` (ou `paths` que nao e array): nada.
         assert!(keys_of("read_files", &json!({})).is_empty());
         assert!(keys_of("read_files", &json!({"paths": "a.rs"})).is_empty());
+    }
+
+    // --- reescrita da faixa de uma entrada (F7.24, ADR-041) ----------------
+
+    #[test]
+    fn read_keys_indexed_guarda_a_posicao_no_array() {
+        // Entrada invalida no meio: a posicao da segunda valida e 2, nao 1.
+        let k = read_keys_indexed(&json!({"paths": [{"offset": 1}, "a.rs", "b.rs"]}));
+        assert_eq!(k.len(), 2, "{k:?}");
+        assert_eq!(k[0].0, 1);
+        assert_eq!(k[0].1.path, "a.rs");
+        assert_eq!(k[1].0, 2);
+        // `read_keys` continua sendo a mesma lista, sem posicao.
+        let simples = read_keys(&json!({"paths": [{"offset": 1}, "a.rs", "b.rs"]}));
+        assert_eq!(simples, vec![k[0].1.clone(), k[1].1.clone()]);
+    }
+
+    #[test]
+    fn entrada_string_vira_objeto_ao_ganhar_faixa_propria() {
+        let args = json!({"paths": ["a.rs", "b.rs"], "limit": 8});
+        let novo = with_entry_range(&args, 1, 1, 12).expect("reescreve a entrada 1");
+        let paths = novo.get("paths").and_then(|v| v.as_array()).unwrap();
+        // A entrada 0 fica string (nao foi ampliada) e herda o `limit` do topo.
+        assert_eq!(paths[0], json!("a.rs"));
+        assert_eq!(paths[1], json!({"path": "b.rs", "offset": 1, "limit": 12}));
+        assert_eq!(novo["limit"], 8, "o topo nao e tocado");
+        // A traducao le de volta exatamente a faixa nova.
+        let k = read_keys(&novo);
+        assert_eq!(
+            k,
+            vec![
+                QueryKey {
+                    path: "a.rs".into(),
+                    from: 1,
+                    to: Some(8)
+                },
+                QueryKey {
+                    path: "b.rs".into(),
+                    from: 1,
+                    to: Some(12)
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn entrada_objeto_ganha_offset_e_limit_proprios() {
+        let args = json!({"paths": [{"path": "a.rs", "offset": 5, "limit": 2}], "limit": 50});
+        let novo = with_entry_range(&args, 0, 1, 12).unwrap();
+        let e = &novo["paths"][0];
+        assert_eq!(e["offset"], 1, "a faixa ampliada vence a pedida");
+        assert_eq!(e["limit"], 12);
+        assert_eq!(e["path"], "a.rs");
+        // Posicao/args que nao existem: nada a reescrever.
+        assert!(with_entry_range(&args, 3, 1, 2).is_none());
+        assert!(with_entry_range(&json!({"x": 1}), 0, 1, 2).is_none());
+        assert!(with_entry_range(&json!({"paths": [42]}), 0, 1, 2).is_none());
     }
 
     #[test]

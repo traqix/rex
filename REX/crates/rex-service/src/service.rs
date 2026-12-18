@@ -39,6 +39,11 @@ pub struct IndexStatus {
     pub reused: usize,
     /// Arquivos-fonte re-parseados nesta atualizacao.
     pub parsed: usize,
+    /// Referencias extraidas do codigo (arestas do grafo, ADR-020).
+    ///
+    /// Fica ao lado de `symbols` de proposito: e o par que diz se o indice so
+    /// catalogou nomes ou se tambem sabe quem usa quem.
+    pub refs: usize,
 }
 
 /// Resultado de um turno, com o que a interface precisa mostrar.
@@ -217,6 +222,7 @@ impl TurnService {
             ast_files: stats.ast_files,
             reused: delta.reused,
             parsed: delta.parsed,
+            refs: stats.refs,
         }
     }
 
