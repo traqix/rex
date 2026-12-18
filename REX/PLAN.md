@@ -217,6 +217,17 @@ Legenda: ✅ feito neste chassi · ⏳ fase seguinte
     errada. Métrica nova `compacted_structural` no painel e no evento `Compacted`.
     **Testes: 15 novos (5 + 2 + 5 unit + 3 e2e). Total no workspace: 367 passed, 0 failed.**
 
+- [x] **F7.20 — releitura pós-compactação ampliada até o símbolo inteiro (ADR-037).**
+   A compactação estiga o resultado e o grant da faixa vai com ele: a releitura é
+   **atendida**, não bloqueada. O chassi então usa o índice para uma coisa só: se a
+   faixa pedida **corta um símbolo** (`StructSym::clipped`), a chamada é reescrita com
+   `offset`/`limit` cobrindo o símbolo inteiro (`expand_range`) — uma volta entrega a
+   função completa em vez de meia função. Zero LLM: a decisão sai do índice em memória.
+   Sem índice (ou símbolo já inteiro, ou resultado ainda vivo), a chamada segue intacta
+   e o gate de cobertura decide como sempre. Métricas novas `reread_resolved` e
+   `reread_extra_lines`, com linha "releitura" no painel da janela.
+   **Testes: 4 e2e (`reread_e2e`). Total no workspace: 378 passed, 0 failed.**
+
 ## Riscos e mitigação
 | Risco | Mitigação |
 |---|---|

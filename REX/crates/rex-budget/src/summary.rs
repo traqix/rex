@@ -208,6 +208,34 @@ pub fn structural_line(key: &QueryKey, ans: &QueryAnswer) -> Option<String> {
     Some(clip(&out, MAX_STRUCT_CHARS))
 }
 
+/// Traduz a releitura pos-compactacao em faixa de linhas (F7.20, ADR-037).
+///
+/// Devolve `Some([from, to])` (o formato de [`QueryKey::to_vec`]) quando os argumentos
+/// sao exatamente os da chamada que foi estigada - mesma ferramenta, mesmos argumentos.
+/// Assim `read_file` de uma faixa ja resumida (que voltaria a gastar a janela inteira)
+/// e servido pelo indice com os simbolos que estavam ali.
+///
+/// Regras:
+/// - `read_file` cujo `args` **e** o `args` do stub (`==`, ou seja, chave canonica);
+/// - o mesmo `path` tambem pode vir em ordem de chave diferente (mesmo Value);
+/// - `read_files` e `read_file` sem `path` valido: nada (a chamada agrupada pode ter
+///   varias faixas - o indice responde uma por vez, quem chama itera);
+/// - qualquer outra ferramenta (`search_text`, `run_command`, `web_fetch`): nada.
+pub fn resolve_range(
+    prev: &str,
+    prev_args: &serde_json::Value,
+    name: &str,
+    args: &serde_json::Value,
+) -> Option<Vec<u32>> {
+    if prev != name || name != "read_file" || prev_args != args {
+        return None;
+    }
+    // A faixa sai de `keys_of` (rex-core): a MESMA traducao que a antecipacao e a
+    // consulta estrutural usam. Nada de reimplementar `offset`/`limit` aqui.
+    let key = rex_core::structure::keys_of(name, args).into_iter().next()?;
+    Some(key.to_vec())
+}
+
 /// O stub que substitui o resultado inteiro no historico.
 ///
 /// Mantem o prefixo `[resultado compactado` (contrato observavel das metricas e dos
@@ -320,7 +348,38 @@ mod tests {
             kind: kind.to_string(),
             line,
             end_line,
+            clipped: false,
         }
+    }
+
+    // --- releitura resolvida pelo indice (ADR-037) -------------------------
+
+    #[test]
+    fn releitura_exige_mesma_ferramenta_e_mesmos_argumentos() {
+        let a = serde_json::json!({"path": "src/x.rs", "limit": 30});
+        let b = serde_json::json!({"limit": 30, "path": "src/x.rs"});
+        assert_eq!(
+            resolve_range("read_file", &a, "read_file", &b),
+            Some(vec![1, 30]),
+            "a ordem das chaves nao muda os argumentos"
+        );
+        // Argumento diferente: nao e a mesma faixa.
+        let outro = serde_json::json!({"path": "src/x.rs", "limit": 20});
+        assert_eq!(resolve_range("read_file", &a, "read_file", &outro), None);
+        // Outra ferramenta que nao le faixa de linhas.
+        assert_eq!(resolve_range("search_text", &a, "search_text", &a), None);
+        assert_eq!(resolve_range("read_file", &a, "read_files", &a), None);
+        // Sem `path` (leitura agrupada): nada a resolver aqui.
+        let sem = serde_json::json!({"paths": ["src/x.rs"]});
+        assert_eq!(resolve_range("read_files", &sem, "read_files", &sem), None);
+    }
+
+    #[test]
+    fn releitura_sem_limit_superior_vai_ate_o_fim() {
+        let a = serde_json::json!({"path": "./src/x.rs"});
+        assert_eq!(resolve_range("read_file", &a, "read_file", &a), Some(vec![1, 0]));
+        let com_offset = serde_json::json!({"path": "src/x.rs", "offset": 40, "limit": 25});
+        assert_eq!(resolve_range("read_file", &com_offset, "read_file", &com_offset), Some(vec![40, 64]));
     }
 
     #[test]

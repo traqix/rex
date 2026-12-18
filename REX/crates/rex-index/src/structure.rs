@@ -30,6 +30,7 @@ pub fn answer(index: &Index, key: &QueryKey) -> QueryAnswer {
             kind: s.kind.as_str().to_string(),
             line: s.line,
             end_line: s.end_line,
+            clipped: s.line < key.from || s.end_line > to,
         })
         .collect();
     QueryAnswer { symbols, total_lines: file.lines, lang: file.lang.as_str().to_string() }

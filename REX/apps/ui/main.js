@@ -58,6 +58,10 @@ function showMetrics(m) {
   $("m-comp").textContent =
     `${m.compacted_anchors} âncora(s)` +
     (m.compacted_structural ? ` + ${m.compacted_structural} estrutura(s)` : "");
+  // F7.20 (ADR-037): releitura de faixa ja compactada resolvida pelo indice.
+  $("m-reread").textContent =
+    `${m.reread_resolved} resolvida(s)` +
+    (m.reread_extra_lines ? ` (+${m.reread_extra_lines} linha(s))` : "");
 }
 
 function setRunning(running) {

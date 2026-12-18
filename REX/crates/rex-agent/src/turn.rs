@@ -56,6 +56,10 @@ pub struct Metrics {
     pub index_reused: usize,
     /// Caracteres do bloco de retomada da sessao que entraram no prompt (ADR-024).
     pub resumed_chars: usize,
+    /// Releituras de faixa ja compactada resolvidas pelo indice (ADR-037).
+    pub reread_resolved: u32,
+    /// Linhas a mais entregues na ampliacao (faixa -> simbolo inteiro).
+    pub reread_extra_lines: u32,
 }
 
 /// Como o turno terminou.
@@ -358,6 +362,10 @@ impl Agent {
             let mut any_novelty = false;
             let mut any_action = false;
             for call in &resp.tool_calls {
+                // Releitura de faixa ja compactada (ADR-037): os argumentos ficam os
+                // mesmos, mas a faixa e ampliada ate o simbolo inteiro que o indice
+                // conhece ali - o modelo recebe a funcao completa de uma vez.
+                let call = &self.widen_reread(&messages, call, &mut metrics);
                 self.emit(TurnEvent::ToolCalled {
                     round: meter.rounds,
                     name: call.name.clone(),
@@ -409,6 +417,43 @@ impl Agent {
             had_novelty = any_novelty;
             had_action = any_action;
         }
+    }
+
+    /// Releitura de faixa ja compactada (F7.20, ADR-037).
+    ///
+    /// Se a chamada repete os argumentos de um resultado que a compactacao estigou,
+    /// consulta o indice e **amplia a faixa ate o simbolo inteiro**. Sem indice (ou
+    /// sem simbolo cortado) a chamada segue intacta - o caminho antigo continua
+    /// valendo, e o gate de cobertura decide como sempre.
+    fn widen_reread(
+        &self,
+        messages: &[Message],
+        call: &ToolCall,
+        metrics: &mut Metrics,
+    ) -> ToolCall {
+        let Some(handle) = &self.index else { return call.clone() };
+        let Some(key) = crate::reread::matched(messages, call) else { return call.clone() };
+        let widened = handle.read(|idx| crate::reread::widen(idx, &key));
+        let Some((from, to)) = widened else { return call.clone() };
+        let pedido_from = key.from;
+        let pedido_to = key.to.unwrap_or(0);
+        if from == pedido_from && pedido_to != 0 && to == pedido_to {
+            return call.clone();
+        }
+        let mut out = call.clone();
+        if let Some(obj) = out.args.as_object_mut() {
+            obj.insert("offset".into(), serde_json::Value::from(from));
+            obj.insert("limit".into(), serde_json::Value::from(to.saturating_sub(from) + 1));
+        }
+        metrics.reread_resolved += 1;
+        // So conta linhas a mais quando a faixa pedida tinha fim explicito: sem
+        // `limit` a chamada ja ia ate o fim do arquivo e nao ha o que ampliar.
+        if let Some(pedido_to) = key.to {
+            let antes = pedido_to.saturating_sub(pedido_from).saturating_add(1);
+            metrics.reread_extra_lines +=
+                (to.saturating_sub(from) + 1).saturating_sub(antes);
+        }
+        out
     }
 
     /// Despacha com cache por argumento canonico (ADR-016). So ferramentas puras

@@ -21,6 +21,11 @@ pub struct StructSym {
     pub line: u32,
     /// 1-based, inclusivo.
     pub end_line: u32,
+    /// O simbolo nao caiba na faixa entregue: comeca (ou acaba) fora dela.
+    ///
+    /// A releitura manual (ADR-037) chega ate o fim do simbolo neste caso, e nao so
+    /// ate o fim da faixa - senao a funcao sairia cortada no meio.
+    pub clipped: bool,
 }
 
 /// Faixa de linhas pedida a um arquivo: 1-based, inclusiva. `to = None` = ate o fim.
@@ -40,6 +45,59 @@ pub struct QueryAnswer {
     pub symbols: Vec<StructSym>,
     pub total_lines: u32,
     pub lang: String,
+}
+
+impl QueryKey {
+    /// Indice (0-based) no vetor canonico `['path', from, limit]`.
+    ///
+    /// E assim que a faixa resolvida viaja entre crates sem Json: `rex-budget`
+    /// devolve `Vec<u32>` e quem le sabe a ordem (ADR-037).
+    pub fn to_vec(&self) -> Vec<u32> {
+        vec![self.from, self.to.unwrap_or(0)]
+    }
+
+    /// Le de volta o que [`QueryKey::to_vec`] gerou, com o caminho a parte.
+    pub fn from_vec(path: &str, v: &[u32]) -> QueryKey {
+        QueryKey {
+            path: normalize_path(path),
+            from: v.first().copied().unwrap_or(1).max(1),
+            to: v.get(1).copied().filter(|t| *t > 0),
+        }
+    }
+}
+
+/// Faixa ampliada para o **simbolo inteiro** (F7.20, ADR-037).
+///
+/// Quando a faixa entregue corta um simbolo ao meio (`StructSym::clipped`), a
+/// releitura volta com `from`/`to` estendidos ate os limites do simbolo - senao a
+/// funcao sairia cortada e o modelo pediria a releitura outra vez.
+///
+/// `None` = nada a ampliar (todo simbolo da faixa ja cabe nela).
+pub fn expand_range(key: &QueryKey, ans: &QueryAnswer) -> Option<(u32, u32)> {
+    if ans.total_lines == 0 {
+        return None;
+    }
+    let mut from = key.from;
+    let mut to = key.to.unwrap_or(ans.total_lines).min(ans.total_lines).max(from);
+    let mut changed = false;
+    for s in &ans.symbols {
+        if !s.clipped {
+            continue;
+        }
+        if s.line >= 1 && s.line < from {
+            from = s.line;
+            changed = true;
+        }
+        if s.end_line > to {
+            to = s.end_line.min(ans.total_lines);
+            changed = true;
+        }
+    }
+    if changed {
+        Some((from, to))
+    } else {
+        None
+    }
 }
 
 /// Caminho canonico: `/` e sem `./` na frente (o mesmo que o indice usa).
@@ -121,6 +179,18 @@ mod tests {
         assert!(keys_of("run_command", &json!({"command": "ls"}))
             .is_empty());
         assert!(keys_of("read_file", &json!({})).is_empty());
+    }
+
+    #[test]
+    fn faixa_vai_e_volta_em_vetor_de_u32() {
+        let k = QueryKey { path: "./src/x.rs".into(), from: 10, to: Some(40) };
+        let v = k.to_vec();
+        assert_eq!(v, vec![10, 40]);
+        assert_eq!(QueryKey::from_vec("src\\x.rs", &v), QueryKey { path: "src/x.rs".into(), ..k });
+        // `to = None` viaja como 0 e volta a ser None (nao "linha 0").
+        let todo = QueryKey { path: "a.rs".into(), from: 1, to: None };
+        assert_eq!(todo.to_vec(), vec![1, 0]);
+        assert_eq!(QueryKey::from_vec("a.rs", &todo.to_vec()).to, None);
     }
 
     #[test]

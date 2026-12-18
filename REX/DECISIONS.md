@@ -1000,3 +1000,58 @@ busca, web) — não há estrutura indexada para esses resultados, e o ADR-021 s
 Testes: 15 novos (5 em `rex_core::structure`, 2 em `rex_index::structure`, 5 unit de
 `structural_line` + stub no `rex_budget::summary`, 3 e2e em `structural_stub_e2e`) —
 **367 no workspace, 0 falhas, 0 warnings** (era 352).
+
+---
+
+## ADR-037 — Releitura pós-compactação ampliada até o símbolo inteiro
+
+**Contexto.** O ADR-036 deu ao stub a linha estrutural: o modelo passa a saber que na faixa
+que ele leu havia `function retry_after (12-30)`. Mas estigar um resultado **devolve o grant**
+daquela faixa (ADR-005: a cobertura é função dos resultados vivos). Então a releitura da mesma
+faixa não é bloqueada — ela é **atendida de novo, inteira**. É o ping-pong que o ADR-021 tinha
+anotado como custo honesto: compacta, o modelo relê, estoura a janela, compacta de novo.
+
+E havia um segundo caso, pior: a faixa pedida cortava um símbolo ao meio (`offset=12, limit=8`
+numa função de 19 linhas). O modelo recebia meia função, descobria pela linha estrutural que o
+resto existia e pedia outra leitura — duas voltas para o que caberia numa.
+
+**Decisão.**
+
+1. **`StructSym.clipped`** (`rex-core::structure`): a consulta ao índice (`rex_index::structure::answer`)
+   marca `clipped = s.line < key.from || s.end_line > to` — o símbolo **não cabe** na faixa
+   entregue. É o sinal de "aqui há mais coisa do que o modelo recebeu".
+2. **`expand_range(key, ans) -> Option<(u32, u32)>`** (`rex-core::structure`): devolve a faixa
+   estendida até `line..=end_line` de **todos** os símbolos cortados. `None` = nada a ampliar
+   (a faixa já é a certa) — o caminho antigo continua valendo, sem caso especial.
+3. **Reconhecimento por argumento, não por texto** (`rex-agent::reread`):
+   - `index_calls(messages)` (em `rex-budget::compaction`) reconstrói `tool_call_id → (nome, args)`
+     das chamadas já estigadas;
+   - `resolve_range(prev, prev_args, name, args)` (em `rex-budget::summary`) compara a **chave
+     canônica** de argumentos (`Value` sem `preserve_order` → ordem de chaves não conta) e devolve
+     `Some([from, to])` só para `read_file`; `read_files` (várias faixas), `search_text`,
+     `run_command` e `web_fetch` devolvem `None`: nesses não existe "faixa de linhas".
+   - `reread::matched(messages, call)` casa as duas coisas e exige que o resultado anterior esteja
+     **estigado** (`msg.compacted == true`). Se o resultado está vivo, quem decide é o gate de
+     cobertura — esta função não interfere.
+4. **A ampliação acontece no `run_loop`, antes do despacho** (`Agent::widen_reread`): com a
+   chamada reconhecida, o índice em memória responde e `offset`/`limit` são **reescritos** para a
+   faixa ampliada. O modelo pede o que pediu; o chassi entrega o símbolo inteiro. Sem índice no
+   turno, ou arquivo fora dele, a chamada segue intacta.
+5. **Observável**: `Metrics.reread_resolved` (quantas releituras foram ampliadas) e
+   `Metrics.reread_extra_lines` (linhas a mais entregues; só conta quando a faixa pedida tinha
+   `limit` explícito — sem `limit` ela já ia até o fim do arquivo). Painel: linha `releitura`
+   (`#m-reread`).
+
+**Consequência.** Depois de compactar, reler a mesma faixa passa a trazer o símbolo **completo**
+numa volta só: o caso "meia função" deixa de existir e a repetição deixa de ser idêntica à
+anterior (a janela recebe algo novo, então a estagnação do orçamento não é zerada por engano).
+O cache do turno continua limpo a cada ação (ADR-016): a ampliação é recalculada, não memorizada.
+
+**Não feito de propósito.** Não há ampliação para `search_text`/`web_fetch`/`run_command`: esses
+resultados não têm faixa de linhas indexada. E a ampliação não vale para resultado **vivo** — aí
+a leitura repetida é bloqueada pelo gate, que é o comportamento correto (ADR-005).
+
+Testes: 11 novos — 4 unit em `rex_agent::reread` (`matched`/`widen`), 3 unit de
+`clipped`/`expand_range`/`resolve_range` (`rex-core::structure`, `rex-index::structure`,
+`rex-budget::summary`) e 4 e2e em `reread_e2e` — **378 no workspace, 43 suítes, 0 falhas,
+0 warnings** (era 367 em 42).

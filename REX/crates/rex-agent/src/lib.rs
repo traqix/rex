@@ -7,6 +7,7 @@ pub mod actionplan;
 pub mod anticipate;
 pub mod events;
 pub mod prompt;
+pub mod reread;
 pub mod turn;
 
 pub use actionplan::{detect_intent, plan_action, ActionPlan, Intent};
