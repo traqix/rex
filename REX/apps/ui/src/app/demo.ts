@@ -65,6 +65,7 @@ const TRANSCRIPTS: Record<string, Transcript> = {
     turns: [
       {
         n: 1,
+        at_ms: now - 5 * 60 * 1000,
         query: "leia Cargo.toml e me diga o que o projeto faz",
         answer:
           "O workspace `rex` e' um chassi de harness em Rust.\n\n- `rex-core`: configuracao e tipos base\n- `rex-index`: indice do projeto por AST\n- `rex-agent`: loop do turno\n- `rex-service`: ponte com a janela\n\nO modelo so decide o proximo passo; leitura, indice e orcamento sao do chassi.",
@@ -79,6 +80,7 @@ const TRANSCRIPTS: Record<string, Transcript> = {
       },
       {
         n: 2,
+        at_ms: now - 4 * 60 * 1000,
         query: "quais crates dependem de rex-core?",
         answer:
           "Praticamente todos: `rex-core` e' a base de configuracao. Dependem dele `rex-index`, `rex-agent`, `rex-tools`, `rex-service` e a CLI.\n\n`rex-session` so depende de `serde` — ele nao conhece configuracao, so o formato do `.jsonl`.",
@@ -93,6 +95,7 @@ const TRANSCRIPTS: Record<string, Transcript> = {
       },
       {
         n: 3,
+        at_ms: now - 3 * 60 * 1000,
         query: "e o formato do .jsonl das sessoes?",
         answer:
           "Cada linha e' um `Line` serializado:\n\n```json\n{\"kind\":\"turn\",\"n\":2}\n{\"kind\":\"user\",\"text\":\"...\"}\n{\"kind\":\"tool\",\"round\":1,\"name\":\"read_file\"}\n{\"kind\":\"answer\",\"text\":\"...\"}\n{\"kind\":\"stop\",\"reason\":\"completed\",\"rounds\":2,\"tokens\":5320}\n```\n\nLeitura tolerante: linha invalida e' descartada, o resto continua.",
@@ -112,6 +115,7 @@ const TRANSCRIPTS: Record<string, Transcript> = {
     turns: [
       {
         n: 1,
+        at_ms: now - 27 * 60 * 60 * 1000,
         query: "onde esta o indice AST e como ele e montado?",
         answer:
           "O indice vive em `crates/rex-index`. `IndexHandle::refresh()` faz o delta (rele o que mudou, reaproveita o resto do cache) e o grafo de referencias e' montado por linguagem.",
@@ -132,6 +136,7 @@ const TRANSCRIPTS: Record<string, Transcript> = {
     turns: [
       {
         n: 1,
+        at_ms: now - 53 * 60 * 60 * 1000,
         query: "rode o doctor e me resuma o que esta falhando",
         answer:
           "O diagnostico tem 1 falha: `modelo.api_key` ausente (nenhuma das variaveis REX_API_KEY/OPENROUTER_API_KEY esta no ambiente).",
@@ -142,6 +147,7 @@ const TRANSCRIPTS: Record<string, Transcript> = {
       },
       {
         n: 2,
+        at_ms: now - 52 * 60 * 60 * 1000,
         query: "e o indice, esta saudavel?",
         answer: "Sim: 42 arquivos-fonte, 318 simbolos, 118 referencias, AST completo.",
         tools: [{ round: 1, name: "list_files", target: "crates", chars: 420, blocked: false, action: false }],

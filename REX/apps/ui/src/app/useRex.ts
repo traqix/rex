@@ -36,6 +36,8 @@ function liveTurn(query: string): LiveTurn {
   return {
     // `n` = numero do turno na sessao; reservado na hora de enviar (ver `send`).
     n: 0,
+    // Instante em que o pedido saiu: o mesmo `at_ms` que o Rust grava no `.jsonl`.
+    at_ms: Date.now(),
     query,
     answer: "",
     tools: [],

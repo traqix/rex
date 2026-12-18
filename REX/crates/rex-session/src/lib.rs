@@ -43,8 +43,14 @@ pub enum Line {
         model: String,
     },
     /// Inicio de um turno (numeracao 1-based, monotonica dentro da sessao).
+    ///
+    /// `at_ms` e' o instante (ms desde a epoch) em que o turno comecou: e' o que
+    /// deixa a janela agrupar a thread por dia. Arquivos antigos nao tem o campo
+    /// (`default` = 0, "sem data") — nunca quebra o parse.
     Turn {
         n: u32,
+        #[serde(default)]
+        at_ms: u64,
     },
     User {
         text: String,
@@ -147,7 +153,13 @@ impl Session {
         let no_disco = last_turn(&read(&self.path));
         let n = no_disco.max(self.turns) + 1;
         self.turns = n;
-        append_line(&self.path, &Line::Turn { n })?;
+        append_line(
+            &self.path,
+            &Line::Turn {
+                n,
+                at_ms: now_ms(),
+            },
+        )?;
         append_line(
             &self.path,
             &Line::User {
@@ -268,7 +280,7 @@ fn last_turn(lines: &[Line]) -> u32 {
     lines
         .iter()
         .filter_map(|l| match l {
-            Line::Turn { n } => Some(*n),
+            Line::Turn { n, .. } => Some(*n),
             _ => None,
         })
         .max()
@@ -300,7 +312,7 @@ fn digests(lines: &[Line]) -> Vec<TurnDigest> {
     let mut cur: Option<TurnDigest> = None;
     for line in lines {
         match line {
-            Line::Turn { n } => {
+            Line::Turn { n, .. } => {
                 if let Some(c) = cur.take() {
                     out.push(c);
                 }
@@ -431,6 +443,8 @@ pub struct ToolStep {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Turn {
     pub n: u32,
+    /// Instante em que o turno comecou (ms desde a epoch); `0` em arquivo antigo.
+    pub at_ms: u64,
     pub query: String,
     pub answer: String,
     pub tools: Vec<ToolStep>,
@@ -463,12 +477,13 @@ pub fn transcript(path: &Path, id: &str) -> Transcript {
     let mut cur: Option<Turn> = None;
     for line in lines {
         match line {
-            Line::Turn { n } => {
+            Line::Turn { n, at_ms } => {
                 if let Some(c) = cur.take() {
                     turns.push(c);
                 }
                 cur = Some(Turn {
                     n,
+                    at_ms,
                     query: String::new(),
                     answer: String::new(),
                     tools: Vec::new(),
@@ -553,7 +568,7 @@ pub fn list(root: &Path) -> Vec<SessionInfo> {
         let turns = lines
             .iter()
             .filter_map(|l| match l {
-                Line::Turn { n } => Some(*n),
+                Line::Turn { n, .. } => Some(*n),
                 _ => None,
             })
             .max()
@@ -622,7 +637,11 @@ mod tests {
 
         let lines = s.lines();
         assert!(matches!(&lines[0], Line::Header { version, .. } if *version == VERSION));
-        assert_eq!(lines[1], Line::Turn { n: 1 });
+        assert!(
+            matches!(&lines[1], Line::Turn { n: 1, at_ms } if *at_ms > 0),
+            "o Turn grava o instante em que comecou: {:?}",
+            lines[1]
+        );
         assert_eq!(
             lines[2],
             Line::User {
@@ -817,6 +836,29 @@ mod tests {
         assert_eq!(t.open, 0);
         assert_eq!(t.lines, 0);
         assert_eq!(t.id, "nao-existe");
+    }
+
+    #[test]
+    fn turn_de_arquivo_antigo_sem_at_ms_le_como_zero() {
+        // O `at_ms` entrou depois do formato v1: arquivo gravado antes dele continua
+        // legivel e o turno aparece como "sem data" em vez de quebrar o parse.
+        let dir = temp_dir("at-ms-antigo");
+        let path = Session::path_of(&dir, "antiga");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let raw = [
+            r#"{"kind":"header","version":1,"id":"antiga","created_ms":1,"workspace":"ws","model":"m"}"#,
+            r#"{"kind":"turn","n":1}"#,
+            r#"{"kind":"user","text":"antigo"}"#,
+            r#"{"kind":"stop","reason":"completed","rounds":1,"tokens":7}"#,
+        ]
+        .join("\n");
+        std::fs::write(&path, raw).unwrap();
+
+        let t = transcript(&path, "antiga");
+        assert_eq!(t.turns.len(), 1, "{:?}", t.turns);
+        assert_eq!(t.turns[0].n, 1);
+        assert_eq!(t.turns[0].at_ms, 0, "sem data = 0, nunca erro");
+        assert_eq!(t.turns[0].query, "antigo");
     }
 
     #[test]

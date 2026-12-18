@@ -588,7 +588,7 @@ fn cmd_sessions(args: &[String]) -> i32 {
         }
         for line in rex_session::read(&path) {
             match line {
-                rex_session::Line::Turn { n } => println!("--- turno {n} ---"),
+                rex_session::Line::Turn { n, .. } => println!("--- turno {n} ---"),
                 rex_session::Line::User { text } => println!("  pedido: {text}"),
                 rex_session::Line::Tool {
                     round,

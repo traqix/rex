@@ -169,6 +169,9 @@ export interface ToolStep {
 /// Um turno inteiro. `stop: null` = turno **aberto** (a janela fechou no meio).
 export interface Turn {
   n: number;
+  /// Instante em que o turno comecou (ms desde a epoch). `0` em sessao antiga:
+  /// a thread trata como "sem data" e agrupa no separador mais antigo.
+  at_ms: number;
   query: string;
   answer: string;
   tools: ToolStep[];
