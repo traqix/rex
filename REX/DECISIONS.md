@@ -818,3 +818,55 @@ externo, nao ha binario baixado, funciona offline e no Windows).
 JS/TS sem mudar de API (`impact("simbolo", n)` idem). **317 testes no workspace, 0 falhas**
 (era 301): +11 unit em `rex_index::jsast`, +5 e2e em `js_ast_e2e`, e os 2 asserts que diziam
 "js ainda e lexico" foram invertidos para afirmar o AST.
+
+---
+
+## ADR-033 — AST de Go e Java: cobertura total das linguagens do indice
+
+**Contexto.** Os ADR-022 (Rust), 024 (Python) e 032 (JS/TS) deixaram Go e Java como a ultima
+excecao: `Lang::Go` e `Lang::Java` existiam, tinham scanner lexico por linha e o `RefGraph`
+os tratava por tokenizacao. O lexico acerta `func`/`class` na maioria dos casos e erra em
+quatro pontos: metodo de Go confundido com funcao quando o receptor quebra linha,
+`type X struct` vs `type X interface` decidido por substring, funcao anonima (`func() {}`)
+entrando como se fosse de topo, e linha/fim por contagem de chaves.
+
+**Decisao.** `crates/rex-index/src/gojava.rs` implementa `SymbolExtractor` para `Lang::Go` e
+`Lang::Java` com `tree-sitter` (as mesmas 0.23/0.25 do ADR-032, gramaticas `tree-sitter-go`
+e `tree-sitter-java` compiladas no build). A escolha da gramatica e' por extensao:
+
+- `.go` -> Go;
+- `.java` -> Java;
+- `.kt` (que `Lang::from_path` mapeia para `Lang::Java`) **nao** tem gramatica aqui: o
+  `extract` devolve `None` e o arquivo cai no lexico de proposito — Kotlin nao e' Java.
+
+**Simbolos.** Go: `function_declaration` -> Function, `method_declaration` -> Method,
+`type_spec` cujo tipo e' `struct_type` -> Struct, `interface_type` -> Trait; o alias de
+tipo (`type Id = string`) -> Trait tambem (o lexico fazia o mesmo). Java: `class_declaration`
+e `record_declaration` -> Class, `interface_declaration` -> Trait, `enum_declaration` ->
+Enum, `method_declaration` -> Method, `constructor_declaration` -> Method. Classe
+aninhada entra; classe **local** (declarada dentro de um corpo de metodo) nao — o
+`Collector` so desce em `class_body`/`interface_body`/`enum_body`/`record_declaration_body`
+e em corpos de topo, nunca em `block`.
+
+**Linha e doc.** Linha/fim pelo `start_position`/`end_position` (o `end_position` na coluna 0
+da linha seguinte e' recuado, mesma regra do `jsast`). `@Override` e o `public` do Java nao
+deslocam a linha: o no do metodo ja comeca no `public`, e a anotacao fica no no irmao
+anterior. `doc` vem do comentario imediatamente acima (`//` em Go, `/** */` ou `//` em Java),
+subindo para o `modifiers`/`annotation` pai; linhas que comecam com `@` saem (a tag e'
+contrato, nao descricao).
+
+**Referencias.** `call_expression` em Go (callee = identificador ou ultimo segmento de
+`selector_expression`) e `method_invocation`/`object_creation_expression` em Java; acesso
+qualificado (`selector_expression`, `field_access`) entra como `call = false`. Comentario e
+string sao nos proprios e nao passam pelo caminhador.
+
+**Queda.** `root_node().has_error()` -> `None` -> scanner lexico. `.kt` e arquivo quebrado
+mantem o arquivo no indice.
+
+**Cache.** `CACHE_VERSION` 5 -> 6 (simbolos e referencias de Go/Java mudam de forma).
+
+**Consequencia.** Todas as linguagens que `is_source_file` declara como fonte tem caminho de
+AST: Rust (`syn`), Python (`rustpython-parser`), JS/TS, Go e Java (`tree-sitter`). A partir
+daqui "lexico" so acontece por sintaxe invalida ou extensao sem gramatica — nao por lacuna.
+**338 testes no workspace, 0 falhas** (era 317): +16 unit em `rex_index::gojava` e +5 e2e em
+`gojava_ast_e2e`; os asserts que diziam "go ainda e lexico" foram invertidos.

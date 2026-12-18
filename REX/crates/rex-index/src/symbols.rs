@@ -97,7 +97,8 @@ fn ast_extractor(lang: Lang) -> Option<&'static dyn SymbolExtractor> {
         Lang::Rust => Some(&crate::ast::RustAst),
         Lang::Python => Some(&crate::pyast::PyAst),
         Lang::JsTs => Some(&crate::jsast::JsAst),
-        _ => None,
+        Lang::Go | Lang::Java => Some(&crate::gojava::GoJavaAst),
+        Lang::Other => None,
     }
 }
 

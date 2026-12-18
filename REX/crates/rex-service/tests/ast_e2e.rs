@@ -75,15 +75,18 @@ fn ast_e_marcado_atravessa_o_cache_em_disco() {
 #[test]
 fn outras_linguagens_continuam_lexicas() {
     let dir = temp("py");
-    // Rust, Python e JS/TS tem AST (ADR-022/024/032); Go e Java seguem no lexico.
+    // Rust, Python, JS/TS, Go e Java tem AST (ADR-022/024/032/033); sobra Kotlin,
+  // que cai em `Lang::Java` mas nao tem gramatica.
     std::fs::write(dir.join("src/a.py"), "def alpha():\n    pass\n").unwrap();
     std::fs::write(dir.join("src/a.js"), "function alpha() {}\n").unwrap();
-    std::fs::write(dir.join("src/a.go"), "func alpha() {}\n").unwrap();
+    std::fs::write(dir.join("src/a.go"), "package main\n\nfunc alpha() {}\n").unwrap();
+  std::fs::write(dir.join("src/Main.kt"), "fun main() {}\n").unwrap();
     let idx = rex_index::Index::build(&dir).unwrap();
     assert!(idx.file("src/a.py").unwrap().ast, "python vem do AST");
     assert!(idx.file("src/a.js").unwrap().ast, "javascript agora vem do AST");
-    assert!(!idx.file("src/a.go").unwrap().ast, "go ainda e scanner lexico");
-    assert_eq!(idx.stats.ast_files, 2, "py e js contaram como AST: {:?}", idx.stats);
+    assert!(idx.file("src/a.go").unwrap().ast, "go agora vem do AST (ADR-033)");
+  assert!(!idx.file("src/Main.kt").unwrap().ast, "kotlin segue scanner lexico");
+    assert_eq!(idx.stats.ast_files, 3, "py, js e go contaram como AST: {:?}", idx.stats);
     assert_eq!(idx.file("src/a.py").unwrap().symbols.len(), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }

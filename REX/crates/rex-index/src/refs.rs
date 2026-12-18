@@ -335,6 +335,12 @@ pub fn extract_refs(path: &str, content: &str) -> Vec<FileRef> {
             return refs;
         }
     }
+    // Go e Java tambem tem AST (ADR-033).
+    if lang == Lang::Go || lang == Lang::Java {
+        if let Some(refs) = crate::gojava::refs(path, content) {
+            return refs;
+        }
+    }
     // JS/TS tambem tem AST (ADR-032): `tree-sitter` da chamada/acesso de verdade.
     if lang == Lang::JsTs {
         if let Some(refs) = crate::jsast::refs(path, content) {

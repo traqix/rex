@@ -98,7 +98,16 @@ Legenda: ✅ feito neste chassi · ⏳ fase seguinte
    `member_expression`; `template_string` desmontada, string/comentario fora);
    `parse` com erro devolve `None` → lexico; cache v5 (ADR-032);
    11 unit em `rex_index::jsast` + 5 e2e (`js_ast_e2e`). Fecha a excecao do ADR-023:
-   Go e Java seguem no scanner lexico. **317 testes, 0 falhas.**
+   **317 testes, 0 falhas.**
+  7.1 **Go e Java com AST** ✅ — `gojava.rs`: `function_declaration`→`Function`,
+  `method_declaration`(Go)→`Method`, `type_spec struct_type`→`Struct`,
+  `interface_type`→`Trait`, Java `class`/`record`→`Class`, `interface`→`Trait`,
+  `enum`→`Enum`, `method`/`constructor`→`Method`; classe aninhada entra, classe local
+  não; linha/fim por `start_position`/`end_position`, anotação (`@Override`) não desloca
+  a linha; `doc` do comentário acima com `@tag` fora; refs de `call_expression` /
+  `method_invocation` / `object_creation_expression`; `.kt` e sintaxe quebrada caem no
+  léxico; cache v6 (ADR-033); 16 unit + 5 e2e (`gojava_ast_e2e`).
+  **338 testes, 0 falhas.** Cobertura de AST fechada: Rust, Python, JS/TS, Go, Java.
 7. **histórico e sessões** ✅ — crate `rex-session` (`.rex/sessions/<id>.jsonl`
    append-only, `kind` por linha: `Header`/`Turn`/`User`/`Tool`/`Answer`/`Stop`; numeração
    `max(Turn)+1` recalculada do disco); **retomada é resumo, não replay** — os últimos N turnos

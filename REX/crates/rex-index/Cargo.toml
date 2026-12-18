@@ -16,6 +16,8 @@ rustpython-ast.workspace = true
 tree-sitter.workspace = true
 tree-sitter-javascript.workspace = true
 tree-sitter-typescript.workspace = true
+tree-sitter-go.workspace = true
+tree-sitter-java.workspace = true
 
 [lints]
 workspace = true

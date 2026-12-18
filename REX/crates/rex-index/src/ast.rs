@@ -422,8 +422,12 @@ mod tests {
         assert!(ast_py, "python tambem tem AST (ADR-024)");
         let (_, ast_js) = extract_symbols_ex("a.js", "function ok() {}\n");
         assert!(ast_js, "js tambem tem AST (ADR-032)");
-        // Go e Java continuam no scanner lexico.
-        let (_, ast_go) = extract_symbols_ex("a.go", "func ok() {}\n");
-        assert!(!ast_go, "go ainda e lexico");
+        let (_, ast_go) = extract_symbols_ex("a.go", "package main\n\nfunc ok() {}\n");
+        assert!(ast_go, "go tem AST (ADR-033)");
+        let (_, ast_java) = extract_symbols_ex("A.java", "class A { void m() {} }\n");
+        assert!(ast_java, "java tem AST (ADR-033)");
+        // `.kt` cai em `Lang::Java` mas nao tem gramatica: segue lexico.
+        let (_, ast_kt) = extract_symbols_ex("Main.kt", "fun main() {}\n");
+        assert!(!ast_kt, "kotlin nao tem gramatica: lexico");
     }
 }
