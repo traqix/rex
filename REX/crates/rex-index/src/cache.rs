@@ -18,7 +18,8 @@ pub const CACHE_DIR: &str = ".rex";
 pub const CACHE_FILE: &str = "index.json";
 /// Formato do arquivo. Incrementar invalida caches antigos.
 /// v2: cada entrada passou a guardar tambem as referencias (ADR-020).
-pub const CACHE_VERSION: u32 = 2;
+/// v3: cada entrada guarda se os simbolos vieram de AST real (ADR-022).
+pub const CACHE_VERSION: u32 = 3;
 
 /// Uma entrada do cache: o que foi extraido de um arquivo-fonte na ultima varredura.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -31,6 +32,9 @@ pub struct CachedFile {
     /// Referencias extraidas no mesmo passe do parsing (ADR-020).
     #[serde(default)]
     pub refs: Vec<FileRef>,
+    /// `true` quando os simbolos vieram de um AST real (ADR-022), nao do lexico.
+    #[serde(default)]
+    pub ast: bool,
 }
 
 /// O cache inteiro: so um invalido por versao ou por raiz diferente.
@@ -127,6 +131,7 @@ mod tests {
                 lines: 1,
                 symbols: vec![],
                 refs: vec![],
+                ast: false,
             }],
         };
         cache.save(&dir).unwrap();
@@ -170,6 +175,7 @@ mod tests {
                 lines: 1,
                 symbols: vec![],
                 refs: vec![],
+                ast: false,
             }],
         };
         assert!(cache.lookup("a.rs", 100, 10).is_some());

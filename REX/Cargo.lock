@@ -475,9 +475,11 @@ name = "rex-index"
 version = "0.1.0"
 dependencies = [
  "notify",
+ "proc-macro2",
  "rex-core",
  "serde",
  "serde_json",
+ "syn 2.0.119",
 ]
 
 [[package]]

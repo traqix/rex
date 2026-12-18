@@ -28,6 +28,10 @@ url = "2"
 encoding_rs = "0.8"
 ureq = "2"
 notify = "9"
+# AST real do Rust (ADR-022): `full` da o parser, `visit` da o caminhador de expressoes.
+syn = { version = "2", features = ["full", "visit"] }
+# `span-locations` e o que permite `Span::start().line` (linha 1-based exata de cada item).
+proc-macro2 = { version = "1", features = ["span-locations"] }
 
 rex-core = { path = "crates/rex-core" }
 rex-budget = { path = "crates/rex-budget" }

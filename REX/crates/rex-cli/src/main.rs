@@ -106,9 +106,10 @@ fn cmd_index(args: &[String]) -> i32 {
     let handle = std::sync::Arc::new(rex_index::IndexHandle::new(&cfg.workspace));
     let delta = handle.refresh();
     println!(
-        "{} arquivos, {} fontes, {} simbolos · {} relidos, {} reaproveitados (raiz {})",
+        "{} arquivos, {} fontes ({} com AST), {} simbolos · {} relidos, {} reaproveitados (raiz {})",
         handle.stats().files,
         handle.stats().source_files,
+        handle.stats().ast_files,
         handle.stats().symbols,
         delta.parsed,
         delta.reused,

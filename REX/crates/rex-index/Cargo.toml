@@ -9,3 +9,5 @@ rex-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 notify.workspace = true
+syn.workspace = true
+proc-macro2.workspace = true

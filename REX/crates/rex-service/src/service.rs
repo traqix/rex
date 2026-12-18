@@ -31,6 +31,8 @@ pub struct IndexStatus {
     pub files: usize,
     pub source_files: usize,
     pub symbols: usize,
+    /// Arquivos-fonte cujos simbolos vieram de um AST real (ADR-022).
+    pub ast_files: usize,
     /// Arquivos-fonte que vieram do cache nesta atualizacao (nao foram relidos).
     pub reused: usize,
     /// Arquivos-fonte re-parseados nesta atualizacao.
@@ -121,6 +123,7 @@ impl TurnService {
             files: stats.files,
             source_files: stats.source_files,
             symbols: stats.symbols,
+            ast_files: stats.ast_files,
             reused: delta.reused,
             parsed: delta.parsed,
         }

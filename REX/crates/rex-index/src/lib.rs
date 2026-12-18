@@ -4,6 +4,7 @@
 //! `IndexHandle` (ADR-018) mantem o indice **vivo**: entre turnos, so o que mudou
 //! (`mtime` + tamanho) e re-parseado, e o resultado fica em `.rex/index.json`.
 
+pub mod ast;
 pub mod cache;
 pub mod handle;
 pub mod index;
@@ -18,4 +19,5 @@ pub use watch::{Engine, IndexWatcher};
 pub use index::{BuildStats, Delta, Index};
 pub use planner::{ContextPlan, ContextPlanner};
 pub use refs::{extract_refs, FileRef, Impact, ImpactFile, RefGraph, Site};
-pub use symbols::{extract_symbols, is_source_file, Lang, Symbol, SymbolKind};
+pub use ast::RustAst;
+pub use symbols::{extract_symbols, is_source_file, Lang, Symbol, SymbolExtractor, SymbolKind};

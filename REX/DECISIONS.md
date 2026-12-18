@@ -307,3 +307,37 @@ o stub diz isso explicitamente).
 **Custo aceito:** o stub cresce de ~1 linha para ~9 — mas só **para os estigados**, e a alternativa
 era reabrir a ferramenta (custa uma volta inteira de prompt). O ganho é o ponto: compactar deixa de
 ser perda de informação.
+
+## ADR-022 — AST real do Rust atras do `SymbolExtractor` (F7.9)
+
+**Problema:** o indice de simbolos era um **scanner de linhas** (`symbols.rs`) para todas as
+linguagens. Em Rust isso produz tres erros concretos: (a) o cabecalho de `impl Foo` entrava no
+outline como simbolo `Module`; (b) todo `fn` indentado virava `Method`, mesmo dentro de um `fn`;
+(c) `fn` dentro de comentario de bloco ou de string raw virava simbolo. E o fim do bloco era
+contado por chaves — `{` em literal de string contava.
+
+**Decisao:** `syn` (features `full` + `visit` desnecessaria, `proc-macro2/span-locations`) atras
+de um trait pequeno, `SymbolExtractor`, com `langs()` e `extract() -> Option<Vec<Symbol>>`:
+
+1. **`RustAst`** e o extrator de `Lang::Rust`. Percorre `File::items` e emite `struct`/`enum`/
+   `trait`/`const`/`static`/`mod`/`fn` (e `TraitItem::Fn` como `Method`), com `line`/`end_line`
+   do `span` (1-based, exato) e `signature` = a linha do proprio item.
+2. **`impl Foo` nao vira simbolo**: seus itens entram como `Method` — o outline fica so com
+   itens nomeaveis.
+3. **`doc`** sai dos atributos `#[doc = "..."]` (o que `///` vira no AST).
+4. **`Option`, nao resultado**: arquivo que nao compila (`syn::parse_file` falha) devolve `None`
+   e `extract_symbols_ex` **cai no scanner lexico** — o indice nunca perde um arquivo, e devolve
+   `(Vec<Symbol>, ast: bool)` para marcar de onde veio.
+5. **Cache v3**: `CachedFile.ast` / `IndexedFile.ast` guardam a procedencia; `BuildStats.ast_files`
+   conta os que tiveram AST. `CACHE_VERSION` subiu para 3 (cache antigo e refeito uma vez).
+6. **Observavel**: `rex index` imprime `N fontes (M com AST)`; `IndexStatus.ast_files` vai ao
+   painel (`AST: M/N`).
+
+**Por que so Rust:** `syn` e o parser de Rust real e sem custo de build proibitivo. Python/JS
+ficam no lexico (funciona e e barato); o trait ja existe, entao cada linguagem ganha o seu
+extrator sem tocar em quem consome (`Index::build`, `RefGraph`, `ContextPlanner`).
+
+**Consequencia:** `symbols.rs` ganhou `SymbolExtractor` + `extract_symbols_ex`; `rex-index`
+depende de `syn` e `proc-macro2(span-locations)`. 7 unit em `rex_index::ast` + 3 e2e
+(`ast_e2e`: `impl` fora do outline, `ast_files` > 0 no indice, e o fallback lexico preserva o
+arquivo quando a sintaxe quebra).

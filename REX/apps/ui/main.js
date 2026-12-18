@@ -63,6 +63,7 @@ async function refreshHeader() {
     $("st-files").textContent = st.files;
     $("st-src").textContent = st.source_files;
     $("st-sym").textContent = st.symbols;
+    $("st-ast").textContent = `${st.ast_files}/${st.source_files}`;
     $("st-reuse").textContent = `${st.reused}/${st.reused + st.parsed}`;
   } catch (e) {
     $("meta").textContent = `erro: ${e}`;

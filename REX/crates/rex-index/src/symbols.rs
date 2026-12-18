@@ -68,8 +68,57 @@ pub fn is_source_file(path: &str) -> bool {
     Lang::from_path(path) != Lang::Other
 }
 
+/// Ponto de extensao para um extrator com parser real (ADR-022).
+///
+/// `extract` devolve `None` quando nao consegue tratar o arquivo (ex.: o arquivo
+/// nao faz parse) — nesse caso o chamador cai no scanner lexico.
+pub trait SymbolExtractor: Send + Sync {
+    /// Linguagens que este extrator cobre.
+    fn langs(&self) -> &'static [Lang];
+    fn extract(&self, path: &str, content: &str) -> Option<Vec<Symbol>>;
+}
+
+/// Extrator lexico (scanner de linhas) — o padrao de todas as linguagens.
+pub struct Lexical;
+
+impl SymbolExtractor for Lexical {
+    fn langs(&self) -> &'static [Lang] {
+        &[Lang::Python, Lang::Rust, Lang::JsTs, Lang::Go, Lang::Java]
+    }
+
+    fn extract(&self, path: &str, content: &str) -> Option<Vec<Symbol>> {
+        Some(lexical_symbols(path, content))
+    }
+}
+
+/// Extrator com AST real por linguagem (hoje: Rust, via `syn`, ADR-022).
+fn ast_extractor(lang: Lang) -> Option<&'static dyn SymbolExtractor> {
+    match lang {
+        Lang::Rust => Some(&crate::ast::RustAst),
+        _ => None,
+    }
+}
+
 /// Extrai os simbolos de topo do conteudo, com faixa de linhas.
+///
+/// Usa o AST quando ha um para a linguagem e cai no scanner lexico quando o
+/// arquivo nao faz parse.
 pub fn extract_symbols(path: &str, content: &str) -> Vec<Symbol> {
+    extract_symbols_ex(path, content).0
+}
+
+/// Como `extract_symbols`, mas informa se os simbolos vieram de um AST real.
+pub fn extract_symbols_ex(path: &str, content: &str) -> (Vec<Symbol>, bool) {
+    let lang = Lang::from_path(path);
+    if let Some(x) = ast_extractor(lang) {
+        if let Some(syms) = x.extract(path, content) {
+            return (syms, true);
+        }
+    }
+    (lexical_symbols(path, content), false)
+}
+
+fn lexical_symbols(path: &str, content: &str) -> Vec<Symbol> {
     let lang = Lang::from_path(path);
     let lines: Vec<&str> = content.lines().collect();
     let mut out: Vec<Symbol> = Vec::new();

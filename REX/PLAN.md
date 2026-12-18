@@ -72,7 +72,14 @@ Legenda: ✅ feito neste chassi · ⏳ fase seguinte
    de log não vira âncora); `Compaction { dropped, anchor_lines }`, `Metrics.compacted_anchors`,
    `TurnEvent::Compacted { anchors }` e painel mostram a contagem (ADR-021); 8 unit em
    `rex_budget::summary` + 3 e2e (`compaction_e2e`).
-6. **AST real** por linguagem (syn para Rust, rustpython/ruff para Python) atrás de `SymbolExtractor`.
+6. **AST real do Rust** ✅ — `rex_index::ast::RustAst` (`syn` 2, features `full`;
+   `proc-macro2/span-locations`) atrás do trait `SymbolExtractor`: `line`/`end_line` do `span`,
+   `impl Foo` fora do outline (itens viram `Method`), `doc` dos atributos `#[doc]`, `fn` em
+   comentário/string não vira símbolo; `syn` falha → `extract_symbols_ex` cai no léxico (índice
+   nunca perde arquivo) e devolve `ast: bool`; cache v3 (`CachedFile.ast`/`IndexedFile.ast`),
+   `BuildStats.ast_files`, `rex index` imprime `(M com AST)`, painel `AST: M/N` (ADR-022);
+   7 unit em `rex_index::ast` + 3 e2e (`ast_e2e`).
+   Pendente: Python (`rustpython`/`ruff`) e JS.
 7. **histórico e sessões** em `.rex/sessions/<id>.jsonl` (retomada + auditoria).
 8. **multi-agente** (`team`/`bus` do Python): handoff via mensagens tipadas.
 9. **Tauri**: diff de arquivos, aprovação de comando destrutivo, tema claro/escuro.

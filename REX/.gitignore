@@ -7,3 +7,5 @@ apps/rex-desktop/target/
 apps/rex-desktop/gen/
 apps/rex-desktop/Cargo.lock
 *.log
+# saidas temporarias de depuracao (nunca fonte)
+ct*.txt
