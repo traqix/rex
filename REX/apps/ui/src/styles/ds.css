@@ -1,0 +1,287 @@
+/* ==========================================================================
+   REX · pagina do design-system (a vitrine). Nao e produto: so organiza a
+   exibicao dos componentes por secao.
+   ========================================================================== */
+
+.ds {
+  display: grid;
+  grid-template-columns: 236px 1fr;
+  height: 100%;
+  min-height: 0;
+}
+
+.ds__nav {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3) var(--space-3);
+  background: var(--surface-1);
+  border-right: 1px solid var(--line);
+  overflow-y: auto;
+  position: sticky;
+  top: 0;
+  align-self: start;
+  height: 100%;
+}
+
+.ds__nav nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ds__link {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-2);
+  border-radius: var(--radius-sm);
+  color: var(--text-dim);
+  font-size: var(--text-sm);
+  text-decoration: none;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.ds__link:hover {
+  background: var(--surface-3);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.ds__nav-foot {
+  margin-top: auto;
+  padding-top: var(--space-3);
+}
+
+.ds__main {
+  min-width: 0;
+  overflow-y: auto;
+  padding: var(--space-7) var(--space-7) var(--space-10);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.ds__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-5);
+  flex-wrap: wrap;
+}
+
+.ds__lead {
+  margin-top: var(--space-2);
+  color: var(--text-dim);
+  font-size: var(--text-sm);
+  max-width: 68ch;
+}
+
+.ds__controls {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-2);
+}
+
+.ds__section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  scroll-margin-top: var(--space-6);
+}
+
+.ds__section-head h2 {
+  font-size: var(--text-xl);
+}
+
+.ds__section-head {
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--line);
+}
+
+.ds__section-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.ds__stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.ds__grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: var(--space-4);
+  align-items: start;
+}
+
+.ds__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+
+.ds__row:last-child {
+  margin-bottom: 0;
+}
+
+.ds__dim {
+  color: var(--text-mute);
+  font-size: var(--text-xs);
+}
+
+/* --- swatches ------------------------------------------------------------ */
+.ds__swatches {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  gap: var(--space-3);
+}
+
+.ds__swatch {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.ds__swatch-box {
+  height: 46px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+}
+
+.ds__swatch-name {
+  font-size: var(--text-xs);
+  color: var(--text-dim);
+}
+
+.ds__swatch code {
+  font-size: var(--text-2xs);
+  color: var(--text-mute);
+}
+
+/* --- tipografia ---------------------------------------------------------- */
+.ds__type-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-4);
+  padding: var(--space-2) 0;
+  border-bottom: 1px dashed var(--line);
+}
+
+.ds__type-row:last-child {
+  border-bottom: 0;
+}
+
+.ds__type-row code {
+  width: 92px;
+  flex: none;
+  color: var(--text-mute);
+  font-size: var(--text-2xs);
+}
+
+/* --- espaco / raio / elevacao ------------------------------------------- */
+.ds__space-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 3px 0;
+}
+
+.ds__space-row code {
+  width: 78px;
+  flex: none;
+  color: var(--text-mute);
+  font-size: var(--text-2xs);
+}
+
+.ds__space-bar {
+  height: 10px;
+  border-radius: 2px;
+  background: var(--accent);
+  opacity: 0.75;
+}
+
+.ds__radii {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.ds__radius {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  background: var(--surface-3);
+  border: 1px solid var(--line-strong);
+  font-size: var(--text-2xs);
+  color: var(--text-dim);
+}
+
+.ds__elev {
+  display: flex;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+
+.ds__elev-box {
+  display: grid;
+  place-items: center;
+  width: 96px;
+  height: 62px;
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  font-size: var(--text-2xs);
+  color: var(--text-dim);
+}
+
+/* --- icones -------------------------------------------------------------- */
+.ds__icons {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: var(--space-2);
+}
+
+.ds__icon {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-2);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.ds__icon code {
+  font-size: var(--text-2xs);
+  color: var(--text-mute);
+}
+
+/* --- stats --------------------------------------------------------------- */
+.ds__stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+  gap: var(--space-3);
+}
+
+@media (max-width: 900px) {
+  .ds {
+    grid-template-columns: 1fr;
+  }
+
+  .ds__nav {
+    display: none;
+  }
+
+  .ds__main {
+    padding: var(--space-5) var(--space-4) var(--space-9);
+  }
+}

@@ -1,0 +1,155 @@
+/* ==========================================================================
+   REX · tokens (fonte unica da linguagem visual)
+   Regra: componente nenhum fixa cor/raio/fonte — tudo sai daqui.
+   Tema: `data-theme` no <html> ("dark" e o default do produto).
+   ========================================================================== */
+
+:root {
+  /* --- tipografia ------------------------------------------------------- */
+  --font-sans: "Inter Variable", "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+
+  --text-2xs: 10.5px;
+  --text-xs: 11.5px;
+  --text-sm: 12.5px;
+  --text-md: 14px;
+  --text-lg: 16px;
+  --text-xl: 20px;
+  --text-2xl: 25px;
+  --text-3xl: 32px;
+
+  --leading-tight: 1.2;
+  --leading-snug: 1.35;
+  --leading-normal: 1.55;
+
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 700;
+
+  --tracking-tight: -0.011em;
+  --tracking-wide: 0.04em;
+  --tracking-caps: 0.09em;
+
+  /* --- espacamento (base 4px) ------------------------------------------- */
+  --space-0: 0px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 32px;
+  --space-8: 40px;
+  --space-9: 48px;
+  --space-10: 64px;
+
+  /* --- raios ------------------------------------------------------------- */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 20px;
+  --radius-pill: 999px;
+
+  /* --- movimento --------------------------------------------------------- */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+  --dur-fast: 110ms;
+  --dur-mid: 180ms;
+  --dur-slow: 280ms;
+
+  /* --- medidas de layout ------------------------------------------------- */
+  --sidebar-w: 268px;
+  --rail-w: 52px;
+  --thread-max: 760px;
+  --control-h-sm: 28px;
+  --control-h-md: 34px;
+  --control-h-lg: 42px;
+
+  /* --- paleta: dark (default) ------------------------------------------- */
+  color-scheme: dark;
+
+  --bg: #0a0c11;
+  --surface-1: #10131a;
+  --surface-2: #161a23;
+  --surface-3: #1d222d;
+  --surface-4: #242b38;
+  --line: #232935;
+  --line-strong: #333c4c;
+  --line-focus: #6f7dff;
+
+  --text: #e9edf6;
+  --text-dim: #98a2b6;
+  --text-mute: #6b7789;
+  --text-inverse: #0a0c11;
+
+  --accent: #6f7dff;
+  --accent-hover: #8592ff;
+  --accent-press: #5a68ee;
+  --accent-soft: rgba(111, 125, 255, 0.14);
+  --accent-line: rgba(111, 125, 255, 0.42);
+  --accent-text: #b3bcff;
+
+  --ok: #3ddc97;
+  --ok-soft: rgba(61, 220, 151, 0.13);
+  --warn: #f5b544;
+  --warn-soft: rgba(245, 181, 68, 0.13);
+  --fail: #f87171;
+  --fail-soft: rgba(248, 113, 113, 0.13);
+  --info: #60a5fa;
+  --info-soft: rgba(96, 165, 250, 0.13);
+
+  /* --- elevacao ---------------------------------------------------------- */
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.34);
+  --shadow-2: 0 6px 18px -6px rgba(0, 0, 0, 0.55), 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-3: 0 24px 60px -18px rgba(0, 0, 0, 0.75), 0 2px 6px rgba(0, 0, 0, 0.4);
+  --shadow-focus: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent-line);
+
+  --overlay: rgba(5, 7, 11, 0.66);
+
+  /* --- densidade de superficie ------------------------------------------ */
+  --blur-panel: saturate(140%) blur(14px);
+}
+
+/* --- tema claro (ADR-030: so troca variavel, nenhuma regra muda) --------- */
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --bg: #f5f6f9;
+  --surface-1: #ffffff;
+  --surface-2: #f7f8fb;
+  --surface-3: #eef0f5;
+  --surface-4: #e4e7ee;
+  --line: #dfe3ec;
+  --line-strong: #c6ccd9;
+  --line-focus: #4f5ce8;
+
+  --text: #12151c;
+  --text-dim: #5b6474;
+  --text-mute: #8791a3;
+  --text-inverse: #ffffff;
+
+  --accent: #4f5ce8;
+  --accent-hover: #3f4cd6;
+  --accent-press: #3540bb;
+  --accent-soft: rgba(79, 92, 232, 0.1);
+  --accent-line: rgba(79, 92, 232, 0.45);
+  --accent-text: #3a45c4;
+
+  --ok: #12855f;
+  --ok-soft: rgba(18, 133, 95, 0.11);
+  --warn: #a86406;
+  --warn-soft: rgba(168, 100, 6, 0.11);
+  --fail: #cc3b3b;
+  --fail-soft: rgba(204, 59, 59, 0.11);
+  --info: #1f6fd0;
+  --info-soft: rgba(31, 111, 208, 0.11);
+
+  --shadow-1: 0 1px 2px rgba(18, 21, 28, 0.07);
+  --shadow-2: 0 8px 20px -10px rgba(18, 21, 28, 0.22), 0 1px 2px rgba(18, 21, 28, 0.06);
+  --shadow-3: 0 26px 60px -22px rgba(18, 21, 28, 0.28), 0 2px 6px rgba(18, 21, 28, 0.08);
+  --shadow-focus: 0 0 0 2px var(--surface-1), 0 0 0 4px var(--accent-line);
+
+  --overlay: rgba(18, 21, 28, 0.35);
+}
