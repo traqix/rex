@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { useRex } from "./useRex";
+import { useFlags } from "./flags";
 import { chatTitle, clock, compact, initials, stopLabel, stopTone, withDayDividers } from "./format";
 import { LOCALES, setLocale } from "../i18n/index";
 import { Icon } from "../ui/Icon";
@@ -9,6 +10,8 @@ import { Button } from "../ui/Button";
 import { Input } from "../ui/Field";
 import { Badge, Banner, Chip, Dialog, Empty, Skeleton } from "../ui/Feedback";
 import { Card, KV, Stat, Tabs } from "../ui/Surface";
+import { Segmented } from "../ui/Segmented";
+import { CanaryPanel } from "./CanaryPanel";
 import { Markdown } from "../ui/Markdown";
 import { MIN_QUERY, splitMatch } from "../ui/find";
 import { TurnsArea, ToolsBar } from "./charts";
@@ -38,6 +41,12 @@ const SAMPLE = [
 export function App() {
   const { t } = useTranslation();
   const rex = useRex();
+  // Camada de canario: cada recurso novo consulta a flag (ver `flags.ts`).
+  const flags = useFlags();
+  // Modo do composer: `solo` manda um pedido, `team` roda a equipe. E' por este
+  // seletor que a pessoa sabe o que o botao de enviar vai fazer — antes havia um
+  // botao "Equipe" avulso e a semantica do envio era adivinha.
+  const [mode, setMode] = useState<"solo" | "team">("solo");
   const [tab, setTab] = useState("thread");
   const [term, setTerm] = useState("");
   const [draft, setDraft] = useState("");
@@ -168,20 +177,22 @@ export function App() {
   const current = rex.currentSession;
   const healthy = rex.doctor?.healthy;
 
+  // O envio e' um so'; o MODO e' que decide o caminho. Assim a tecla de atalho
+  // e o botao nunca divergem do que a pessoa escolheu.
+  const team = mode === "team" && flags.values.composer_mode_switch;
   const submit = () => {
     const text = draft.trim();
     if (!text || rex.running) return;
+    if (team) {
+      if (rex.agents.length === 0) return;
+      writeDraft(rex.sessionId, "");
+      setDraft("");
+      void rex.sendTeam(text, rounds);
+      return;
+    }
     writeDraft(rex.sessionId, "");
     setDraft("");
     void rex.send(text);
-  };
-
-  const submitTeam = () => {
-    const text = draft.trim();
-    if (!text || rex.running) return;
-    writeDraft(rex.sessionId, "");
-    setDraft("");
-    void rex.sendTeam(text, rounds);
   };
 
   return (
@@ -373,6 +384,26 @@ export function App() {
             {t("app.topbar.doctor")}
           </Button>
         </header>
+
+        {flags.values.shell_tabs_viewbar ? (
+          <nav className="viewbar" aria-label={t("app.views.label")}>
+            <Tabs
+              value={tab}
+              onChange={setTab}
+              tabs={[
+                { id: "thread", label: t("app.views.thread"), icon: "chat" },
+                { id: "metrics", label: t("app.views.metrics"), icon: "chart" },
+                { id: "doctor", label: t("app.views.doctor"), icon: "cpu" },
+              ]}
+            />
+            <span className="viewbar__spacer" />
+            {current ? (
+              <Chip tone={stopTone(current.last_stop)}>
+                {stopLabel(t, current.last_stop)} · {t("app.topbar.turns", { count: current.turns })}
+              </Chip>
+            ) : null}
+          </nav>
+        ) : null}
 
         {rex.error ? (
           <div className="main__banner">
@@ -569,47 +600,65 @@ export function App() {
               )}
             </div>
 
-            <div className="composer__hint">
+            <div className="composer__bar">
               <kbd>Ctrl</kbd>
               <kbd>Enter</kbd>
               <span>{t("app.composer.send")}</span>
 
               <span className="composer__spacer" />
 
-              <label className="composer__rounds">
-                <span>{t("app.composer.rounds")}</span>
-                <input
-                  className="input composer__rounds-input"
-                  type="number"
-                  min={0}
-                  max={24}
-                  value={rounds}
-                  title={t("app.composer.roundsHint")}
-                  onChange={(e) => setRounds(Math.max(0, Number(e.target.value) || 0))}
-                />
-              </label>
-              <Button
-                variant="secondary"
-                size="sm"
-                icon="agents"
-                title={t("app.composer.teamHint")}
-                disabled={rex.running || !draft.trim()}
-                onClick={submitTeam}
-              >
-                {t("app.composer.team")}
-              </Button>
+              {team ? (
+                <label className="composer__rounds">
+                  <span>{t("app.composer.rounds")}</span>
+                  <input
+                    className="input composer__rounds-input"
+                    type="number"
+                    min={0}
+                    max={24}
+                    value={rounds}
+                    title={t("app.composer.roundsHint")}
+                    onChange={(e) => setRounds(Math.max(0, Number(e.target.value) || 0))}
+                  />
+                </label>
+              ) : null}
 
-              <span style={{ marginLeft: "auto" }}>
-                <Tabs
-                  value={tab}
-                  onChange={setTab}
-                  tabs={[
-                    { id: "thread", label: t("ds.labels.tabsThread"), icon: "chat" },
-                    { id: "metrics", label: t("ds.labels.tabsMetrics"), icon: "chart" },
-                    { id: "doctor", label: t("ds.labels.tabsDoctor"), icon: "cpu" },
+              {flags.values.composer_mode_switch ? (
+                <Segmented
+                  value={mode}
+                  onChange={setMode}
+                  ariaLabel={t("app.composer.mode")}
+                  options={[
+                    {
+                      id: "solo",
+                      label: t("app.composer.solo"),
+                      icon: "bot",
+                      title: t("app.composer.sendHint"),
+                      disabled: rex.running,
+                    },
+                    {
+                      id: "team",
+                      label: t("app.composer.team"),
+                      icon: "agents",
+                      title: t("app.composer.teamHint"),
+                      disabled: rex.running,
+                    },
                   ]}
                 />
-              </span>
+              ) : null}
+
+              {!flags.values.shell_tabs_viewbar ? (
+                <span style={{ marginLeft: "auto" }}>
+                  <Tabs
+                    value={tab}
+                    onChange={setTab}
+                    tabs={[
+                      { id: "thread", label: t("app.views.thread"), icon: "chat" },
+                      { id: "metrics", label: t("app.views.metrics"), icon: "chart" },
+                      { id: "doctor", label: t("app.views.doctor"), icon: "cpu" },
+                    ]}
+                  />
+                </span>
+              ) : null}
             </div>
           </div>
         </footer>
@@ -633,6 +682,7 @@ export function App() {
       >
         <p className="ds__dim">{t("app.doctor.subtitle")}</p>
         <DoctorView doctor={rex.doctor} loading={!rex.ready} />
+        <CanaryPanel />
       </Dialog>
     </div>
   );

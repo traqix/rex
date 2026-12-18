@@ -9,6 +9,7 @@ import "@fontsource-variable/jetbrains-mono";
 import "./styles/tokens.css";
 import "./styles/base.css";
 import "./styles/components.css";
+import "./styles/shell.css";
 import "./styles/markdown.css";
 import "./styles/find.css";
 import "./styles/ds.css";

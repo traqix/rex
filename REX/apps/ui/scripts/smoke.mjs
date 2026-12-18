@@ -196,6 +196,58 @@ mod.mountMarkdown(hostShort, "rode o doctor", "r");
 await espera(120);
 check("busca com 1 letra nao realca", hostShort.querySelectorAll("mark.md-hit").length === 0);
 
+// --- 8. camada de canario (feature flags) ------------------------------------
+// O corte e' DETERMINISTICO por aparelho: a mesma janela nunca oscila entre as
+// duas versoes. Sem isso, um "as vezes aparece" viraria bug impossivel de
+// reproduzir — por isso o bucket e o rollout sao testados a parte do React.
+check(
+  "bucket por aparelho e deterministico",
+  mod.bucketOf("dev-abc", "thread_find") === mod.bucketOf("dev-abc", "thread_find")
+);
+check(
+  "buckets mudam de aparelho para aparelho",
+  mod.bucketOf("dev-abc", "thread_find") !== mod.bucketOf("dev-xyz", "thread_find") ||
+    mod.bucketOf("dev-abc", "thread_find") !== mod.bucketOf("dev-abc", "composer_mode_switch")
+);
+
+const def = mod.FLAGS.find((f) => f.id === "thread_find");
+check("rollout 100 entrega para todos", mod.rolloutValue({ ...def, rollout: 100 }, "dev-1") === true);
+check("rollout 0 cai no default", mod.rolloutValue({ ...def, rollout: 0, default: false }, "dev-1") === false);
+
+// `?flags=thread_find:off` — override efemero que ganha de tudo e nao escreve
+// no disco (serve para reproduzir um bug em outra coorte).
+const parsed = mod.urlOverrides("?flags=thread_find:off,shell_tabs_viewbar:on,lixo:on");
+check(
+  "url override le o par e ignora id desconhecido",
+  parsed.thread_find === false && parsed.shell_tabs_viewbar === true && !("lixo" in parsed),
+  JSON.stringify(parsed)
+);
+
+// Override persistente: fixa, resolve na hora e volta ao rollout com `null`.
+mod.setFlag("thread_find", false);
+let snap = mod.snapshot().find((s) => s.def.id === "thread_find");
+check("override fixa a flag e registra a origem", snap.on === false && snap.source === "override", `${snap.on}/${snap.source}`);
+check("flagValues reflete o override", mod.flagValues().thread_find === false);
+mod.setFlag("thread_find", null);
+snap = mod.snapshot().find((s) => s.def.id === "thread_find");
+check("limpar o override volta ao rollout", snap.source === "rollout", snap.source);
+
+// O painel de canario do app so' existe se a flag for a fonte certa.
+check("todas as flags tem default e since", mod.FLAGS.every((f) => typeof f.default === "boolean" && typeof f.since === "string"));
+check("flagValues devolve um booleano por flag", Object.keys(mod.flagValues()).length === mod.FLAGS.length);
+mod.clearFlags();
+
+// --- 9. controle segmentado (modo solo/equipe) -------------------------------
+// Fica na vitrine da secao Navegacao: o componente novo do composer precisa
+// aparecer no design-system, senao se torna um primitivo "por fora" da vitrine.
+const seg = doc.querySelector(".segmented");
+check("segmented control monta na vitrine", Boolean(seg), "sem .segmented no DOM");
+check(
+  "segmented tem mais de uma opcao com estado aria-pressed",
+  (seg?.querySelectorAll("[aria-pressed]").length || 0) >= 2,
+  `${seg?.querySelectorAll("[aria-pressed]").length || 0} opcao(oes)`
+);
+
 rmSync(dir, { recursive: true, force: true });
 
 console.log("");

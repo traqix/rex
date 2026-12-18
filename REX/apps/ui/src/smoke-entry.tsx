@@ -9,6 +9,17 @@ import { I18nProvider, setLocale } from "./i18n/index";
 import { ICON_NAMES, MISSING } from "./ui/Icon";
 import { Markdown } from "./ui/Markdown";
 import { markHtml, splitMatch } from "./ui/find";
+import {
+  FLAGS,
+  bucketOf,
+  clearFlags,
+  flagValues,
+  isOn,
+  rolloutValue,
+  setFlag,
+  snapshot,
+  urlOverrides,
+} from "./app/flags";
 
 /// Monta uma resposta markdown num container avulso (o smoke exercita o
 /// renderizador sem precisar de uma thread inteira). `query` liga o realce da
@@ -33,4 +44,19 @@ export function mount(container: HTMLElement): Root {
   return root;
 }
 
-export { setLocale, ICON_NAMES, MISSING, markHtml, splitMatch };
+export {
+  setLocale,
+  ICON_NAMES,
+  MISSING,
+  markHtml,
+  splitMatch,
+  bucketOf,
+  rolloutValue,
+  urlOverrides,
+  snapshot,
+  setFlag,
+  clearFlags,
+  flagValues,
+  isOn,
+  FLAGS,
+};

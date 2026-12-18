@@ -8,6 +8,7 @@ import { Button } from "../ui/Button";
 import { Checkbox, Input, Select, Switch, Textarea } from "../ui/Field";
 import { Badge, Banner, Chip, Dialog, Empty, Skeleton } from "../ui/Feedback";
 import { Card, KV, Stat, Table, Tabs } from "../ui/Surface";
+import { Segmented } from "../ui/Segmented";
 import { ToolsBar, TurnsArea } from "./Chart";
 import { ShellPreview } from "../shell/ShellPreview";
 
@@ -115,6 +116,9 @@ export function DesignSystem() {
     t(`ds.sections.${k}`, { returnObjects: true }) as unknown as SectionCopy;
   const [dark, setDark] = useTheme();
   const [tab, setTab] = useState("thread");
+  const [mode, setMode] = useState("solo");
+  const [size, setSize] = useState("md");
+  const [disabledSeg, setDisabledSeg] = useState("on");
   const [dialog, setDialog] = useState(false);
   const [sw, setSw] = useState(true);
   const [ck, setCk] = useState(true);
@@ -388,6 +392,42 @@ export function DesignSystem() {
               active tab: {tab}
             </p>
           </Card>
+          <Card title={L("segmented")}>
+            <div className="ds__row">
+              <Segmented
+                value={mode}
+                onChange={setMode}
+                ariaLabel={L("mode")}
+                options={[
+                  { id: "solo", label: L("solo"), icon: "bot" },
+                  { id: "team", label: L("team"), icon: "agents" },
+                ]}
+              />
+              <Segmented
+                value={size}
+                onChange={setSize}
+                ariaLabel={L("size")}
+                options={[
+                  { id: "sm", label: L("small") },
+                  { id: "md", label: L("medium") },
+                  { id: "lg", label: L("large") },
+                ]}
+              />
+              <Segmented
+                value={disabledSeg}
+                onChange={setDisabledSeg}
+                ariaLabel={L("disabled")}
+                options={[
+                  { id: "on", label: L("toggled") },
+                  { id: "off", label: L("disabled"), disabled: true },
+                ]}
+              />
+            </div>
+            <p className="ds__dim" style={{ marginTop: "var(--space-3)" }}>
+              {mode} · {size} · {disabledSeg}
+            </p>
+          </Card>
+
           <Card title={L("badge") + " / " + L("chip")}>
             <div className="ds__row">
               <Badge>{L("neutral")}</Badge>
