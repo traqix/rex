@@ -147,14 +147,60 @@
       #answers h2 { font-size: 11px; text-transform: uppercase; color: var(--dim); margin: 0 0 6px; }
       #answers .who { color: var(--ok); }
       #answers .body { white-space: pre-wrap; margin-bottom: 8px; }
+      /* Diagnostico de ambiente (ADR-035): o mesmo relatorio do `rex doctor`. */
+      .chip {
+        font-size: 11px;
+        padding: 2px 8px;
+        border-radius: 10px;
+        border: 1px solid var(--line);
+        color: var(--dim);
+      }
+      .chip[hidden] { display: none; }
+      .chip.ok { color: var(--ok); border-color: var(--ok); }
+      .chip.warn { color: var(--warn); border-color: var(--warn); }
+      #doc-dlg {
+        width: min(760px, 92vw);
+        max-height: 82vh;
+        background: var(--panel);
+        color: var(--text);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 0;
+      }
+      #doc-dlg[open] { display: flex; flex-direction: column; }
+      #doc-dlg::backdrop { background: rgba(0, 0, 0, 0.55); }
+      #doc-dlg header { padding: 10px 14px; border-bottom: 1px solid var(--line); }
+      #doc-body { padding: 10px 14px; overflow-y: auto; font-size: 12px; }
+      #doc-body h3 {
+        font-size: 11px;
+        text-transform: uppercase;
+        color: var(--dim);
+        margin: 12px 0 4px;
+      }
+      #doc-body .row { display: flex; gap: 8px; align-items: baseline; }
+      #doc-body .lv { width: 46px; flex: none; }
+      #doc-body .lv.ok { color: var(--ok); }
+      #doc-body .lv.info { color: var(--dim); }
+      #doc-body .lv.warn { color: var(--warn); }
+      #doc-body .lv.fail { color: #f87171; }
+      #doc-body .hint { color: var(--dim); padding-left: 54px; margin-bottom: 2px; }
+      #doc-dlg footer {
+        border-top: 1px solid var(--line);
+        padding: 8px 14px;
+        display: flex;
+        justify-content: flex-end;
+        align-items: center;
+      }
     </style>
   </head>
   <body>
     <header>
       <h1>REX</h1>
       <span class="meta" id="meta">carregando…</span>
+      <span class="chip" id="health" hidden></span>
       <div class="bar">
         <select id="sess" title="sessão do histórico (ADR-024)"></select>
+        <button id="doctor" title="diagnóstico de ambiente (sem rede, chave mascarada)">Doctor</button>
         <button id="sess-new" title="abre uma sessão nova (retomada vazia)">Nova sessão</button>
         <button id="theme" title="alterna tema claro/escuro">Tema claro</button>
       </div>
@@ -204,6 +250,11 @@
       <button id="team" title="equipe de papéis (os marcados no painel)">Equipe</button>
       <button id="send">Enviar</button>
     </footer>
+    <dialog id="doc-dlg">
+      <header><span id="doc-sum">-</span></header>
+      <div id="doc-body"></div>
+      <footer><button id="doc-close">Fechar</button></footer>
+    </dialog>
     <script src="main.js"></script>
   </body>
 </html>

@@ -917,3 +917,35 @@ real do projeto com AST em Rust/Python/JS, `--json` serializavel, indice reusa c
 chamadas) + 2 unit em `rex_agent::actionplan` (marcadores `go.mod`/`pom.xml`/`build.gradle.kts`
 viravam comando de teste; pedido de escrita em projeto Go/Java deixa de ficar sem verificacao).
 **351 testes no workspace, 0 falhas** (era 338).
+
+---
+
+## ADR-035 — o diagnóstico na janela (`rex doctor` sem terminal)
+
+**Contexto.** O `rex doctor` (ADR-034) vive só na CLI. Quem usa a janela — o público do
+produto — teria de abrir um terminal para saber que falta chave de API. E o `doctor` é
+exatamente a pergunta que a janela deveria responder sozinha ao abrir.
+
+**Decisão.**
+
+1. **Comando Tauri `doctor`** devolvendo `Doctor` (o mesmo `diagnose_service` da CLI, mesmo
+   caminho de código — não há um segundo diagnóstico "de UI"). Síncrono: não chama o modelo,
+   não abre rede, não executa shell.
+2. **Chip de saúde no cabeçalho** (`#health`, `hidden` até a primeira resposta): `saudável`,
+   `N aviso(s)` ou `N falha(s)`, com classe `.ok`/`.warn`. Custa um refresh do índice, então
+   só é atualizado no boot — o diálogo é que se pede sob demanda (botão **Doctor**).
+3. **Diálogo `<dialog>`** agrupado por `group`, linha a linha com `level` (`ok`/`info`/
+   `warn`/`fail` como o serde serializa, não os rótulos pt-BR do `render()` da CLI) e o
+   `hint` embaixo quando existe. O texto do relatório de texto continua sendo o da CLI: a
+   janela desenha, não reformata.
+4. **Contrato ampliado, não contornado.** `contract_ui.rs` ganhou o teste do diálogo: lê
+   `doc.*` e `chk.*` do `main.js` real e exige que existam no `Doctor`/`Check` serializados;
+   e afirma a lista fechada de `level` (`ok`/`info`/`warn`/`fail`) — o CSS pinta `.lv.ok`,
+   `.lv.fail`; renomear um nível quebraria o diálogo em silêncio.
+
+**Consequência.** A janela responde sozinha "por que não funciona aqui" e o relatório da CLI
+e o da janela são o mesmo objeto. Nenhum campo novo de Rust foi inventado para a UI: os que
+faltavam existiam e passaram a ser cobrados.
+
+Testes: 1 em `contract_ui` (diálogo × `Doctor`, campos do item e os quatro níveis) —
+quantidade total inalterada em `rex-service`, **352 no workspace, 0 falhas**.

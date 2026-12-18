@@ -196,6 +196,14 @@ Legenda: ✅ feito neste chassi · ⏳ fase seguinte
   CI); o que o protege é o contrato de campos em `crates/rex-service/tests/contract_ui.rs`,
   que lê o JS real e compara com o JSON que o Rust serializa.
 
+## F7.18 — Diagnóstico na janela ✅
+
+14. **O `doctor` na casca** ✅ — comando Tauri `doctor` (o mesmo `diagnose_service` da CLI),
+    chip de saúde no cabeçalho (`saudável` / `N aviso(s)` / `N falha(s)`) e diálogo agrupado
+    por `group` com `level`, `value` e `hint`. O `contract_ui.rs` passou a cobrar `doc.*` e
+    `chk.*` e a lista fechada de níveis (`ok`/`info`/`warn`/`fail`) — o CSS pinta por ela.
+    **Teste: 1 em `contract_ui`. Total no workspace: 352 passed, 0 failed.**
+
 ## Riscos e mitigação
 | Risco | Mitigação |
 |---|---|

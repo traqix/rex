@@ -8,7 +8,8 @@ use std::sync::Arc;
 use rex_core::{LlmClient, RexConfig};
 use rex_llm::OpenRouterClient;
 use rex_service::{
-    IndexStatus, LlmSource, RoleInfo, SessionInfo, TeamReport, TurnReport, TurnService,
+    diagnose_service, Doctor, IndexStatus, LlmSource, RoleInfo, SessionInfo, TeamReport, TurnReport,
+    TurnService,
 };
 use tauri::{Emitter, State};
 
@@ -47,6 +48,15 @@ fn info(svc: State<'_, Arc<TurnService>>) -> AppInfo {
 #[tauri::command]
 fn index_status(svc: State<'_, Arc<TurnService>>) -> IndexStatus {
     svc.index_status()
+}
+
+/// Diagnostico de ambiente (ADR-034/ADR-035): o mesmo relatorio do `rex doctor`.
+///
+/// Somente leitura: nao chama o modelo, nao abre rede, nao executa shell. A chave
+/// vem mascarada porque este relatorio costuma ser colado num issue.
+#[tauri::command]
+fn doctor(svc: State<'_, Arc<TurnService>>) -> Doctor {
+    diagnose_service(&svc)
 }
 
 /// Historico do workspace para o seletor da janela (ADR-030). Vem vazio quando o
@@ -194,6 +204,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             info,
             index_status,
+            doctor,
             sessions,
             session_id,
             new_session,

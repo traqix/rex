@@ -1,7 +1,7 @@
 // Ponte com a casca Tauri: nenhuma regra de negocio aqui, so desenho.
 // Todo campo lido neste arquivo (`ev.`, `m.`, `report.`, `team.`, `st.`, `sess.`,
-// `role.`) e cobrado por `crates/rex-service/tests/contract_ui.rs`: mudar um nome
-// no Rust sem mudar aqui quebra o teste, nao a janela.
+// `role.`, `doc.`, `chk.`) e cobrado por `crates/rex-service/tests/contract_ui.rs`:
+// mudar um nome no Rust sem mudar aqui quebra o teste, nao a janela.
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
@@ -192,6 +192,82 @@ async function refreshHeader() {
   }
 }
 
+// --- diagnostico de ambiente (ADR-034/ADR-035) ------------------------------
+// Mesmo relatorio do `rex doctor`: os campos lidos aqui (`doc.`, `chk.`) sao
+// cobrados por `crates/rex-service/tests/contract_ui.rs`.
+function openDoctor() {
+  const dlg = $("doc-dlg");
+  if (dlg && typeof dlg.showModal === "function") dlg.showModal();
+}
+
+function closeDoctor() {
+  const dlg = $("doc-dlg");
+  if (dlg && typeof dlg.close === "function") dlg.close();
+}
+
+function renderDoctor(doc) {
+  const body = $("doc-body");
+  body.textContent = "";
+  const grupos = new Map();
+  for (const chk of doc.checks || []) {
+    const g = chk.group;
+    if (!grupos.has(g)) grupos.set(g, []);
+    grupos.get(g).push(chk);
+  }
+  for (const [grupo, itens] of grupos) {
+    const h = document.createElement("h3");
+    h.textContent = grupo;
+    body.appendChild(h);
+    for (const chk of itens) {
+      const row = document.createElement("div");
+      row.className = "row";
+      const lv = document.createElement("span");
+      lv.className = `lv ${chk.level}`;
+      lv.textContent = chk.level;
+      const val = document.createElement("span");
+      val.textContent = `${chk.name}: ${chk.value}`;
+      row.appendChild(lv);
+      row.appendChild(val);
+      body.appendChild(row);
+      if (chk.hint) {
+        const hint = document.createElement("div");
+        hint.className = "hint";
+        hint.textContent = `→ ${chk.hint}`;
+        body.appendChild(hint);
+      }
+    }
+  }
+  $("doc-sum").textContent =
+    `${doc.healthy ? "saudavel" : "com problema"} · ${doc.fails} falha(s) · ${doc.warns} aviso(s)`;
+  openDoctor();
+}
+
+async function runDoctor() {
+  try {
+    renderDoctor(await invoke("doctor"));
+  } catch (e) {
+    line(`doctor falhou: ${e}`, "stop");
+  }
+}
+
+// Chip do cabecalho: o veredito sem abrir o dialogo (custa um refresh do indice,
+// entao so no boot e depois de cada turno).
+async function refreshHealth() {
+  const chip = $("health");
+  if (!chip) return;
+  try {
+    const doc = await invoke("doctor");
+    chip.hidden = false;
+    chip.className = `chip ${doc.healthy ? (doc.warns ? "warn" : "ok") : "warn"}`;
+    chip.textContent = doc.healthy
+      ? (doc.warns ? `${doc.warns} aviso(s)` : "saudável")
+      : `${doc.fails} falha(s)`;
+    chip.title = "clique para ver o diagnóstico";
+  } catch (e) {
+    chip.hidden = true;
+  }
+}
+
 // --- equipe -----------------------------------------------------------------
 function showTeamAnswers(team) {
   const wrap = $("ans-list");
@@ -298,6 +374,9 @@ window.addEventListener("DOMContentLoaded", async () => {
   $("stop").addEventListener("click", () => invoke("cancel_turn"));
   $("sess").addEventListener("change", switchSession);
   $("sess-new").addEventListener("click", newSession);
+  if ($("doctor")) $("doctor").addEventListener("click", runDoctor);
+  if ($("health")) $("health").addEventListener("click", runDoctor);
+  if ($("doc-close")) $("doc-close").addEventListener("click", closeDoctor);
   $("theme").addEventListener("click", () => {
     applyTheme(document.documentElement.dataset.theme !== "dark");
   });
@@ -315,5 +394,6 @@ window.addEventListener("DOMContentLoaded", async () => {
   }
   await refreshHeader();
   await refreshSessions();
+  await refreshHealth();
   $("query").focus();
 });

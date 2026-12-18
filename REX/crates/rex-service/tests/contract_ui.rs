@@ -9,7 +9,9 @@ use std::collections::BTreeSet;
 
 use rex_agent::{Metrics, TurnEvent};
 use rex_budget::meter::StopReason;
-use rex_service::{AgentAnswer, IndexStatus, RoleInfo, SessionInfo, TeamReport, TurnReport};
+use rex_service::{
+    AgentAnswer, IndexStatus, Level, RoleInfo, SessionInfo, TeamReport, TurnReport,
+};
 
 /// O front como esta no disco (nao uma copia: se mudar, o teste ve).
 const MAIN_JS: &str = include_str!("../../../apps/ui/main.js");
@@ -283,6 +285,50 @@ fn seletor_de_papeis_bate_com_o_json_do_roster() {
             "main.js le `role.{campo}` mas RoleInfo nao tem (tem: {chaves:?})"
         );
     }
+}
+
+/// Dialogo do diagnostico (ADR-035): o front le `doc.healthy/fails/warns/checks` e,
+/// por item, `chk.group/name/value/level/hint` — tudo tem de existir no `Doctor`
+/// que o comando `doctor` devolve (o mesmo relatorio do `rex doctor`).
+#[test]
+fn dialogo_do_doctor_bate_com_o_json_do_diagnostico() {
+    let doc = rex_service::diagnose_with(&rex_core::RexConfig::default(), &|_| None);
+
+    let json = serde_json::to_value(&doc).expect("doctor serializa");
+    let chaves: BTreeSet<&str> = json.as_object().unwrap().keys().map(|s| s.as_str()).collect();
+    let usados = campos_do_front("doc.");
+    assert!(usados.len() >= 4, "leitura do JS parece vazia: {usados:?}");
+    for campo in &usados {
+        assert!(
+            chaves.contains(campo.as_str()),
+            "main.js le `doc.{campo}` mas Doctor nao tem (tem: {chaves:?})"
+        );
+    }
+
+    let item = json["checks"][0].as_object().expect("check e objeto");
+    let do_item: BTreeSet<&str> = item.keys().map(|s| s.as_str()).collect();
+    let usados_item = campos_do_front("chk.");
+    assert!(usados_item.len() >= 4, "leitura do JS parece vazia: {usados_item:?}");
+    for campo in &usados_item {
+        assert!(
+            do_item.contains(campo.as_str()),
+            "main.js le `chk.{campo}` mas Check nao tem (tem: {do_item:?})"
+        );
+    }
+
+    // O que o dialogo desenha direto: a classe CSS e o `level` serializado
+    // (`ok`/`info`/`warn`/`fail` — o `style.css` pinta `.lv.ok`, `.lv.warn`...).
+    let niveis: BTreeSet<String> = [Level::Ok, Level::Info, Level::Warn, Level::Fail]
+        .iter()
+        .map(|l| serde_json::to_value(l).unwrap().as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        niveis,
+        ["ok", "info", "warn", "fail"].iter().map(|s| s.to_string()).collect()
+    );
+    assert!(json["healthy"].is_boolean(), "healthy e booleano: {json}");
+    assert!(json["fails"].is_number(), "fails e numero: {json}");
+    assert!(json["warns"].is_number(), "warns e numero: {json}");
 }
 
 /// `report.stop` e exibido como texto: a lista de paradas tem de ser snake_case estavel.
