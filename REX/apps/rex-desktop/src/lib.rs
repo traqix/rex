@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use rex_core::{LlmClient, RexConfig};
 use rex_llm::OpenRouterClient;
-use rex_service::{IndexStatus, LlmSource, TeamReport, TurnReport, TurnService};
+use rex_service::{
+    IndexStatus, LlmSource, RoleInfo, SessionInfo, TeamReport, TurnReport, TurnService,
+};
 use tauri::{Emitter, State};
 
 /// Informacoes que a janela mostra no cabecalho.
@@ -45,6 +47,31 @@ fn info(svc: State<'_, Arc<TurnService>>) -> AppInfo {
 #[tauri::command]
 fn index_status(svc: State<'_, Arc<TurnService>>) -> IndexStatus {
     svc.index_status()
+}
+
+/// Historico do workspace para o seletor da janela (ADR-030). Vem vazio quando o
+/// historico esta desligado (`REX_SESSIONS=off`): a janela nao mostra o seletor.
+#[tauri::command]
+fn sessions(svc: State<'_, Arc<TurnService>>) -> Vec<SessionInfo> {
+    svc.sessions()
+}
+
+/// Sessao que recebe os proximos turnos (`None` = historico desligado/ainda sem turno).
+#[tauri::command]
+fn session_id(svc: State<'_, Arc<TurnService>>) -> Option<String> {
+    svc.session_id()
+}
+
+/// Abre uma sessao nova (`id` ausente) ou escolhe uma existente pelo id.
+#[tauri::command]
+fn new_session(id: Option<String>, svc: State<'_, Arc<TurnService>>) -> Option<String> {
+    svc.new_session(id.as_deref())
+}
+
+/// Papeis disponiveis para o seletor de equipe (nome, papel, instrucao).
+#[tauri::command]
+fn roster() -> Vec<RoleInfo> {
+    TurnService::roster_info()
 }
 
 /// Botao "parar": a bandeira e lida no topo da volta seguinte.
@@ -96,16 +123,20 @@ async fn run_turn(
 async fn run_team(
     task: String,
     max_rounds: Option<usize>,
+    roster: Option<Vec<String>>,
     app: tauri::AppHandle,
     svc: State<'_, Arc<TurnService>>,
 ) -> Result<TeamReport, String> {
     if svc.is_running() {
         return Err("ja existe um turno em andamento".to_string());
     }
+    // Escolha do seletor da janela (ADR-030): `None`/vazio = equipe padrao,
+    // desconhecido = erro com o nome errado (nao cai calado no padrao).
+    let specs = TurnService::roster_specs(roster.as_deref()).map_err(|e| e.to_string())?;
     let svc = Arc::clone(&svc);
     let rounds = max_rounds.filter(|n| *n > 0);
     let handle = tauri::async_runtime::spawn_blocking(move || {
-        svc.run_team(&task, TurnService::default_roster(), rounds, move |event| {
+        svc.run_team(&task, specs, rounds, move |event| {
             let _ = app.emit("turn-event", event);
         })
     });
@@ -163,6 +194,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             info,
             index_status,
+            sessions,
+            session_id,
+            new_session,
+            roster,
             cancel_turn,
             respond_approval,
             run_turn,

@@ -93,14 +93,31 @@ impl TurnService {
         self.session.lock().ok().and_then(|g| g.clone())
     }
 
-    /// Abre uma sessao nova: os proximos turnos vao para outro arquivo e a retomada
-    /// comeca vazia.
+    /// Abre uma sessao nova (ou escolhe uma existente pelo id): os proximos turnos
+    /// vao para aquele arquivo e a retomada vem do historico dele.
+    ///
+    /// Historico desligado (`REX_SESSIONS=off`) devolve `None` e **nao** mexe na
+    /// sessao corrente: o seletor da janela some junto (ADR-030).
     pub fn new_session(&self, id: Option<&str>) -> Option<String> {
+        if !self.cfg.sessions_enabled {
+            return None;
+        }
         let id = id.map(|s| s.to_string()).unwrap_or_else(rex_session::new_id);
         if let Ok(mut g) = self.session.lock() {
             *g = Some(id.clone());
         }
         Some(id)
+    }
+
+    /// Historico do workspace para o seletor da janela (mais recente primeiro).
+    ///
+    /// Historico desligado por config = lista vazia: a janela nao mostra nada em
+    /// vez de mostrar um seletor que nao grava (ADR-030).
+    pub fn sessions(&self) -> Vec<rex_session::SessionInfo> {
+        if !self.cfg.sessions_enabled {
+            return Vec::new();
+        }
+        rex_session::list(&self.cfg.workspace)
     }
 
     /// Contexto das ferramentas com o gate de aprovacao ligado (ADR-025).

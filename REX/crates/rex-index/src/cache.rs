@@ -19,7 +19,10 @@ pub const CACHE_FILE: &str = "index.json";
 /// Formato do arquivo. Incrementar invalida caches antigos.
 /// v2: cada entrada passou a guardar tambem as referencias (ADR-020).
 /// v3: cada entrada guarda se os simbolos vieram de AST real (ADR-022).
-pub const CACHE_VERSION: u32 = 4;
+/// v4: referencias de Rust/Python saem do AST (ADR-024).
+  /// v5: JS/TS passa a ter AST (ADR-032) — o que o lexico gravou antes nao
+  /// serve mais (simbolos e referencias mudam de forma).
+  pub const CACHE_VERSION: u32 = 5;
 
 /// Uma entrada do cache: o que foi extraido de um arquivo-fonte na ultima varredura.
 #[derive(Debug, Clone, Serialize, Deserialize)]

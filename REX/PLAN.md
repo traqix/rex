@@ -89,7 +89,16 @@ Legenda: ✅ feito neste chassi · ⏳ fase seguinte
    viram referência); `extract_refs` escolhe AST quando há parser e cai no léxico quando
    não faz parse; cache v4 (ADR-023); 9 unit em `rex_index::pyast` + 4 unit de refs por
    AST em `rex_index::ast`.
-   Pendente: JS/TS (`tree-sitter-typescript`).
+6c. **AST do JS/TS** ✅ — `rex_index::jsast::JsAst` (`tree-sitter` + gramaticas
+   `tree-sitter-typescript`, C compilado pelo `cc` no build): `function`/`class`/
+   `method`/`interface`→`Trait`/`enum`→`Enum`/`type`→`Const`, `const f = (…) => …`
+   vira `Function` (nao `Const`), funcao aninhada fora do outline, linha/fim por
+   `start_position`/`end_position`, `doc` do comentario irmao anterior (subindo para o
+   `export`) com as tags `@param` fora; `jsast::refs` (chamada, metodo, `new`,
+   `member_expression`; `template_string` desmontada, string/comentario fora);
+   `parse` com erro devolve `None` → lexico; cache v5 (ADR-032);
+   11 unit em `rex_index::jsast` + 5 e2e (`js_ast_e2e`). Fecha a excecao do ADR-023:
+   Go e Java seguem no scanner lexico. **317 testes, 0 falhas.**
 7. **histórico e sessões** ✅ — crate `rex-session` (`.rex/sessions/<id>.jsonl`
    append-only, `kind` por linha: `Header`/`Turn`/`User`/`Tool`/`Answer`/`Stop`; numeração
    `max(Turn)+1` recalculada do disco); **retomada é resumo, não replay** — os últimos N turnos
@@ -138,11 +147,30 @@ Legenda: ✅ feito neste chassi · ⏳ fase seguinte
    simples (um trabalho por vez, cancelar vale para todos); comando Tauri `run_team`;
    botão `Equipe` no painel + `case` dos três eventos (ADR-029); `team_service_e2e`
    (5 e2e). **294 testes no workspace, 0 falhas.**
+12. **fecho do laço da janela** ✅ — seletor de sessões (`TurnService::sessions` +
+   `SessionInfo`, lista vazia com histórico desligado e `new_session` com a mesma
+   guarda), seletor de papéis (`RoleInfo`, `roster_info`, `roster_specs` por nome —
+   ordem preservada, nome desconhecido = `Err`), campo de rodadas, painel de respostas
+   por papel e 4 comandos Tauri (`sessions`, `session_id`, `new_session`, `roster`);
+   2 testes de contrato novos contra o JS real (`sess.*`/`role.*`) (ADR-030).
+   **301 testes no workspace, 38 suítes, 0 falhas.**
+
+    **Bug de testabilidade corrigido no caminho (ADR-031):**
+    `crates/rex-core/tests/env_contract.rs` era intermitente por construção —
+    `with_env()` carrega o `.env` a partir do diretório atual, e em `cargo test` o cwd é
+    `crates/rex-core`, então a cadeia subia até o `REX/.env` do desenvolvedor
+    (`REX_TURN_CEILING=64`) e cravava isso no `std::env`. Como ambiente real vence
+    `.env`, o `=7` do tmpdir perdia conforme a ordem dos testes. Correção: `EnvGuard`
+    (RAII, salva/limpa/restaura) + `ENV_LOCK` (serializa, porque `std::env` é global)
+    nos 4 testes. Prova: `cargo test -p rex-core --test env_contract` 10× → 10/10 com
+    `4 passed`. Nada em produção mudou (a precedência ambiente > `.env` é a correta).
 
 ## Pendências conhecidas (fora do escopo das fases)
-- Tema claro/escuro no painel (anotado no item 9).
-- `apps/ui/main.js`: a resposta da equipe ainda é mostrada só no stream de eventos
-  (o `TeamReport` chega ao `invoke`, mas não há painel dedicado de respostas por papel).
+- nenhuma das anotadas: tema claro/escuro e painel de respostas por papel foram fechados
+  no item 12 (ADR-030).
+- Fora do produto: `apps/ui/main.js` continua sem teste de execução (não há navegador no
+  CI); o que o protege é o contrato de campos em `crates/rex-service/tests/contract_ui.rs`,
+  que lê o JS real e compara com o JSON que o Rust serializa.
 
 ## Riscos e mitigação
 | Risco | Mitigação |

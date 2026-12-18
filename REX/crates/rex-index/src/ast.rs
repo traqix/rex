@@ -421,6 +421,9 @@ mod tests {
         let (_, ast_py) = extract_symbols_ex("a.py", "def ok():\n    pass\n");
         assert!(ast_py, "python tambem tem AST (ADR-024)");
         let (_, ast_js) = extract_symbols_ex("a.js", "function ok() {}\n");
-        assert!(!ast_js, "js ainda e lexico");
+        assert!(ast_js, "js tambem tem AST (ADR-032)");
+        // Go e Java continuam no scanner lexico.
+        let (_, ast_go) = extract_symbols_ex("a.go", "func ok() {}\n");
+        assert!(!ast_go, "go ainda e lexico");
     }
 }

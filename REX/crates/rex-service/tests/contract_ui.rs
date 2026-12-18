@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 use rex_agent::{Metrics, TurnEvent};
 use rex_budget::meter::StopReason;
-use rex_service::{AgentAnswer, IndexStatus, TeamReport, TurnReport};
+use rex_service::{AgentAnswer, IndexStatus, RoleInfo, SessionInfo, TeamReport, TurnReport};
 
 /// O front como esta no disco (nao uma copia: se mudar, o teste ve).
 const MAIN_JS: &str = include_str!("../../../apps/ui/main.js");
@@ -236,6 +236,53 @@ fn relatorio_da_equipe_tem_os_campos_que_a_janela_mostra() {
     assert_eq!(json["stop"], serde_json::json!("completed"));
     assert_eq!(json["answers"][0]["agent"], serde_json::json!("dev"));
     assert_eq!(json["roster"][1], serde_json::json!("revisor"));
+}
+
+/// Seletor de sessoes da janela (ADR-030): o front monta o `<option>` com `sess.id`,
+/// `sess.turns`, `sess.last_stop` e `sess.last_query` — todos tem de existir no
+/// `SessionInfo` que o comando `sessions` devolve.
+#[test]
+fn seletor_de_sessoes_bate_com_o_json_do_historico() {
+    let info = SessionInfo {
+        id: "1700000000000-1".into(),
+        turns: 3,
+        bytes: 900,
+        updated_ms: 1,
+        last_query: "leia Cargo.toml".into(),
+        last_stop: "completed".into(),
+    };
+    let json = serde_json::to_value(&info).expect("session info serializa");
+    let chaves: BTreeSet<&str> = json.as_object().unwrap().keys().map(|s| s.as_str()).collect();
+    let usados = campos_do_front("sess.");
+    assert!(usados.len() >= 4, "leitura do JS parece vazia: {usados:?}");
+    for campo in &usados {
+        assert!(
+            chaves.contains(campo.as_str()),
+            "main.js le `sess.{campo}` mas SessionInfo nao tem (tem: {chaves:?})"
+        );
+    }
+    assert_eq!(json["turns"], serde_json::json!(3));
+}
+
+/// Seletor de papeis da equipe (ADR-030): `role.name` vira id do checkbox e
+/// `role.role`/`role.instructions` viram rotulo e dica.
+#[test]
+fn seletor_de_papeis_bate_com_o_json_do_roster() {
+    let role = RoleInfo {
+        name: "dev".into(),
+        role: "implementador".into(),
+        instructions: "implementa e roda testes".into(),
+    };
+    let json = serde_json::to_value(&role).expect("role info serializa");
+    let chaves: BTreeSet<&str> = json.as_object().unwrap().keys().map(|s| s.as_str()).collect();
+    let usados = campos_do_front("role.");
+    assert!(usados.len() >= 3, "leitura do JS parece vazia: {usados:?}");
+    for campo in &usados {
+        assert!(
+            chaves.contains(campo.as_str()),
+            "main.js le `role.{campo}` mas RoleInfo nao tem (tem: {chaves:?})"
+        );
+    }
 }
 
 /// `report.stop` e exibido como texto: a lista de paradas tem de ser snake_case estavel.

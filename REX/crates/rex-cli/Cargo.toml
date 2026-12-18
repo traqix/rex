@@ -20,3 +20,6 @@ rex-session.workspace = true
 rex-team.workspace = true
 rex-llm.workspace = true
 serde_json.workspace = true
+
+[lints]
+workspace = true

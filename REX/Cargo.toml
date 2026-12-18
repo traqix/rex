@@ -17,6 +17,12 @@ members = [
 # O app Tauri fica fora do workspace para que `cargo test` nao baixe o stack grafico.
 exclude = ["apps/rex-desktop", ".probe"]
 
+[workspace.lints.rust]
+# O linker do MSVC em pt-BR imprime "Criando biblioteca ..." no stdout e o rustc
+# 1.9x reporta isso como `linker_messages`. E ruido de ambiente (locale), nao do
+# codigo. Cada crate adere com `[lints] workspace = true`.
+linker_messages = "allow"
+
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
@@ -37,6 +43,10 @@ proc-macro2 = { version = "1", features = ["span-locations"] }
 # AST real do Python (ADR-024): `visitor` gera o caminhador de nos para tirar chamadas.
 rustpython-parser = { version = "0.4", features = ["location"] }
 rustpython-ast = { version = "0.4", features = ["visitor"] }
+# AST real de JS/TS (ADR-032): tree-sitter compila as gramaticas C no build (via `cc`).
+tree-sitter = "0.25"
+tree-sitter-javascript = "0.23"
+tree-sitter-typescript = "0.23"
 
 rex-core = { path = "crates/rex-core" }
 rex-session = { path = "crates/rex-session" }

@@ -193,4 +193,105 @@ impl TurnService {
     pub fn default_roster() -> Vec<TeamSpec> {
         rex_team::default_team()
     }
+
+    /// Os papeis no formato que a janela desenha (nome, papel, instrucao).
+    pub fn roster_info() -> Vec<RoleInfo> {
+        rex_team::default_team()
+            .into_iter()
+            .map(|s| RoleInfo {
+                name: s.name,
+                role: s.role,
+                instructions: s.instructions,
+            })
+            .collect()
+    }
+
+    /// Traduz a escolha da janela em papeis validos (ADR-030).
+    ///
+    /// - `None` ou lista vazia = equipe padrao inteira;
+    /// - nome desconhecido = `Err` (nao cai calado na equipe padrao: a janela
+    ///   precisa saber que errou o pedido);
+    /// - duplicata (inclusive em caixa diferente) e ignorada e a ordem da janela
+    ///   e preservada — e a ordem que decide quem fala primeiro na rodada 1.
+    pub fn roster_specs(names: Option<&[String]>) -> RexResult<Vec<TeamSpec>> {
+        let all = rex_team::default_team();
+        let Some(names) = names.filter(|n| !n.is_empty()) else {
+            return Ok(all);
+        };
+        let mut out: Vec<TeamSpec> = Vec::new();
+        for want in names {
+            let want = want.trim();
+            if want.is_empty() {
+                continue;
+            }
+            let Some(spec) = all.iter().find(|s| s.name.eq_ignore_ascii_case(want)) else {
+                return Err(RexError::Tool(format!("papel desconhecido: {want}")));
+            };
+            if !out.iter().any(|s| s.name == spec.name) {
+                out.push(spec.clone());
+            }
+        }
+        if out.is_empty() {
+            return Err(RexError::Tool("nenhum papel escolhido".to_string()));
+        }
+        Ok(out)
+    }
+}
+
+/// Um papel como o seletor da janela mostra.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct RoleInfo {
+    pub name: String,
+    pub role: String,
+    pub instructions: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roster_specs_sem_escolha_usa_a_equipe_padrao() {
+        assert_eq!(TurnService::roster_specs(None).unwrap().len(), 2);
+        let vazio: Vec<String> = Vec::new();
+        assert_eq!(TurnService::roster_specs(Some(&vazio)).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn roster_specs_filtra_pela_escolha_da_janela() {
+        let nomes = vec!["revisor".to_string()];
+        let specs = TurnService::roster_specs(Some(&nomes)).unwrap();
+        assert_eq!(specs.len(), 1);
+        assert_eq!(specs[0].name, "revisor");
+    }
+
+    #[test]
+    fn roster_specs_recusa_papel_desconhecido() {
+        let nomes = vec!["qa".to_string()];
+        let err = TurnService::roster_specs(Some(&nomes))
+            .expect_err("papel desconhecido tem de falhar")
+            .to_string();
+        assert!(err.contains("desconhecido"), "{err}");
+        assert!(err.contains("qa"), "{err}");
+    }
+
+    #[test]
+    fn roster_specs_ignora_duplicata_e_preserva_a_ordem() {
+        let nomes = vec![
+            "REVISOR".to_string(),
+            "dev".to_string(),
+            "revisor".to_string(),
+        ];
+        let specs = TurnService::roster_specs(Some(&nomes)).unwrap();
+        let names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["revisor", "dev"]);
+    }
+
+    #[test]
+    fn roster_info_expoe_nome_e_papel_de_cada_participante() {
+        let infos = TurnService::roster_info();
+        assert!(infos.len() >= 2, "{infos:?}");
+        assert!(infos.iter().any(|r| r.name == "dev" && !r.role.is_empty()));
+        assert!(infos.iter().all(|r| !r.instructions.is_empty()));
+    }
 }

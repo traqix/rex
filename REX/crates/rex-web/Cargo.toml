@@ -15,3 +15,6 @@ default = ["http"]
 http = ["dep:ureq"]
 
 tests-no-network = []
+
+[lints]
+workspace = true

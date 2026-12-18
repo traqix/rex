@@ -696,3 +696,125 @@ e `crates/rex-service/tests/team_service_e2e.rs` (**5 e2e**: stream com
 participante no disco, evento nomeado por agente, equipe silenciosa fecha em 1 rodada).
 **294 testes no workspace, 0 falhas.**
 
+---
+
+## ADR-030 - Fechar o laco da janela: seletor de sessoes, papeis e rodadas
+
+**Contexto:** o chassi tinha tudo que a janela precisava **por dentro** — historico de
+sessoes (ADR-024), equipe (ADR-027/029), aprovacao (ADR-025) — mas a janela era um
+formulario de uma linha: um pedido, sem escolher sessao, sem escolher quem participa da
+equipe e sem limite de rodadas. O `PLAN.md` listava isso como pendencia de acabamento.
+
+**Decisao:**
+
+1. **Seletor de sessoes (`SessionInfo`) na janela.** `TurnService::sessions()` devolve
+   `rex_session::list(&workspace)` (mais recente primeiro) e devolve **lista vazia** quando
+   `sessions_enabled` esta desligado. Isso importa: um seletor que nao grava seria pior
+   que ausencia de seletor — a janela some com ele em vez de mentir. `new_session` ganhou
+   a mesma guarda (antes so `session_for_turn` checava), porque escolher sessao com o
+   historico desligado criava um id que nunca ia para o disco.
+2. **Seletor de papeis (`RoleInfo`) e rodadas.** `TurnService::roster_info()` +
+   `roster_specs(Option<&[String]>)`: o front manda **nomes** (checkbox), o Rust resolve
+   para `TeamSpec`. Nome desconhecido e `Err` (nao cai calado na equipe padrao — a janela
+   precisa saber que errou); duplicata em caixa diferente e ignorada; **a ordem enviada e
+   preservada**, porque e a ordem que decide quem fala primeiro na rodada 1 (a mesma
+   regra do ADR-027). `maxRounds` viaja no mesmo comando `run_team`.
+3. **Respostas por papel em painel proprio.** O `TeamReport.answers` ja existia, mas o
+   front so mostrava o transcript no stream. Agora cada participante tem um cartao
+   (nome, resposta, motivo de parada) — o transcript fica no stream para auditoria.
+4. **Comandos Tauri diretos, sem estado no front**: `sessions`, `session_id`,
+   `new_session`, `roster`. O front nao invente ids nem guarda a verdade: le do servico.
+5. **Contrato pelo JS real**, nao por copia: `contract_ui.rs` ganhou
+   `seletor_de_sessoes_bate_com_o_json_do_historico` (`sess.*` contra `SessionInfo`) e
+   `seletor_de_papeis_bate_com_o_json_do_roster` (`role.*` contra `RoleInfo`), no mesmo
+   mecanismo dos campos `ev.`/`m.`/`st.`/`report.`/`team.`.
+
+**Custo:** nulo no turno (nenhuma chamada nova no caminho critico); a janela faz uma
+consulta a mais por abertura/refresh do seletor (`read_dir` de `.rex/sessions`).
+
+---
+
+## ADR-031 - Isolacao de ambiente nos testes (bug de testabilidade)
+
+**Problema:** `crates/rex-core/tests/env_contract.rs` passava ou falhava conforme a ordem
+dos testes (`test result: FAILED`, com `REX_TURN_CEILING` valendo `64` em vez de `7`).
+Causa: `RexConfig::with_env()` carrega o `.env` tambem a partir do **diretorio atual**
+(`cargo test` roda em `REX/crates/rex-core`), sobe ate `REX/.env` — o `.env` do
+desenvolvedor, que define `REX_TURN_CEILING=64` — e o `set_var` deixa isso no `std::env`
+do processo. Como **ambiente real vence `.env`**, o `=7` gravado no tmpdir perdia para a
+variavel ja cravada no processo.
+
+Nao era bug de produto: em producao a precedencia (ambiente > `.env` > default) e a
+documentada. Era um teste **nao hermetico** — lia `std::env` global que outro teste
+(e o proprio `with_env`, no workspace do dev) acabou de sujar.
+
+**Decisao:** todo teste que mexe no ambiente isola a janela com um *guard* RAII que
+salva os valores atuais, remove o que atrapalha, roda o corpo e restaura tudo no `drop`.
+
+**Custo:** ~40 linhas de codigo de teste; zero em producao.
+
+**Consequencia:** o teste de config deixa de depender do ambiente de quem roda e do
+`.env` de quem clona o repo. Prova: `cargo test -p rex-core --test env_contract` rodado
+10x seguidas, 10/10 com `4 passed`. Suite completa: **301 passed, 38 suites, 0 falhas,
+0 warnings**.
+
+**Regra que passa a valer:** teste que le `std::env`/`.env` e teste global — ou isola a
+janela com guard, ou nao deveria existir.
+
+**Consequencia:** `rex-service::service` (`sessions`, guarda em `new_session`),
+`rex-service::team` (`RoleInfo`, `roster_info`, `roster_specs`), 4 comandos Tauri,
+`apps/ui` com seletor de sessao + checklist de papeis + campo de rodadas + cartoes de
+resposta por papel, e dois testes de contrato novos. **301 testes no workspace,
+38 suites, 0 falhas.**
+
+
+---
+
+## ADR-032 — AST do JS/TS com `tree-sitter` (fecha a excecao do ADR-023)
+
+**Contexto.** O ADR-023 fechou Rust e Python com AST e anotou a excecao: JS/TS ficava no
+scanner lexico. O custo aparecia em tres pontos concretos: `const f = () => ...` virava
+`Const` (o lexico olhava forma, nao semantica), `function` aninhada em `function` entrava no
+outline, e as referencias vinham de "parece chamada" — `obj.calcula()` e `new Foo()` sao
+coincidencia de forma, e um `echo` de string com `alvo()` contava como uso.
+
+**Decisao.** `tree-sitter` + `tree-sitter-typescript` (que embute a gramatica de JS) como
+dependencia do `rex-index`; `jsast.rs` implementa `SymbolExtractor` para `Lang::JsTs`
+e expoe `refs()`. Gramaticas sao C compilado pelo `cc` no build do crate (nao ha runtime
+externo, nao ha binario baixado, funciona offline e no Windows).
+
+**Pontos do desenho.**
+
+- **Gramatica por extensao**: `.tsx`/`.jsx` -> `TSX`, `.ts`/`.mts`/`.cts` -> `TS`,
+  `.js/.mjs/.cjs/.jsx` -> `JavaScript`. `interface X` em `.js` nao faz parse — e o
+  comportamento correto (TS em arquivo `.js` e erro de sintaxe) e cai no lexico.
+- **Simbolo**: `function_declaration`, `generator_function_declaration`, `method_definition`,
+  `class_declaration`, `abstract_class_declaration`, `interface_declaration` (`→ Trait`),
+  `enum_declaration` (`→ Enum`), `type_alias_declaration` (`→ Const`),
+  `lexical_declaration`/`variable_declaration` **so** quando o inicializador e arrow
+  function ou function expression (`→ Function`); nome por `variable_declarator.name`.
+- **Aninhamento**: `walk` so entra em `class_body` (`in_class = true`) e nos corpos de
+  declaracao de topo. Corpo de funcao **nao** e percorrido — funcao dentro de funcao nao
+  entra no outline (o lexico entrava).
+- **Linha**: `node.start_position().row + 1` (o no ja comeca no `function`/`class`, entao o
+  decorador ou o `export` nao deslocam a linha); `end_line` pelo fim do no.
+- **Doc**: comentario irmao imediatamente anterior (`comment`), subindo para o
+  `export_statement` pai quando o simbolo esta dentro de um `export`; `/** ... */` tem o
+  miolo limpo de `*`. **Tags `@param`/`@returns` saem**: `doc` responde "o que e isto",
+  nao carrega o contrato (o contrato e o tipo).
+- **Referencias**: `call_expression` (callee = `identifier` -> chamada; `member_expression` ->
+  ultimo nome do objeto chamado), `member_expression` (acesso qualificado, `call = false`),
+  `new_expression` (`new Foo()` -> chamada a `Foo`). O caminhador desce em todas as
+  expressoes, **exceto** `comment` e `string` — literal nenhum gera referencia (mas
+  `template_string` e' desmontada: `${expr}` volta a ser expressao, e `alvo()` dentro de
+  crase conta).
+- **Sintaxe quebrada**: `parse` com `root_node().has_error()` devolve `None` — o chamador
+  (`extract_symbols_ex` / `extract_refs`) cai no scanner lexico. O arquivo **nunca** sai do indice.
+- **Cache**: `CACHE_VERSION` 4 -> 5. Simbolos e referencias de JS mudam de forma, entao o que
+  o lexico gravou antes nao serve; o cache e descartado uma vez e refeito.
+
+**Consequencia.** `Lang::JsTs` sai da coluna "lexico" do `ADR-023`; Go e Java continuam la
+(`is_source_file` e o scanner cobrem). `RefGraph`/`Impact` passam a ver chamada real em
+JS/TS sem mudar de API (`impact("simbolo", n)` idem). **317 testes no workspace, 0 falhas**
+(era 301): +11 unit em `rex_index::jsast`, +5 e2e em `js_ast_e2e`, e os 2 asserts que diziam
+"js ainda e lexico" foram invertidos para afirmar o AST.

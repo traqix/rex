@@ -10,3 +10,6 @@ rex-readstate.workspace = true
 rex-web.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[lints]
+workspace = true

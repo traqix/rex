@@ -9,5 +9,6 @@ apps/rex-desktop/Cargo.lock
 *.log
 # saidas temporarias de depuracao (nunca fonte)
 ct*.txt
+.t.txt
 # segredo: a chave do OpenRouter vive aqui (ADR-028); o modelo e `/.env.example`
 .env

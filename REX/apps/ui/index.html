@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="pt-BR">
+<html lang="pt-BR" data-theme="dark">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -14,6 +14,21 @@
         --dim: #8b93a7;
         --ok: #4ade80;
         --warn: #fbbf24;
+        --btn: #2a3140;
+        --apbg: #241f14;
+      }
+      /* Tema claro (ADR-030): so troca as variaveis, nenhuma regra muda. */
+      :root[data-theme="light"] {
+        color-scheme: light;
+        --bg: #f6f7f9;
+        --panel: #ffffff;
+        --line: #d9dee7;
+        --text: #1b1f27;
+        --dim: #5c6472;
+        --ok: #15803d;
+        --warn: #b45309;
+        --btn: #e8ecf3;
+        --apbg: #fdf6e3;
       }
       * { box-sizing: border-box; }
       body {
@@ -29,12 +44,13 @@
         padding: 10px 14px;
         border-bottom: 1px solid var(--line);
         display: flex;
-        gap: 16px;
-        align-items: baseline;
+        gap: 12px;
+        align-items: center;
         flex-wrap: wrap;
       }
       header h1 { font-size: 15px; margin: 0; letter-spacing: 0.06em; }
-      header .meta { color: var(--dim); font-size: 12px; }
+      header .meta { color: var(--dim); font-size: 12px; flex: 1; }
+      header .bar { display: flex; gap: 6px; align-items: center; }
       main { flex: 1; display: flex; min-height: 0; }
       #log {
         flex: 1;
@@ -44,7 +60,7 @@
         word-break: break-word;
       }
       aside {
-        width: 250px;
+        width: 270px;
         border-left: 1px solid var(--line);
         background: var(--panel);
         padding: 12px;
@@ -78,17 +94,27 @@
         padding: 8px 14px;
         border-radius: 6px;
         border: 1px solid var(--line);
-        background: #2a3140;
+        background: var(--btn);
         color: var(--text);
         cursor: pointer;
       }
       button:disabled { opacity: 0.45; cursor: default; }
+      select, input[type="number"] {
+        font: inherit;
+        font-size: 12px;
+        background: var(--panel);
+        color: var(--text);
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 3px 6px;
+      }
+      select:disabled, input:disabled { opacity: 0.45; }
       .ev { color: var(--dim); font-size: 12px; }
       .ev strong { color: var(--text); }
       #approval {
         border-top: 1px solid var(--warn);
         padding: 10px 14px;
-        background: #241f14;
+        background: var(--apbg);
       }
       #approval[hidden] { display: none; }
       #approval .sum { color: var(--warn); font-size: 13px; }
@@ -107,12 +133,31 @@
       #approval .row { display: flex; gap: 8px; }
       .stop { color: var(--warn); }
       .answer { color: var(--ok); }
+      #roles { display: flex; flex-direction: column; gap: 3px; margin-bottom: 6px; }
+      #roles label { display: flex; gap: 6px; align-items: center; cursor: pointer; }
+      #answers {
+        border-top: 1px solid var(--line);
+        background: var(--panel);
+        padding: 10px 14px;
+        max-height: 220px;
+        overflow-y: auto;
+        font-size: 12px;
+      }
+      #answers[hidden] { display: none; }
+      #answers h2 { font-size: 11px; text-transform: uppercase; color: var(--dim); margin: 0 0 6px; }
+      #answers .who { color: var(--ok); }
+      #answers .body { white-space: pre-wrap; margin-bottom: 8px; }
     </style>
   </head>
   <body>
     <header>
       <h1>REX</h1>
       <span class="meta" id="meta">carregando…</span>
+      <div class="bar">
+        <select id="sess" title="sessão do histórico (ADR-024)"></select>
+        <button id="sess-new" title="abre uma sessão nova (retomada vazia)">Nova sessão</button>
+        <button id="theme" title="alterna tema claro/escuro">Tema claro</button>
+      </div>
     </header>
     <main>
       <div id="log"></div>
@@ -122,19 +167,29 @@
         <div class="kv"><span>fontes</span><span id="st-src">-</span></div>
         <div class="kv"><span>símbolos</span><span id="st-sym">-</span></div>
         <div class="kv"><span>AST</span><span id="st-ast">-</span></div>
-      <div class="kv"><span>reuso</span><span id="st-reuse">-</span></div>
+        <div class="kv"><span>reuso</span><span id="st-reuse">-</span></div>
         <h2>Turno</h2>
         <div class="kv"><span>voltas</span><span id="m-rounds">-</span></div>
         <div class="kv"><span>chamadas</span><span id="m-calls">-</span></div>
         <div class="kv"><span>ferramentas</span><span id="m-tools">-</span></div>
         <div class="kv"><span>bloqueadas</span><span id="m-blocked">-</span></div>
-  <div class="kv"><span>cache</span><span id="m-cache">-</span></div>
+        <div class="kv"><span>cache</span><span id="m-cache">-</span></div>
         <div class="kv"><span>índice</span><span id="m-idx">-</span></div>
         <div class="kv"><span>antecipado</span><span id="m-ant">-</span></div>
         <div class="kv"><span>tokens</span><span id="m-tokens">-</span></div>
-  <div class="kv"><span>âncoras</span><span id="m-comp">-</span></div>
+        <div class="kv"><span>âncoras</span><span id="m-comp">-</span></div>
+        <h2>Equipe</h2>
+        <div id="roles"></div>
+        <div class="kv">
+          <span>rodadas</span>
+          <input id="rounds" type="number" min="0" max="24" value="0" title="0 = teto da equipe" />
+        </div>
       </aside>
     </main>
+    <section id="answers" hidden>
+      <h2>Respostas por papel</h2>
+      <div id="ans-list"></div>
+    </section>
     <section id="approval" hidden>
       <div class="sum" id="ap-sum"></div>
       <pre id="ap-detail"></pre>
@@ -146,8 +201,8 @@
     <footer>
       <textarea id="query" placeholder="pedido para o REX… (Ctrl+Enter envia)"></textarea>
       <button id="stop" disabled>Parar</button>
-      <button id="team" title="equipe de papeis (dev + revisor)">Equipe</button>
-  <button id="send">Enviar</button>
+      <button id="team" title="equipe de papéis (os marcados no painel)">Equipe</button>
+      <button id="send">Enviar</button>
     </footer>
     <script src="main.js"></script>
   </body>

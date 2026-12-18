@@ -9,5 +9,6 @@ pub mod service;
 pub mod team;
 
 pub use approval::{ApprovalDesk, APPROVAL_TIMEOUT};
+pub use rex_session::SessionInfo;
 pub use service::{IndexStatus, LlmSource, TurnReport, TurnService};
-pub use team::{AgentAnswer, TeamReport};
+pub use team::{AgentAnswer, RoleInfo, TeamReport};

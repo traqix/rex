@@ -335,6 +335,12 @@ pub fn extract_refs(path: &str, content: &str) -> Vec<FileRef> {
             return refs;
         }
     }
+    // JS/TS tambem tem AST (ADR-032): `tree-sitter` da chamada/acesso de verdade.
+    if lang == Lang::JsTs {
+        if let Some(refs) = crate::jsast::refs(path, content) {
+            return refs;
+        }
+    }
     let toks = tokens(content, lang);
     let mut out: Vec<FileRef> = Vec::new();
     let mut seen: BTreeSet<(String, u32)> = BTreeSet::new();

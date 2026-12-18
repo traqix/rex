@@ -7,6 +7,7 @@
 pub mod ast;
 pub mod cache;
 pub mod handle;
+pub mod jsast;
 pub mod index;
 pub mod planner;
 pub mod pyast;
@@ -21,4 +22,5 @@ pub use index::{BuildStats, Delta, Index};
 pub use planner::{ContextPlan, ContextPlanner};
 pub use refs::{extract_refs, FileRef, Impact, ImpactFile, RefGraph, Site};
 pub use ast::RustAst;
+pub use jsast::JsAst;
 pub use symbols::{extract_symbols, is_source_file, Lang, Symbol, SymbolExtractor, SymbolKind};
