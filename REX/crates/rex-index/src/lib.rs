@@ -1,10 +1,17 @@
 //! Indice estrutural do projeto: simbolos, outline, busca lexica e o
 //! `ContextPlanner` que monta o contexto antecipado (deterministico, sem LLM).
+//!
+//! `IndexHandle` (ADR-018) mantem o indice **vivo**: entre turnos, so o que mudou
+//! (`mtime` + tamanho) e re-parseado, e o resultado fica em `.rex/index.json`.
 
+pub mod cache;
+pub mod handle;
 pub mod index;
 pub mod planner;
 pub mod symbols;
 
-pub use index::{BuildStats, Index};
+pub use cache::{CachedFile, IndexCache};
+pub use handle::{IndexHandle, IndexWatcher};
+pub use index::{BuildStats, Delta, Index};
 pub use planner::{ContextPlan, ContextPlanner};
 pub use symbols::{extract_symbols, is_source_file, Lang, Symbol, SymbolKind};

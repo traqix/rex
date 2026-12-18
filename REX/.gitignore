@@ -1,5 +1,7 @@
 /target
 **/*.rs.bk
+# cache do indice incremental (ADR-018): artefato, nao fonte
+**/.rex/
 .probe/
 apps/rex-desktop/target/
 apps/rex-desktop/gen/

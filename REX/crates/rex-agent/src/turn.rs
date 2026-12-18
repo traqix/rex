@@ -10,6 +10,7 @@ use rex_budget::compaction::compact_history;
 use rex_budget::meter::{BudgetMeter, Limits, StopReason};
 use rex_core::message::{Grant, Message, Role, ToolCall};
 use rex_core::{LlmClient, LlmRequest, RexConfig, RexResult};
+use rex_index::handle::IndexHandle;
 use rex_index::index::Index;
 use rex_readstate::coverage::Coverage;
 use rex_readstate::policy::GrantRecord;
@@ -39,6 +40,10 @@ pub struct Metrics {
     pub action_target: Option<String>,
     /// Chamadas resolvidas pelo cache do turno (nao re-executaram).
     pub tool_cache_hits: u32,
+    /// Arquivos-fonte re-parseados na atualizacao do indice vivo (ADR-018).
+    pub index_parsed: usize,
+    /// Arquivos-fonte reaproveitados do cache do indice (nao voltaram ao disco).
+    pub index_reused: usize,
 }
 
 /// Como o turno terminou.
@@ -54,6 +59,9 @@ pub struct Agent {
     pub cfg: RexConfig,
     pub llm: Box<dyn LlmClient>,
     pub tools: ToolContext,
+    /// Indice vivo do workspace (ADR-018): entre turnos so o que mudou e re-parseado.
+    /// `None` = varredura completa a cada turno.
+    pub index: Option<Arc<IndexHandle>>,
     /// Cancelamento externo (casca grafica); checado no topo de cada volta.
     pub cancel: Option<Arc<AtomicBool>>,
     /// Observador de progresso. `None` = custo zero.
@@ -62,7 +70,14 @@ pub struct Agent {
 
 impl Agent {
     pub fn new(cfg: RexConfig, llm: Box<dyn LlmClient>, tools: ToolContext) -> Self {
-        Self { cfg, llm, tools, cancel: None, observer: None }
+        Self { cfg, llm, tools, index: None, cancel: None, observer: None }
+    }
+
+    /// Liga o indice vivo: a antecipacao le o indice ja indexado e so re-parseia o
+    /// que mudou desde o turno anterior (ADR-018).
+    pub fn with_index(mut self, index: Arc<IndexHandle>) -> Self {
+        self.index = Some(index);
+        self
     }
 
     /// Liga o cancelamento externo (botao "parar" da casca).
@@ -95,8 +110,16 @@ impl Agent {
         let mut meter = BudgetMeter::new();
 
         // 1) antecipacao deterministica (sem LLM, sem gasto de volta)
-        let index = Index::build(&self.cfg.workspace).unwrap_or_default();
-        let ant = anticipate(&index, &self.cfg, query);
+        let ant = match &self.index {
+            Some(handle) => {
+                // Prova por metadados: so o que mudou volta ao disco.
+                let delta = handle.refresh();
+                metrics.index_parsed = delta.parsed;
+                metrics.index_reused = delta.reused;
+                handle.read(|idx| anticipate(idx, &self.cfg, query))
+            }
+            None => anticipate(&Index::build(&self.cfg.workspace).unwrap_or_default(), &self.cfg, query),
+        };
         metrics.anticipated_chars = ant.chars;
         metrics.anticipated_files = ant.files.len();
         metrics.anticipated_web = ant.web_urls.len();

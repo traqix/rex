@@ -7,7 +7,7 @@ use std::thread::JoinHandle;
 use rex_agent::{Agent, Metrics, TurnEvent};
 use rex_budget::meter::StopReason;
 use rex_core::{LlmClient, RexConfig, RexError, RexResult, ShellRunner};
-use rex_index::Index;
+use rex_index::{IndexHandle, IndexWatcher};
 use rex_tools::registry::ToolContext;
 
 /// Quem fabrica o cliente do modelo para cada turno (a casca injeta o provedor).
@@ -31,6 +31,10 @@ pub struct IndexStatus {
     pub files: usize,
     pub source_files: usize,
     pub symbols: usize,
+    /// Arquivos-fonte que vieram do cache nesta atualizacao (nao foram relidos).
+    pub reused: usize,
+    /// Arquivos-fonte re-parseados nesta atualizacao.
+    pub parsed: usize,
 }
 
 /// Resultado de um turno, com o que a interface precisa mostrar.
@@ -51,6 +55,8 @@ pub struct TurnService {
     shell: Arc<dyn ShellRunner + Send + Sync>,
     cancel: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
+    /// Indice vivo do workspace (ADR-018): um so por servico, compartilhado pelos turnos.
+    index: Arc<IndexHandle>,
 }
 
 impl TurnService {
@@ -59,13 +65,25 @@ impl TurnService {
         llm: Arc<dyn LlmSource>,
         shell: Arc<dyn ShellRunner + Send + Sync>,
     ) -> Self {
+        let index = Arc::new(IndexHandle::new(&cfg.workspace));
         Self {
             cfg,
             llm,
             shell,
             cancel: Arc::new(AtomicBool::new(false)),
             running: Arc::new(AtomicBool::new(false)),
+            index,
         }
+    }
+
+    /// Indice vivo do servico (a casca pode ligar o vigia: `index_handle().start_watch(..)`).
+    pub fn index_handle(&self) -> Arc<IndexHandle> {
+        Arc::clone(&self.index)
+    }
+
+    /// Liga o vigia de metadados: o indice se atualiza sozinho enquanto a janela esta aberta.
+    pub fn watch_index(&self, interval_ms: u64) -> Arc<IndexWatcher> {
+        self.index.start_watch(interval_ms)
     }
 
     /// Casca de producao: shell de verdade (persistente por padrao, ADR-017).
@@ -95,12 +113,15 @@ impl TurnService {
 
     /// Estado do indice para o painel (nunca falha: workspace ilegivel = zeros).
     pub fn index_status(&self) -> IndexStatus {
-        let index = Index::build(&self.cfg.workspace).unwrap_or_default();
+        let delta = self.index.refresh();
+        let stats = self.index.stats();
         IndexStatus {
             root: self.cfg.workspace.display().to_string(),
-            files: index.stats.files,
-            source_files: index.stats.source_files,
-            symbols: index.stats.symbols,
+            files: stats.files,
+            source_files: stats.source_files,
+            symbols: stats.symbols,
+            reused: delta.reused,
+            parsed: delta.parsed,
         }
     }
 
@@ -150,6 +171,7 @@ impl TurnService {
         let tools =
             ToolContext::new(self.cfg.clone(), rex_web::default_fetcher(), self.shell.clone());
         let mut agent = Agent::new(self.cfg.clone(), self.llm.create(), tools)
+            .with_index(Arc::clone(&self.index))
             .with_cancel(Arc::clone(&self.cancel))
             .with_observer(observer);
         let outcome = agent.run_turn(query)?;

@@ -146,3 +146,38 @@ código de saída vem dela. Itens que o teste fixa:
 **Consequência:** `RexConfig::persistent_shell` (default `true`, `REX_PERSISTENT_SHELL=off`
 volta ao `StdShell`); `rex_tools::default_shell(&cfg)` é o único ponto que escolhe, e CLI e
 casca gráfica usam ele. 8 unit em `rex_tools::pshell` + 4 e2e (`persistent_shell_e2e`).
+
+## ADR-018 — Índice incremental com cache em disco (F7.5)
+
+**Problema:** `Index::build` relia **todo** arquivo-fonte do workspace em cada chamada — uma vez
+por turno (`Agent::run_turn`), uma vez por abertura de painel (`index_status`) e uma vez por
+`rex index`. Custava mais que o próprio turno em workspaces grandes e não aproveitava nada entre
+chamadas.
+
+**Decisão:** três peças, cada uma resolvendo um desperdício diferente:
+
+1. **Cache em disco** (`.rex/index.json`): JSON com `version` (muda → cache inválido), `root`
+   (trocou de workspace → inválido) e, por arquivo-fonte, `mtime_ms` + `len` (os dois batem →
+   não relê nem re-extrai símbolos). Arquivo novo, alterado ou removido invalida só a si mesmo.
+2. **`IndexHandle`** (mutex + delta): o índice vive uma vez por processo, `refresh()` devolve
+   `Delta { parsed, reused, added, changed, removed }` e só serializa quando algo mudou.
+3. **`IndexWatcher`**: thread própria que sonda metadados a cada `interval_ms` (default 1500 ms).
+   **Optou-se pela sondagem de metadados, e não por `notify`:** `inotify`/`FSEvents`/`ReadDirectoryChangesW`
+   têm API distinta por plataforma, exigem cobertura de teste por SO e podem perder eventos
+   (buffer estourado); a sondagem só observa `mtime`/`tamanho`, é determinística, idêntica nos
+   três SOs e o custo cai com o cache (nenhuma releitura quando nada mudou). `notify` continua
+   possível atrás da mesma interface (`IndexWatcher`), se o custo de sondagem incomodar.
+
+**Consequência:** `Agent::with_index(Arc<IndexHandle>)` — sem handle o agente cria um do zero
+e guarda só para o turno (testes não mudam). `TurnService` tem **um** handle por serviço:
+`index_status()` e todos os turnos compartilham o mesmo índice, e `watch_index(ms)` liga o
+vigia. `Stats`/`IndexStatus` ganharam `reused`/`parsed` — a janela mostra o ganho do cache.
+A primeira varredura (cache frio) é do tamanho do workspace; as seguintes leem só metadados.
+`Metrics` do turno também carrega `index_parsed`/`index_reused`: sem isso o ganho não era medível
+(era só uma afirmação). 5 unit em `rex_index::handle`, 5 em `rex_index::cache`, 3 e2e
+(`index_handle_e2e`: 2º turno reusa e não volta ao disco, cache vale entre sessões, métricas no
+JSON do relatório).
+
+**Fora de escopo (consciente):** `notify` (ver item 3) e cache **de conteúdo** (o índice guarda
+símbolos, não o texto do arquivo; `read_file` continua indo ao disco e é isso que mantém o gate de
+cobertura honesto).

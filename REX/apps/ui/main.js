@@ -39,6 +39,7 @@ function showMetrics(m) {
   $("m-tools").textContent = m.tool_calls;
   $("m-blocked").textContent = m.tool_blocked;
   $("m-cache").textContent = m.tool_cache_hits;
+  $("m-idx").textContent = `${m.index_reused}/${m.index_reused + m.index_parsed}`;
   $("m-ant").textContent = `${m.anticipated_chars} chars`;
   $("m-tokens").textContent = `${m.prompt_tokens}+${m.completion_tokens}`;
 }
@@ -60,6 +61,7 @@ async function refreshHeader() {
     $("st-files").textContent = st.files;
     $("st-src").textContent = st.source_files;
     $("st-sym").textContent = st.symbols;
+    $("st-reuse").textContent = `${st.reused}/${st.reused + st.parsed}`;
   } catch (e) {
     $("meta").textContent = `erro: ${e}`;
   }

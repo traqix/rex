@@ -48,7 +48,12 @@ Legenda: ✅ feito neste chassi · ⏳ fase seguinte
    vida sob `Mutex`, sentinela + `errorlevel`, timeout mata o interpretador e ele é reerguido,
    `cwd` reinjetado, ambiente sobrevive, degrada para `StdShell`) (ADR-017); `default_shell(&cfg)`
    escolhe por `REX_PERSISTENT_SHELL`; 8 unit + 4 e2e (`persistent_shell_e2e`).
-5. **indexação incremental** com `notify` (watch) e cache em disco (`.rex/index.bin`).
+5. **indexação incremental** ✅ — `rex_index::cache` (`.rex/index.json`, versionado, chave
+   raiz + caminho/mtime/tamanho) e `rex_index::handle::{IndexHandle, IndexWatcher}` (mutex + delta
+   `parsed`/`reused`/`added`/`changed`/`removed` por atualização, vigia de metadados em thread
+   própria com `check() -> bool`); `Agent::with_index` compartilha o índice entre turnos e
+   `Metrics` ganhou `index_parsed`/`index_reused`; CLI `rex index --watch` (ADR-018).
+   5 unit em `rex_index::handle` + 5 em `rex_index::cache` + 3 e2e (`index_handle_e2e`).
 6. **AST real** por linguagem (syn para Rust, rustpython/ruff para Python) atrás de `SymbolExtractor`.
 7. **histórico e sessões** em `.rex/sessions/<id>.jsonl` (retomada + auditoria).
 8. **multi-agente** (`team`/`bus` do Python): handoff via mensagens tipadas.

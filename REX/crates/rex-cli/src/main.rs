@@ -103,20 +103,36 @@ fn config(args: &[String]) -> RexConfig {
 
 fn cmd_index(args: &[String]) -> i32 {
     let cfg = config(args);
-    let index = match Index::build(&cfg.workspace) {
-        Ok(i) => i,
-        Err(e) => {
-            eprintln!("index falhou em {}: {e}", cfg.workspace.display());
-            return 1;
-        }
-    };
+    let handle = std::sync::Arc::new(rex_index::IndexHandle::new(&cfg.workspace));
+    let delta = handle.refresh();
     println!(
-        "{} arquivos, {} fontes, {} simbolos (raiz {})",
-        index.stats.files,
-        index.stats.source_files,
-        index.stats.symbols,
+        "{} arquivos, {} fontes, {} simbolos · {} relidos, {} reaproveitados (raiz {})",
+        handle.stats().files,
+        handle.stats().source_files,
+        handle.stats().symbols,
+        delta.parsed,
+        delta.reused,
         cfg.workspace.display()
     );
+    if args.iter().any(|a| a == "--watch") {
+        let watcher = handle.start_watch(1_500);
+        println!("vigia ligado (intervalo 1500 ms); Ctrl+C para sair");
+        loop {
+            if watcher.check() {
+                let d = handle.last_delta();
+                println!(
+                    "geracao {}: {} relidos, {} reusados, {} removidos · {} simbolos",
+                    handle.generation(),
+                    d.parsed,
+                    d.reused,
+                    d.removed,
+                    handle.stats().symbols
+                );
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
+    let index = handle.snapshot();
     let wanted = flag(args, "--outline").or_else(|| {
         if args.iter().any(|a| a == "--outline") {
             None
