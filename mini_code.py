@@ -60,7 +60,7 @@ if not API_KEY:
     print("ERRO: OPENROUTER_API_KEY não encontrada no .env")
     sys.exit(1)
 
-parser = argparse.ArgumentParser(description="Skynet")
+parser = argparse.ArgumentParser(description="Mini Harness")
 mode = parser.add_mutually_exclusive_group()
 mode.add_argument("--auto", action="store_true",
                   help="Autoriza automaticamente comandos comuns")
@@ -815,7 +815,7 @@ def main():
             print(f"\nERRO: {error}")
 
     logger.info("SESSION END")
-    print("\nSkynet encerrado.")
+    print("\nMini Harness encerrado.")
 
 
 if __name__ == "__main__":

@@ -64,6 +64,21 @@ cargo tauri dev         # abre a janela (precisa de WebView2 no Windows)
 cargo tauri build       # gera instalador (macOS: .app/.dmg; Windows: .msi/.exe)
 ```
 
+### Empacotamento reproduzivel
+
+```powershell
+cd C:\Users\Vaio\Downloads\MINI-HARNESS\REX
+.\scripts\package.ps1            # confere versao/icones e compila a CLI (sempre)
+.\scripts\package.ps1 -Bundle    # + instalador do Tauri (msi/nsis no Windows, dmg no macOS)
+.\scripts\package.ps1 -Target x86_64-apple-darwin -Bundle   # cross-compile
+```
+
+A versao e unica (`Cargo.toml` do workspace); `tauri.conf.json` repete e o teste
+`crates/rex-cli/tests/version_contract.rs` falha se divergir. Icones saem de
+`apps/rex-desktop/icons/make-icons.ps1` (PNG, ICO e ICNS montados a mao).
+Metadados por SO: `tauri.windows.conf.json` (NSIS currentUser) e
+`tauri.macos.conf.json` (`minimumSystemVersion` 10.15).
+
 Comandos expostos a janela (`src/lib.rs`):
 
 | Comando | Devolve |

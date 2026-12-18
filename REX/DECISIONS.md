@@ -491,3 +491,46 @@ O diff e O(linhas) e so existe nas escritas.
 executa; `always` pede escrita com o diff; `write`/`edit` devolvem o diff ao modelo; `off`
 desliga tudo; cancelar nega os pendentes em vez de esperar o prazo. Total do workspace
 depois desta fase: **237 testes, 0 falhas, exit 0**.
+
+## ADR-026 — Empacotamento reproduzivel e versao unica
+
+**Contexto:** `cargo tauri dev` funcionava, mas nao havia receita de build: o
+`tauri.conf.json` nao tinha metadados de instalador, faltava `.icns` (macOS exige),
+a versao vivia em tres lugares (workspace, `rex-desktop/Cargo.toml`, `tauri.conf.json`) e
+a CLI nao respondia `--version`.
+
+**Decisao:**
+1. **Versao unica** — `REX/Cargo.toml -> [workspace.package].version` e a fonte; o
+   `tauri.conf.json` repete o valor e um **teste de contrato** (`crates/rex-cli/tests/
+   version_contract.rs`, 6 testes) falha se divergirem. Sem isso um `0.1.0` esquecido
+   gera instalador com versao errada e ninguem ve.
+2. **Metadados de bundle** no `tauri.conf.json`: `publisher`, `copyright`, `category`
+   (`DeveloperTool`), `shortDescription`, `longDescription`, `licenseFile` (`../../LICENSE`,
+   MIT). Onde a plataforma pede o que so ela entende, um arquivo por SO:
+   `tauri.windows.conf.json` (`nsis.installMode = currentUser`, `startMenuFolder = REX`,
+   sem elevacao) e `tauri.macos.conf.json` (`minimumSystemVersion = 10.15`). O Tauri
+   mescla o arquivo da plataforma sozinho — nao ha `if` de SO em lugar nenhum.
+3. **Icones** — `icons/make-icons.ps1` gera PNG 32/64/128/256/512, `128x128@2x.png`,
+   `icon.ico` (ICO montado a mao, sem dependencia) e agora tambem `icon.icns`: o `.icns`
+   e um container de chunks (`ic07`=128, `ic08`=256, `ic09`=512, `ic10`=1024) e o script
+   monta os chunks com os PNGs que ja gerou — nenhum `iconutil`/Xcode necessario para
+   gerar o arquivo. `bundle.icon` lista os quatro que o Tauri exige por SO.
+4. **Script** `scripts/package.ps1` (ADR: nada reinventa o build): confere versao e
+   icones **antes** de compilar (o build so falharia depois de minutos), roda
+   `cargo build --release -p rex-cli` (sempre) e, com `-Bundle`, `cargo tauri build --ci`;
+   no fim lista os artefatos com tamanho. `-Target` repassa para cross-compile.
+5. **CLI** — `rex --version` imprime versao + plataforma (`env!("CARGO_PKG_VERSION")` +
+   `std::env::consts::OS/ARCH`) e `rex --help` passa a listar `--version`; ambos saem 0.
+   Subcomando desconhecido continua saindo 2.
+
+**Custo:** zero em tempo de execucao. O teste de contrato le tres arquivos de texto.
+
+**Consequencia:** `crates/rex-cli/tests/version_contract.rs` (**6 testes**: versao da CLI,
+versao do app Tauri, icones existem e cobrem `.icns`/`.ico`, metadados preenchidos e
+`LICENSE` MIT, configs por plataforma sao JSON valido, script chama cargo/tauri e confere
+versao) + 3 unit da CLI (`--version` sai 0 e traz a versao do crate, `--help` traz versao
+e todos os subcomandos). Total do workspace depois desta fase: **246 testes, 0 falhas**.
+
+**Nao feito (de proposito):** assinatura de codigo (`codesign`/Authenticode) e updater —
+precisam de certificado e de servidor de release; o `tauri.conf.json` nao declara
+`updater` e o script nao finge assinar.

@@ -39,6 +39,10 @@ fn run(args: &[String]) -> i32 {
         "web" => cmd_web(rest),
         "turn" => cmd_turn(rest),
         "sessions" => cmd_sessions(rest),
+        "version" | "--version" | "-V" => {
+            println!("{}", version_line());
+            0
+        }
         "help" | "--help" | "-h" => {
             print_help();
             0
@@ -51,17 +55,70 @@ fn run(args: &[String]) -> i32 {
     }
 }
 
-fn print_help() {
-    println!(
-        "rex - chassi de harness code (Rust)\n\n\
+/// Versao de UMA fonte: `CARGO_PKG_VERSION` do workspace (`REX/Cargo.toml`).
+/// O teste de contrato (`tests/version_contract.rs`) exige que app e CLI batam.
+fn version_line() -> String {
+    format!(
+        "rex {} ({} {})",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    )
+}
+
+/// Texto de ajuda. Separado de `print_help` para ser testavel.
+fn help_text() -> String {
+    format!(
+        "{}\n\n\
+         chassi de harness code (Rust)\n\n\
          uso:\n  \
-           rex selftest                        turno offline com ScriptedLlm\n  \
-           rex index   [--root DIR] [--outline NOME]\n  \
-           rex plan    \"pedido\" [--root DIR]\n  \
-           rex web     URL [--max-chars N] [--focus TERMO]\n  \
-           rex turn    \"pedido\" [--root DIR] [--session ID|new]   (precisa de REX_API_KEY)\n  \
-           rex sessions [--root DIR] [--show ID] [--resume ID]"
-    );
+          rex selftest                          turno offline com ScriptedLlm\n  \
+          rex index   [--root DIR] [--watch]    indice incremental (+ vigia)\n  \
+          rex index   --outline ARQ             simbolos de um arquivo\n  \
+          rex index   --refs NOME               quem referencia\n  \
+          rex index   --impact NOME [--depth N] o que quebra\n  \
+          rex plan    \"pedido\" [--root DIR]     antecipacao deterministica (sem LLM)\n  \
+          rex web     URL [--max-chars N] [--focus TERMO]\n  \
+          rex turn    \"pedido\" [--session ID|new]   turno real (precisa de REX_API_KEY)\n  \
+          rex sessions [--show ID] [--resume ID]\n  \
+          rex version | --version | -V\n  \
+          rex help | --help | -h\n\n\
+         codigos de saida: 0 ok · 1 falha do pedido · 2 uso errado",
+        version_line()
+    )
+}
+
+fn print_help() {
+    println!("{}", help_text());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ajuda_traz_versao_e_todos_os_subcomandos() {
+        let h = help_text();
+        assert!(h.starts_with(&format!("rex {}", env!("CARGO_PKG_VERSION"))));
+        for cmd in ["selftest", "index", "plan", "web", "turn", "sessions", "version"] {
+            assert!(h.contains(cmd), "ajuda sem o subcomando {cmd}");
+        }
+    }
+
+    #[test]
+    fn versao_traz_versao_do_crate_e_plataforma() {
+        let v = version_line();
+        assert!(v.starts_with(&format!("rex {}", env!("CARGO_PKG_VERSION"))));
+        assert!(v.contains(std::env::consts::OS));
+    }
+
+    #[test]
+    fn versao_e_help_saem_com_zero() {
+        assert_eq!(run(&["--version".to_string()]), 0);
+        assert_eq!(run(&["version".to_string()]), 0);
+        assert_eq!(run(&["--help".to_string()]), 0);
+        assert_eq!(run(&["nao-existe".to_string()]), 2);
+    }
 }
 
 /// Valor de uma flag (`--root X` ou `--root=X`).

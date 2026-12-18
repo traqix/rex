@@ -24,11 +24,15 @@ function New-RexPng([int]$size) {
 }
 
 $png32 = New-RexPng 32
+$png64 = New-RexPng 64
 $png128 = New-RexPng 128
 $png256 = New-RexPng 256
+$png512 = New-RexPng 512
 
 [System.IO.File]::WriteAllBytes((Join-Path $dir '32x32.png'), $png32)
 [System.IO.File]::WriteAllBytes((Join-Path $dir '128x128.png'), $png128)
+# `128x128@2x.png` e o nome que o Tauri procura no bundle do macOS/Linux.
+[System.IO.File]::WriteAllBytes((Join-Path $dir '128x128@2x.png'), $png256)
 [System.IO.File]::WriteAllBytes((Join-Path $dir 'icon.png'), $png256)
 
 # ICO com PNG embutido (formato aceito desde o Vista): header 6 bytes + 1 entrada de 16.
@@ -52,4 +56,31 @@ $bytes.AddRange([byte[]]$head)
 $bytes.AddRange([byte[]]$png32)
 [System.IO.File]::WriteAllBytes((Join-Path $dir 'icon.ico'), $bytes.ToArray())
 
-Get-ChildItem $dir -Include *.png, *.ico -Recurse | Select-Object Name, Length
+# ICNS (macOS): header 'icns' + tamanho total BE, depois blocos 'tipo'+tamanho BE+PNG.
+# Tipos usados: ic07=128, ic08=256, ic09=512, ic12=64 (32@2x), ic14=512@2x.
+function New-BigEndian32([int]$n) {
+    return @([byte](($n -shr 24) -band 0xFF), [byte](($n -shr 16) -band 0xFF),
+             [byte](($n -shr 8) -band 0xFF), [byte]($n -band 0xFF))
+}
+$chunks = @(
+    @{ type = 'ic12'; data = $png64 },
+    @{ type = 'ic07'; data = $png128 },
+    @{ type = 'ic08'; data = $png256 },
+    @{ type = 'ic09'; data = $png512 }
+)
+$body = New-Object 'System.Collections.Generic.List[byte]'
+foreach ($c in $chunks) {
+    $t = [System.Text.Encoding]::ASCII.GetBytes($c.type)
+    $len = 8 + $c.data.Length
+    $body.AddRange([byte[]]$t)
+    $body.AddRange([byte[]](New-BigEndian32 $len))
+    $body.AddRange([byte[]]$c.data)
+}
+$total = 8 + $body.Count
+$icns = New-Object 'System.Collections.Generic.List[byte]'
+$icns.AddRange([byte[]]([System.Text.Encoding]::ASCII.GetBytes('icns')))
+$icns.AddRange([byte[]](New-BigEndian32 $total))
+$icns.AddRange($body.ToArray())
+[System.IO.File]::WriteAllBytes((Join-Path $dir 'icon.icns'), $icns.ToArray())
+
+Get-ChildItem $dir -Include *.png, *.ico, *.icns -Recurse | Select-Object Name, Length

@@ -113,7 +113,17 @@ Legenda: ✅ feito neste chassi · ⏳ fase seguinte
    Tauri `respond_approval`, painel `<section id="approval">` com diff e Permitir/Negar
    (ADR-025); 9 unit em `guard`, 5 em `gate`, 5 em `diff`, 5 em `approval`, 7 e2e em `approval_e2e`.
    Pendente do item: tema claro/escuro.
-10. **Empacotamento**: `cargo bundle`/`tauri build` para dmg (macOS), msi (Windows), appimage.
+10. **Empacotamento** ✅ — `scripts/package.ps1` (confere versão + ícones antes do build,
+   `cargo build --release -p rex-cli`, e `-Bundle` → `cargo tauri build --ci`; `-Target`
+   para cross-compile; lista os artefatos com tamanho); metadados de instalador no
+   `tauri.conf.json` (`publisher`/`copyright`/`category`/`shortDescription`/`longDescription`/
+   `licenseFile` MIT); `tauri.windows.conf.json` (NSIS `currentUser`, pasta REX) e
+   `tauri.macos.conf.json` (`minimumSystemVersion` 10.15); `make-icons.ps1` gera `.icns`
+   (chunks `ic07`..`ic10` montados dos PNGs, sem Xcode) além de PNG/ICO;
+   `rex --version` (versão + OS/ARCH) e `--help` listam `--version` (ADR-026);
+   `crates/rex-cli/tests/version_contract.rs`: 6 testes de contrato (versão única em
+   workspace ↔ CLI ↔ app ↔ tauri.conf, ícones existem, metadados preenchidos);
+   3 unit na CLI. **246 testes no workspace, 0 falhas.**
 
 ## Riscos e mitigação
 | Risco | Mitigação |
