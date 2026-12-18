@@ -2,12 +2,13 @@
 // design-system num DOM simulado. Nao importa CSS de proposito - o esbuild nao
 // precisaria de loader e o teste olha comportamento, nao estilo.
 import { createRoot } from "react-dom/client";
+import type { Root } from "react-dom/client";
 
-import { DesignSystem } from "./ds/DesignSystem.jsx";
-import { I18nProvider, setLocale } from "./i18n/index.jsx";
-import { ICON_NAMES, MISSING } from "./ui/Icon.jsx";
+import { DesignSystem } from "./ds/DesignSystem";
+import { I18nProvider, setLocale } from "./i18n/index";
+import { ICON_NAMES, MISSING } from "./ui/Icon";
 
-export function mount(container) {
+export function mount(container: HTMLElement): Root {
   const root = createRoot(container);
   root.render(
     <I18nProvider>

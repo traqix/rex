@@ -67,7 +67,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = false;
 const dir = mkdtempSync(join(tmpdir(), "rex-ui-smoke-"));
 const out = join(dir, "entry.mjs");
 await esbuild.build({
-  entryPoints: [fileURLToPath(new URL("../src/smoke-entry.jsx", import.meta.url))],
+  entryPoints: [fileURLToPath(new URL("../src/smoke-entry.tsx", import.meta.url))],
   bundle: true,
   format: "esm",
   platform: "browser",

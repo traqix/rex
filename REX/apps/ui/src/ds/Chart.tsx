@@ -9,10 +9,11 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import type { CSSProperties } from "react";
 
 /// Graficos do produto. Recharts e o unico motor: cores vem dos tokens via CSS,
 /// entao o mesmo grafico serve nos dois temas sem recalculo.
-const tooltipStyle = {
+const tooltipStyle: CSSProperties = {
   background: "var(--surface-2)",
   border: "1px solid var(--line-strong)",
   borderRadius: "10px",
@@ -21,9 +22,17 @@ const tooltipStyle = {
   boxShadow: "var(--shadow-2)",
 };
 
-const axis = { stroke: "var(--line-strong)", tickLine: false };
+export interface TurnsPoint {
+  turn: number;
+  tokens: number;
+}
 
-export function TurnsArea({ data }) {
+export interface ToolsPoint {
+  tool: string;
+  calls: number;
+}
+
+export function TurnsArea({ data }: { data: TurnsPoint[] }) {
   return (
     <div className="chart">
       <ResponsiveContainer width="100%" height="100%">
@@ -51,7 +60,7 @@ export function TurnsArea({ data }) {
   );
 }
 
-export function ToolsBar({ data }) {
+export function ToolsBar({ data }: { data: ToolsPoint[] }) {
   return (
     <div className="chart">
       <ResponsiveContainer width="100%" height="100%">

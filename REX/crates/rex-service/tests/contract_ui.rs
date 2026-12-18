@@ -1,9 +1,12 @@
-//! Contrato entre o Rust e o front da janela (`apps/ui/main.js`).
+//! Contrato entre o Rust e o front da janela (`apps/ui/src/types/contract.ts`).
 //!
-//! O front le campos por nome (`ev.kind`, `m.rounds`, `report.answer`, `st.files`...).
-//! Se um `#[serde(rename)]` ou um nome de campo mudar, o JS quebra **sem** erro de
-//! compilacao. Entao aqui o teste le o JS de verdade e exige que todo `prefixo.campo`
-//! citado exista no JSON que o Rust produz - e que nao haja campo sobrando no switch.
+//! O front tipado le o JSON por nome (`ev.kind`, `metrics.rounds`, `report.answer`,
+//! `status.files`...). Se um `#[serde(rename)]` ou um nome de campo mudar, o TS
+//! compila e **quebra em runtime**. Entao aqui o teste le o `contract.ts` de verdade
+//! e exige que todo campo declarado nas `interface` exista no JSON que o Rust produz.
+//!
+//! O `main.js` legado (mantido em `apps/ui/main.js` para o `contract_ui` antigo) nao
+//! e mais a fonte da verdade da janela; este arquivo cobre a UI React/TS.
 
 use std::collections::BTreeSet;
 
@@ -11,56 +14,73 @@ use rex_agent::{Metrics, TurnEvent};
 use rex_budget::meter::StopReason;
 use rex_service::{AgentAnswer, IndexStatus, Level, RoleInfo, SessionInfo, TeamReport, TurnReport};
 
-/// O front como esta no disco (nao uma copia: se mudar, o teste ve).
-const MAIN_JS: &str = include_str!("../../../apps/ui/main.js");
+/// O contrato do front como esta no disco (nao uma copia: se mudar, o teste ve).
+const CONTRACT_TS: &str = include_str!("../../../apps/ui/src/types/contract.ts");
 
 /// Linhas que nao sao comentario `//` (evita casar nomes citados em prosa).
 fn linhas_ativas() -> impl Iterator<Item = &'static str> {
-    MAIN_JS
+    CONTRACT_TS
         .lines()
-        .filter(|l| !l.trim_start().starts_with("//"))
+        .filter(|l| !l.trim_start().starts_with("//") && !l.trim_start().starts_with("*"))
 }
 
-/// Todos os `prefixo.campo` citados no JS (com fronteira de palavra antes do prefixo,
-/// senao `m.` casaria com `form.` e `st.` com `test.`).
-fn campos_do_front(prefixo: &str) -> BTreeSet<String> {
+/// Campos declarados numa `interface <nome> { ... }` do `contract.ts`.
+fn campos_da_interface(nome: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
+    let cabeca = format!("export interface {nome} {{");
+    let mut dentro = false;
+    let mut profundidade = 0i32;
     for linha in linhas_ativas() {
-        let mut resto = linha;
-        while let Some(pos) = resto.find(prefixo) {
-            let antes = resto[..pos].chars().next_back();
-            let fronteira = match antes {
-                Some(c) => !(c.is_alphanumeric() || c == '_' || c == '.'),
-                None => true,
-            };
-            resto = &resto[pos + prefixo.len()..];
-            if !fronteira {
-                continue;
+        if !dentro {
+            if linha.trim_start().starts_with(&cabeca) {
+                dentro = true;
+                profundidade = 1;
             }
-            let nome: String = resto
-                .chars()
-                .take_while(|c| c.is_alphanumeric() || *c == '_')
-                .collect();
-            if !nome.is_empty() {
-                out.insert(nome);
-            }
+            continue;
         }
+        profundidade += linha.matches('{').count() as i32;
+        profundidade -= linha.matches('}').count() as i32;
+        if profundidade <= 0 {
+            break;
+        }
+        let t = linha.trim();
+        let Some((campo, _)) = t.split_once(':') else {
+            continue;
+        };
+        if campo.is_empty()
+            || campo.contains(' ')
+            || campo.contains('(')
+            || campo.chars().next().is_none_or(|c| !(c.is_alphabetic() || c == '_'))
+        {
+            continue;
+        }
+        out.insert(campo.trim_end_matches('?').to_string());
     }
     out
 }
 
-/// Os `case "..."` do `switch (ev.kind)`.
-fn kinds_do_switch() -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    for linha in linhas_ativas() {
-        let mut resto = linha;
-        while let Some(pos) = resto.find("case \"") {
-            resto = &resto[pos + 6..];
-            let nome: String = resto.chars().take_while(|c| *c != '"').collect();
-            out.insert(nome);
-        }
+/// Chaves de um objeto JSON (o que o serde de fato emitiu).
+fn chaves(json: &serde_json::Value) -> BTreeSet<String> {
+    json.as_object()
+        .expect("objeto JSON")
+        .keys()
+        .map(|s| s.to_string())
+        .collect()
+}
+
+/// Todo campo que o TS declara tem de existir no JSON do Rust.
+fn exige_paridade(tipo: &str, ts: &BTreeSet<String>, json: &serde_json::Value) {
+    let rust = chaves(json);
+    assert!(
+        !ts.is_empty(),
+        "interface `{tipo}` do contract.ts veio vazia (o parser do teste quebrou?)"
+    );
+    for campo in ts {
+        assert!(
+            rust.contains(campo),
+            "contract.ts declara `{tipo}.{campo}` mas o Rust nao serializa esse campo (tem: {rust:?})"
+        );
     }
-    out
 }
 
 /// Todos os eventos, um por variante (mantido em sincronia com `TurnEvent`).
@@ -119,63 +139,70 @@ fn todos_os_eventos() -> Vec<TurnEvent> {
     ]
 }
 
-#[test]
-fn todo_campo_de_evento_lido_pelo_front_existe_no_json() {
-    let mut chaves = BTreeSet::new();
-    for ev in todos_os_eventos() {
-        let v = serde_json::to_value(&ev).expect("evento serializa");
-        for k in v.as_object().expect("objeto").keys() {
-            chaves.insert(k.clone());
+/// Os `kind: "..."` do tipo uniao `TurnEvent` do `contract.ts`.
+///
+/// As variantes aparecem tanto em linha propria (`kind: "anticipated";`) quanto
+/// inline na uniao (`| { kind: "round_started"; round: number }`), entao a busca
+/// e por ocorrencia, nao por inicio de linha.
+fn kinds_do_contrato() -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for linha in linhas_ativas() {
+        let mut resto = linha;
+        while let Some(pos) = resto.find("kind:") {
+            // `msg_kind: string` tambem contem "kind:" — so vale o campo chamado
+            // exatamente `kind` (separado por espaco, `|`, `{` ou inicio da linha).
+            let anterior = resto[..pos].chars().next_back();
+            let campo_proprio = anterior.is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+            let depois = resto[pos + 5..].trim_start();
+            let Some(abre) = depois.strip_prefix('"') else {
+                resto = &resto[pos + 5..];
+                continue;
+            };
+            if campo_proprio {
+                let nome: String = abre.chars().take_while(|c| *c != '"').collect();
+                if !nome.is_empty() {
+                    out.insert(nome);
+                }
+            }
+            resto = &resto[pos + 5..];
         }
     }
-
-    let usados = campos_do_front("ev.");
-    assert!(usados.len() >= 8, "leitura do JS parece vazia: {usados:?}");
-    for campo in &usados {
-        assert!(
-            chaves.contains(campo),
-            "main.js le `ev.{campo}` mas TurnEvent nao serializa esse campo (chaves: {chaves:?})"
-        );
-    }
-    // `kind` e o discriminante injetado pelo serde (`tag = "kind"`).
-    assert!(chaves.contains("kind"), "falta o tag `kind`: {chaves:?}");
+    out
 }
 
 #[test]
-fn o_switch_do_front_cobre_exatamente_as_variantes() {
+fn o_tipo_turn_event_cobre_exatamente_as_variantes_do_rust() {
     let mut do_rust = BTreeSet::new();
+    let mut chaves_eventos = BTreeSet::new();
     for ev in todos_os_eventos() {
         let v = serde_json::to_value(&ev).expect("evento serializa");
         do_rust.insert(v["kind"].as_str().expect("kind string").to_string());
+        for k in v.as_object().expect("objeto").keys() {
+            chaves_eventos.insert(k.clone());
+        }
     }
-    let do_js = kinds_do_switch();
+    let do_ts = kinds_do_contrato();
     assert_eq!(
-        do_js, do_rust,
-        "o switch de describe(ev) divergiu das variantes de TurnEvent"
+        do_ts, do_rust,
+        "o tipo TurnEvent do contract.ts divergiu das variantes de TurnEvent do Rust"
     );
+    assert!(chaves_eventos.contains("kind"), "falta o tag `kind`");
 }
 
 #[test]
-fn metricas_lidas_pelo_painel_existem_em_metrics() {
+fn metricas_do_contract_de_existem_em_metrics() {
     let json = serde_json::to_value(Metrics::default()).expect("metrics serializa");
-    let chaves: BTreeSet<&str> = json
-        .as_object()
-        .unwrap()
-        .keys()
-        .map(|s| s.as_str())
-        .collect();
-    let usados = campos_do_front("m.");
-    assert!(usados.len() >= 7, "leitura do JS parece vazia: {usados:?}");
-    for campo in &usados {
-        assert!(
-            chaves.contains(campo.as_str()),
-            "main.js le `m.{campo}` mas Metrics nao tem esse campo (tem: {chaves:?})"
-        );
+    exige_paridade("Metrics", &campos_da_interface("Metrics"), &json);
+
+    // Os reviver usados nos graficos da thread precisam existir de verdade.
+    let rust = chaves(&json);
+    for campo in ["rounds", "tool_calls", "prompt_tokens", "completion_tokens"] {
+        assert!(rust.contains(campo), "Metrics perdeu `{campo}` (tem: {rust:?})");
     }
 }
 
 #[test]
-fn relatorio_do_turno_tem_os_campos_que_a_janela_mostra() {
+fn relatorio_do_turno_bate_com_turn_report_do_contract() {
     let report = TurnReport {
         answer: "pronto".into(),
         stop: StopReason::Completed,
@@ -184,18 +211,8 @@ fn relatorio_do_turno_tem_os_campos_que_a_janela_mostra() {
         session: Some("1750000000000-1".into()),
     };
     let json = serde_json::to_value(&report).expect("report serializa");
-    let chaves: BTreeSet<&str> = json
-        .as_object()
-        .unwrap()
-        .keys()
-        .map(|s| s.as_str())
-        .collect();
-    for campo in &campos_do_front("report.") {
-        assert!(
-            chaves.contains(campo.as_str()),
-            "main.js le `report.{campo}` mas TurnReport nao tem (tem: {chaves:?})"
-        );
-    }
+    exige_paridade("TurnReport", &campos_da_interface("TurnReport"), &json);
+
     // O que a janela imprime direto: `report.stop` e string, nao objeto.
     assert_eq!(json["stop"], serde_json::json!("completed"));
     assert_eq!(json["answer"], serde_json::json!("pronto"));
@@ -203,28 +220,13 @@ fn relatorio_do_turno_tem_os_campos_que_a_janela_mostra() {
 }
 
 #[test]
-fn status_do_indice_bate_com_o_painel() {
+fn status_do_indice_bate_com_o_contract() {
     let json = serde_json::to_value(IndexStatus::default()).expect("index_status serializa");
-    let chaves: BTreeSet<&str> = json
-        .as_object()
-        .unwrap()
-        .keys()
-        .map(|s| s.as_str())
-        .collect();
-    let usados = campos_do_front("st.");
-    assert!(usados.len() >= 3, "leitura do JS parece vazia: {usados:?}");
-    for campo in &usados {
-        assert!(
-            chaves.contains(campo.as_str()),
-            "main.js le `st.{campo}` mas IndexStatus nao tem (tem: {chaves:?})"
-        );
-    }
+    exige_paridade("IndexStatus", &campos_da_interface("IndexStatus"), &json);
 }
 
-/// O relatorio da equipe (`TeamReport`) e consumido pela janela pelo comando
-/// `run_team`: os campos que o front le (`team.*`) tem de existir no JSON.
 #[test]
-fn relatorio_da_equipe_tem_os_campos_que_a_janela_mostra() {
+fn relatorio_da_equipe_bate_com_team_report_do_contract() {
     let report = TeamReport {
         task: "t".into(),
         rounds: 2,
@@ -245,30 +247,20 @@ fn relatorio_da_equipe_tem_os_campos_que_a_janela_mostra() {
         events: 8,
     };
     let json = serde_json::to_value(&report).expect("team report serializa");
-    let chaves: BTreeSet<&str> = json
-        .as_object()
-        .unwrap()
-        .keys()
-        .map(|s| s.as_str())
-        .collect();
-    let usados = campos_do_front("team.");
-    for campo in &usados {
-        assert!(
-            chaves.contains(campo.as_str()),
-            "main.js le `team.{campo}` mas TeamReport nao tem (tem: {chaves:?})"
-        );
-    }
-    // O que a janela imprime direto: `team.stop` e string, `team.answers[i].agent`.
+    exige_paridade("TeamReport", &campos_da_interface("TeamReport"), &json);
+    exige_paridade(
+        "AgentAnswer",
+        &campos_da_interface("AgentAnswer"),
+        &json["answers"][0],
+    );
+
     assert_eq!(json["stop"], serde_json::json!("completed"));
     assert_eq!(json["answers"][0]["agent"], serde_json::json!("dev"));
     assert_eq!(json["roster"][1], serde_json::json!("revisor"));
 }
 
-/// Seletor de sessoes da janela (ADR-030): o front monta o `<option>` com `sess.id`,
-/// `sess.turns`, `sess.last_stop` e `sess.last_query` — todos tem de existir no
-/// `SessionInfo` que o comando `sessions` devolve.
 #[test]
-fn seletor_de_sessoes_bate_com_o_json_do_historico() {
+fn seletor_de_sessoes_bate_com_session_info_do_contract() {
     let info = SessionInfo {
         id: "1700000000000-1".into(),
         turns: 3,
@@ -278,88 +270,32 @@ fn seletor_de_sessoes_bate_com_o_json_do_historico() {
         last_stop: "completed".into(),
     };
     let json = serde_json::to_value(&info).expect("session info serializa");
-    let chaves: BTreeSet<&str> = json
-        .as_object()
-        .unwrap()
-        .keys()
-        .map(|s| s.as_str())
-        .collect();
-    let usados = campos_do_front("sess.");
-    assert!(usados.len() >= 4, "leitura do JS parece vazia: {usados:?}");
-    for campo in &usados {
-        assert!(
-            chaves.contains(campo.as_str()),
-            "main.js le `sess.{campo}` mas SessionInfo nao tem (tem: {chaves:?})"
-        );
-    }
+    exige_paridade("SessionInfo", &campos_da_interface("SessionInfo"), &json);
     assert_eq!(json["turns"], serde_json::json!(3));
 }
 
-/// Seletor de papeis da equipe (ADR-030): `role.name` vira id do checkbox e
-/// `role.role`/`role.instructions` viram rotulo e dica.
 #[test]
-fn seletor_de_papeis_bate_com_o_json_do_roster() {
+fn seletor_de_papeis_bate_com_role_info_do_contract() {
     let role = RoleInfo {
         name: "dev".into(),
         role: "implementador".into(),
         instructions: "implementa e roda testes".into(),
     };
     let json = serde_json::to_value(&role).expect("role info serializa");
-    let chaves: BTreeSet<&str> = json
-        .as_object()
-        .unwrap()
-        .keys()
-        .map(|s| s.as_str())
-        .collect();
-    let usados = campos_do_front("role.");
-    assert!(usados.len() >= 3, "leitura do JS parece vazia: {usados:?}");
-    for campo in &usados {
-        assert!(
-            chaves.contains(campo.as_str()),
-            "main.js le `role.{campo}` mas RoleInfo nao tem (tem: {chaves:?})"
-        );
-    }
+    exige_paridade("RoleInfo", &campos_da_interface("RoleInfo"), &json);
 }
 
-/// Dialogo do diagnostico (ADR-035): o front le `doc.healthy/fails/warns/checks` e,
-/// por item, `chk.group/name/value/level/hint` — tudo tem de existir no `Doctor`
-/// que o comando `doctor` devolve (o mesmo relatorio do `rex doctor`).
 #[test]
-fn dialogo_do_doctor_bate_com_o_json_do_diagnostico() {
+fn doctor_e_checks_batem_com_o_contract() {
     let doc = rex_service::diagnose_with(&rex_core::RexConfig::default(), &|_| None);
 
     let json = serde_json::to_value(&doc).expect("doctor serializa");
-    let chaves: BTreeSet<&str> = json
-        .as_object()
-        .unwrap()
-        .keys()
-        .map(|s| s.as_str())
-        .collect();
-    let usados = campos_do_front("doc.");
-    assert!(usados.len() >= 4, "leitura do JS parece vazia: {usados:?}");
-    for campo in &usados {
-        assert!(
-            chaves.contains(campo.as_str()),
-            "main.js le `doc.{campo}` mas Doctor nao tem (tem: {chaves:?})"
-        );
-    }
+    exige_paridade("Doctor", &campos_da_interface("Doctor"), &json);
 
-    let item = json["checks"][0].as_object().expect("check e objeto");
-    let do_item: BTreeSet<&str> = item.keys().map(|s| s.as_str()).collect();
-    let usados_item = campos_do_front("chk.");
-    assert!(
-        usados_item.len() >= 4,
-        "leitura do JS parece vazia: {usados_item:?}"
-    );
-    for campo in &usados_item {
-        assert!(
-            do_item.contains(campo.as_str()),
-            "main.js le `chk.{campo}` mas Check nao tem (tem: {do_item:?})"
-        );
-    }
+    let item = json["checks"][0].clone();
+    exige_paridade("Check", &campos_da_interface("Check"), &item);
 
-    // O que o dialogo desenha direto: a classe CSS e o `level` serializado
-    // (`ok`/`info`/`warn`/`fail` — o `style.css` pinta `.lv.ok`, `.lv.warn`...).
+    // O `level` serializado e o que o CSS pinta (`.badge--ok`, `.chip--warn`...).
     let niveis: BTreeSet<String> = [Level::Ok, Level::Info, Level::Warn, Level::Fail]
         .iter()
         .map(|l| {
@@ -383,6 +319,7 @@ fn dialogo_do_doctor_bate_com_o_json_do_diagnostico() {
 }
 
 /// `report.stop` e exibido como texto: a lista de paradas tem de ser snake_case estavel.
+/// O `contract.ts` declara a uniao `StopReason` com esses nomes.
 #[test]
 fn motivos_de_parada_sao_snake_case_conhecidos() {
     let esperado = [
@@ -394,10 +331,46 @@ fn motivos_de_parada_sao_snake_case_conhecidos() {
         (StopReason::LlmError, "llm_error"),
         (StopReason::Cancelled, "cancelled"),
     ];
+    let mut do_rust = BTreeSet::new();
     for (stop, texto) in esperado {
         assert_eq!(
             serde_json::to_value(stop).expect("stop serializa"),
             serde_json::json!(texto)
         );
+        do_rust.insert(texto.to_string());
     }
+
+    // A uniao `StopReason` do TS tem de listar exatamente os mesmos nomes. A uniao
+    // comeca em `export type StopReason =` e vai ate o primeiro `;`.
+    let mut do_ts = BTreeSet::new();
+    let mut dentro = false;
+    for linha in linhas_ativas() {
+        let t = linha.trim();
+        if !dentro {
+            if t.starts_with("export type StopReason") {
+                dentro = true;
+            }
+            continue;
+        }
+        // Linhas do tipo: `  | "completed"` (uma variante) ou `  | "a" | "b";`.
+        let fim = t.ends_with(';');
+        for parte in t.split('|') {
+            let parte = parte.trim().trim_end_matches(';').trim();
+            let Some(abre) = parte.strip_prefix('"') else {
+                continue;
+            };
+            let nome: String = abre.chars().take_while(|c| *c != '"').collect();
+            if !nome.is_empty() {
+                do_ts.insert(nome);
+            }
+        }
+        if fim {
+            break;
+        }
+    }
+    assert!(
+        !do_ts.is_empty(),
+        "contract.ts declara StopReason mas o teste nao leu nenhuma variante"
+    );
+    assert_eq!(do_ts, do_rust, "StopReason do contract.ts divergiu do Rust");
 }

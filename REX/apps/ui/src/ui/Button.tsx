@@ -1,4 +1,21 @@
-import { Icon } from "./Icon.jsx";
+import type { ButtonHTMLAttributes, ReactNode } from "react";
+
+import { Icon, type IconName } from "./Icon";
+
+export type ButtonVariant = "primary" | "secondary" | "ghost" | "subtle" | "danger";
+export type ButtonSize = "sm" | "md" | "lg";
+
+export interface ButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, "type"> {
+  variant?: ButtonVariant;
+  size?: ButtonSize;
+  icon?: IconName | (string & {});
+  iconEnd?: IconName | (string & {});
+  iconOnly?: boolean;
+  loading?: boolean;
+  pressed?: boolean;
+  type?: "button" | "submit" | "reset";
+  children?: ReactNode;
+}
 
 /// Botao unico do produto. `variant` controla a intencao, `size` a densidade.
 export function Button({
@@ -13,7 +30,7 @@ export function Button({
   className = "",
   type = "button",
   ...rest
-}) {
+}: ButtonProps) {
   const cls = [
     "btn",
     variant !== "secondary" ? `btn--${variant}` : "",

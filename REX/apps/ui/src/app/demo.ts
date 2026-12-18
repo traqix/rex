@@ -9,10 +9,26 @@
 // devolve (`SessionInfo`, `Transcript`, `Turn`, `ToolStep`, `TeamReport`...). Se o
 // Rust mudar um campo, o `contract_ui.rs` acusa — a demo tem de copiar o formato.
 
+import type { Bridge, TurnListener } from "./bridge";
+import type {
+  AppInfo,
+  Doctor,
+  IndexStatus,
+  Metrics,
+  RoleInfo,
+  SessionInfo,
+  Transcript,
+  TurnEvent,
+} from "../types/contract";
+
+/// Passo de roteiro: um evento do chassi, ou a resposta final marcada por
+/// `_answer` (que nao e' evento — o Rust nao emite isso, e' atalho da demo).
+type DemoStep = (TurnEvent & { _answer?: never }) | { _answer: string };
+
 const now = Date.now();
 
 /// `SessionInfo` — o que `sessions()` devolve.
-const SESSIONS = [
+const SESSIONS: SessionInfo[] = [
   {
     id: "1755000000000-0421",
     turns: 3,
@@ -41,7 +57,7 @@ const SESSIONS = [
 
 /// `Transcript` — o que `session_transcript(id)` devolve. `turns` em ordem
 /// cronologica; `stop: null` = turno aberto (a janela fechou no meio).
-const TRANSCRIPTS = {
+const TRANSCRIPTS: Record<string, Transcript> = {
   "1755000000000-0421": {
     id: "1755000000000-0421",
     lines: 42,
@@ -138,14 +154,14 @@ const TRANSCRIPTS = {
 };
 
 /// `RoleInfo` — o que `roster()` devolve.
-const ROSTER = [
+const ROSTER: RoleInfo[] = [
   { name: "dev", role: "implementador", instructions: "implementa a mudanca e roda os testes" },
   { name: "revisor", role: "revisor", instructions: "le o diff e aponta risco e regressao" },
   { name: "pesquisador", role: "pesquisa", instructions: "levanta contexto no codigo antes de decidir" },
 ];
 
 /// `Doctor` — o que `doctor()` devolve (mesmo relatorio do `rex doctor`).
-const DOCTOR = {
+const DOCTOR: Doctor = {
   healthy: false,
   fails: 1,
   warns: 2,
@@ -177,7 +193,8 @@ const DOCTOR = {
 };
 
 /// `IndexStatus` — o que `index_status()` devolve.
-const INDEX_STATUS = {
+const INDEX_STATUS: IndexStatus = {
+  root: "C:\\dev\\rex",
   files: 42,
   source_files: 38,
   symbols: 318,
@@ -188,7 +205,7 @@ const INDEX_STATUS = {
 };
 
 /// `AppInfo` — o que `info()` devolve.
-const INFO = {
+const INFO: AppInfo = {
   version: "0.1.0",
   workspace: "C:\\dev\\rex",
   model: "anthropic/claude-sonnet-4",
@@ -197,40 +214,48 @@ const INFO = {
 };
 
 /// `Metrics` — o que `TurnReport.metrics` traz.
-function metrics(n = 1) {
+function metrics(n = 1): Metrics {
   return {
     rounds: n,
     model_calls: n,
     tool_calls: 2,
     tool_blocked: 0,
-    tool_cache_hits: 1,
-    index_reused: 42,
-    index_parsed: 0,
-    anticipated_chars: 4021,
-    prompt_tokens: 1200,
-    completion_tokens: 640,
+    channel_calls: 0,
+    compacted_results: 2,
     compacted_anchors: 3,
     compacted_structural: 1,
+    prompt_tokens: 1200,
+    completion_tokens: 640,
+    anticipated_chars: 4021,
+    anticipated_files: 3,
+    anticipated_web: 0,
+    anticipated_actions: 0,
+    action_target: null,
+    tool_cache_hits: 1,
+    anticipated_refs: 0,
+    index_parsed: 0,
+    index_reused: 42,
+    resumed_chars: 0,
     reread_resolved: 0,
     reread_extra_lines: 0,
   };
 }
 
-export function createDemoBridge() {
+export function createDemoBridge(): Bridge {
   let current = "1755000000000-0421";
-  let listeners = [];
+  let listeners: TurnListener[] = [];
   let running = false;
   let cancelled = false;
-  let sequences = {};
+  let sequences: { answer?: string } = {};
   let turnCounter = 4;
 
-  const emit = (ev) => {
+  const emit = (ev: TurnEvent): void => {
     for (const cb of listeners) cb(ev);
   };
 
   /// Roteiro de eventos de um turno simples: antecipacao, voltas, ferramentas,
   /// parada. Espelha a ordem real que `rex-agent` emite.
-  function scriptedTurn(query) {
+  function scriptedTurn(query: string): DemoStep[] {
     return [
       { kind: "anticipated", chars: 4021, files: 3, web: 0, actions: 0, target: null },
       { kind: "round_started", round: 1 },
@@ -246,7 +271,7 @@ export function createDemoBridge() {
   }
 
   /// A demo "roda" o turno em passos de 12ms para a thread se animar de verdade.
-  function play(steps, onFinish) {
+  function play(steps: DemoStep[], onFinish: () => void): void {
     let i = 0;
     const next = () => {
       if (cancelled) {
@@ -262,7 +287,7 @@ export function createDemoBridge() {
         return;
       }
       const step = steps[i++];
-      if (step._answer) {
+      if ("_answer" in step) {
         sequences.answer = step._answer;
       } else {
         emit(step);
@@ -317,8 +342,8 @@ export function createDemoBridge() {
     runTurn: async (query) => {
       running = true;
       cancelled = false;
-      await new Promise((resolve) => {
-        play(scriptedTurn(query), resolve);
+      await new Promise<void>((resolve) => {
+        play(scriptedTurn(query), () => resolve());
       });
       return {
         answer: sequences.answer || "",
@@ -332,7 +357,7 @@ export function createDemoBridge() {
     runTeam: async (task) => {
       running = true;
       cancelled = false;
-      await new Promise((resolve) => {
+      await new Promise<void>((resolve) => {
         play(
           [
             { kind: "team_round", round: 1, active: ["dev", "revisor"] },
@@ -343,7 +368,7 @@ export function createDemoBridge() {
             { kind: "team_agent", agent: "revisor", inner: { kind: "stopped", reason: "completed" } },
             { kind: "stopped", reason: "completed" },
           ],
-          resolve
+          () => resolve()
         );
       });
       return {

@@ -1,8 +1,20 @@
 import { useEffect, useRef } from "react";
-import { Icon } from "./Icon.jsx";
-import { Button } from "./Button.jsx";
+import type { CSSProperties, HTMLAttributes, ReactNode } from "react";
 
-export function Badge({ tone = "neutral", icon, children }) {
+import { Icon, type IconName } from "./Icon";
+import { Button } from "./Button";
+
+export type Tone = "neutral" | "accent" | "ok" | "warn" | "fail" | "info";
+
+export function Badge({
+  tone = "neutral",
+  icon,
+  children,
+}: {
+  tone?: Tone;
+  icon?: IconName | (string & {});
+  children?: ReactNode;
+}) {
   const cls = ["badge", tone !== "neutral" ? `badge--${tone}` : ""].filter(Boolean).join(" ");
   return (
     <span className={cls}>
@@ -12,7 +24,14 @@ export function Badge({ tone = "neutral", icon, children }) {
   );
 }
 
-export function Chip({ tone = "neutral", dot = false, icon, children, ...rest }) {
+export function Chip({
+  tone = "neutral",
+  dot = false,
+  icon,
+  children,
+  ...rest
+}: { tone?: Tone; dot?: boolean; icon?: IconName | (string & {}); children?: ReactNode } &
+  HTMLAttributes<HTMLSpanElement>) {
   const cls = ["chip", tone !== "neutral" ? `chip--${tone}` : ""].filter(Boolean).join(" ");
   return (
     <span className={cls} {...rest}>
@@ -23,9 +42,26 @@ export function Chip({ tone = "neutral", dot = false, icon, children, ...rest })
   );
 }
 
-const BANNER_ICON = { warn: "warn", fail: "danger", info: "info", ok: "check" };
+export type BannerTone = "warn" | "fail" | "info" | "ok";
 
-export function Banner({ tone = "warn", title, children, action }) {
+const BANNER_ICON: Record<BannerTone, IconName> = {
+  warn: "warn",
+  fail: "danger",
+  info: "info",
+  ok: "check",
+};
+
+export function Banner({
+  tone = "warn",
+  title,
+  children,
+  action,
+}: {
+  tone?: BannerTone;
+  title?: ReactNode;
+  children?: ReactNode;
+  action?: ReactNode;
+}) {
   return (
     <div className={`banner banner--${tone}`} role="status">
       <span className="banner__icon">
@@ -40,7 +76,17 @@ export function Banner({ tone = "warn", title, children, action }) {
   );
 }
 
-export function Empty({ icon = "chatDots", title, text, action }) {
+export function Empty({
+  icon = "chatDots",
+  title,
+  text,
+  action,
+}: {
+  icon?: IconName | (string & {});
+  title?: ReactNode;
+  text?: ReactNode;
+  action?: ReactNode;
+}) {
   return (
     <div className="empty">
       <span className="empty__icon">
@@ -53,7 +99,17 @@ export function Empty({ icon = "chatDots", title, text, action }) {
   );
 }
 
-export function Skeleton({ width = "100%", height = 12, radius, style }) {
+export function Skeleton({
+  width = "100%",
+  height = 12,
+  radius,
+  style,
+}: {
+  width?: number | string;
+  height?: number | string;
+  radius?: number | string;
+  style?: CSSProperties;
+}) {
   return (
     <span
       className="skeleton"
@@ -68,13 +124,22 @@ export function Skeleton({ width = "100%", height = 12, radius, style }) {
   );
 }
 
+export interface DialogProps {
+  open: boolean;
+  onClose?: () => void;
+  title?: ReactNode;
+  children?: ReactNode;
+  footer?: ReactNode;
+  labelledBy?: string;
+}
+
 /// Dialogo modal: fecha com Esc e no clique do fundo, devolve o foco ao abrir.
-export function Dialog({ open, onClose, title, children, footer, labelledBy }) {
-  const boxRef = useRef(null);
+export function Dialog({ open, onClose, title, children, footer, labelledBy }: DialogProps) {
+  const boxRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) return undefined;
-    const onKey = (e) => {
+    const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose?.();
     };
     document.addEventListener("keydown", onKey);

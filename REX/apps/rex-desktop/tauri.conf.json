@@ -4,17 +4,20 @@
   "version": "0.1.0",
   "identifier": "dev.rex.desktop",
   "build": {
-    "frontendDist": "../ui"
+    "frontendDist": "../ui/dist",
+    "devUrl": "http://localhost:5173",
+    "beforeDevCommand": "npm --prefix ../ui run dev",
+    "beforeBuildCommand": "npm --prefix ../ui run build"
   },
   "app": {
     "withGlobalTauri": true,
     "windows": [
       {
         "title": "REX - chassi de harness code",
-        "width": 1100,
-        "height": 720,
-        "minWidth": 860,
-        "minHeight": 560
+        "width": 1240,
+        "height": 800,
+        "minWidth": 900,
+        "minHeight": 600
       }
     ],
     "security": {

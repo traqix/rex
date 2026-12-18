@@ -1,6 +1,20 @@
-import { Icon } from "./Icon.jsx";
+import type { ReactNode } from "react";
 
-export function Card({ title, aside, raised = false, children, className = "" }) {
+import { Icon, type IconName } from "./Icon";
+
+export function Card({
+  title,
+  aside,
+  raised = false,
+  children,
+  className = "",
+}: {
+  title?: ReactNode;
+  aside?: ReactNode;
+  raised?: boolean;
+  children?: ReactNode;
+  className?: string;
+}) {
   return (
     <section className={`card ${raised ? "card--raised" : ""} ${className}`.trim()}>
       {title || aside ? (
@@ -14,7 +28,15 @@ export function Card({ title, aside, raised = false, children, className = "" })
   );
 }
 
-export function Stat({ label, value, tone = "neutral" }) {
+export function Stat({
+  label,
+  value,
+  tone = "neutral",
+}: {
+  label?: ReactNode;
+  value?: ReactNode;
+  tone?: "neutral" | "ok" | "warn" | "fail";
+}) {
   return (
     <div className={`stat ${tone !== "neutral" ? `stat--${tone}` : ""}`.trim()}>
       <span className="stat__value">{value}</span>
@@ -23,7 +45,7 @@ export function Stat({ label, value, tone = "neutral" }) {
   );
 }
 
-export function KV({ k, v, tone }) {
+export function KV({ k, v, tone }: { k?: ReactNode; v?: ReactNode; tone?: "ok" }) {
   return (
     <div className="kv">
       <span className="kv__key">{k}</span>
@@ -32,7 +54,22 @@ export function KV({ k, v, tone }) {
   );
 }
 
-export function Table({ columns, rows, getKey }) {
+export interface Column<T> {
+  key: string;
+  label?: ReactNode;
+  mono?: boolean;
+  render?: (row: T) => ReactNode;
+}
+
+export function Table<T extends object>({
+  columns,
+  rows,
+  getKey,
+}: {
+  columns: Column<T>[];
+  rows: T[];
+  getKey?: (row: T) => string | number;
+}) {
   return (
     <table className="table">
       <thead>
@@ -47,7 +84,9 @@ export function Table({ columns, rows, getKey }) {
           <tr key={getKey ? getKey(row) : i}>
             {columns.map((c) => (
               <td key={c.key} className={c.mono ? "table__mono" : undefined}>
-                {c.render ? c.render(row) : row[c.key]}
+                {c.render
+                  ? c.render(row)
+                  : ((row as Record<string, unknown>)[c.key] as ReactNode)}
               </td>
             ))}
           </tr>
@@ -57,7 +96,21 @@ export function Table({ columns, rows, getKey }) {
   );
 }
 
-export function Tabs({ tabs, value, onChange }) {
+export interface TabItem {
+  id: string;
+  label: ReactNode;
+  icon?: IconName | (string & {});
+}
+
+export function Tabs({
+  tabs,
+  value,
+  onChange,
+}: {
+  tabs: TabItem[];
+  value: string;
+  onChange: (id: string) => void;
+}) {
   return (
     <div className="tabs" role="tablist">
       {tabs.map((t) => (

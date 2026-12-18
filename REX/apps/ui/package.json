@@ -5,8 +5,10 @@
   "description": "Design system e shell grafico do REX (Tauri webview)",
   "type": "module",
   "scripts": {
-    "dev": "vite --open /index.ds.html",
-    "build": "vite build",
+    "dev": "vite",
+    "dev:ds": "vite --open /index.ds.html",
+    "build": "tsc --noEmit -p tsconfig.json && vite build",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
     "preview": "vite preview --outDir dist --open /index.ds.html",
     "icons": "node scripts/build-icons.mjs",
     "check:icons": "node scripts/check-icons.mjs",
@@ -23,8 +25,11 @@
     "recharts": "^3.11.3"
   },
   "devDependencies": {
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^5.1.0",
     "jsdom": "^31.3.0",
+    "typescript": "^6.0.3",
     "vite": "^7.2.2"
   }
 }

@@ -1,14 +1,15 @@
 import { useEffect, useState } from "react";
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
-import { LOCALES, setLocale } from "../i18n/index.jsx";
-import { ICON_NAMES, Icon, MISSING } from "../ui/Icon.jsx";
-import { Button } from "../ui/Button.jsx";
-import { Checkbox, Input, Select, Switch, Textarea } from "../ui/Field.jsx";
-import { Badge, Banner, Chip, Dialog, Empty, Skeleton } from "../ui/Feedback.jsx";
-import { Card, KV, Stat, Table, Tabs } from "../ui/Surface.jsx";
-import { ToolsBar, TurnsArea } from "./Chart.jsx";
-import { ShellPreview } from "../shell/ShellPreview.jsx";
+import { LOCALES, setLocale } from "../i18n/index";
+import { ICON_NAMES, Icon, MISSING } from "../ui/Icon";
+import { Button } from "../ui/Button";
+import { Checkbox, Input, Select, Switch, Textarea } from "../ui/Field";
+import { Badge, Banner, Chip, Dialog, Empty, Skeleton } from "../ui/Feedback";
+import { Card, KV, Stat, Table, Tabs } from "../ui/Surface";
+import { ToolsBar, TurnsArea } from "./Chart";
+import { ShellPreview } from "../shell/ShellPreview";
 
 const SECTIONS = [
   "foundations",
@@ -52,15 +53,47 @@ const TYPE = [
   ["--text-2xs", "Overline 10.5"],
 ];
 
-function useTheme() {
-  const [dark, setDark] = useState(() => {
+/// Texto de uma secao do design system (`ds.sections.<id>`), que no locale e' um
+/// objeto `{ title, lead }` — nao uma string. `returnObjects` do i18next devolve
+/// `unknown`, entao o formato e' declarado aqui e conferido por tipo.
+interface SectionCopy {
+  title: string;
+  lead: string;
+  colors?: string;
+  typography?: string;
+  spacing?: string;
+  radii?: string;
+  elevation?: string;
+  focus?: string;
+  chart?: string;
+}
+
+/// Linha da tabela de exemplo da secao `data`: o formato e' o mesmo que a coluna
+/// `render` recebe (`Table<T>`), entao o tipo precisa existir para o `getKey`.
+interface DemoRow {
+  file: string;
+  type: string;
+  status: string;
+  tone: "ok" | "accent" | "warn";
+}
+
+/// Linhas de exemplo da tabela: tipadas como `DemoRow[]` para o literal `"ok"`
+/// nao alargar para `string` e o `render` continua sabendo o tom do `Badge`.
+const DEMO_ROWS: DemoRow[] = [
+  { file: "crates/rex-agent/src/events.rs", type: "rust", status: "ok", tone: "ok" },
+  { file: "apps/ui/src/ui/Icon.tsx", type: "tsx", status: "new", tone: "accent" },
+  { file: "crates/rex-session/src/lib.rs", type: "rust", status: "warn", tone: "warn" },
+];
+
+function useTheme(): readonly [boolean, (next: boolean) => void] {
+  const [dark, setDark] = useState<boolean>(() => {
     try {
       return localStorage.getItem("rex-theme") !== "light";
     } catch (e) {
       return true;
     }
   });
-  const apply = (next) => {
+  const apply = (next: boolean): void => {
     setDark(next);
     try {
       localStorage.setItem("rex-theme", next ? "dark" : "light");
@@ -72,13 +105,14 @@ function useTheme() {
   useEffect(() => {
     document.documentElement.dataset.theme = dark ? "dark" : "light";
   }, [dark]);
-  return [dark, apply];
+  return [dark, apply] as const;
 }
 
 export function DesignSystem() {
   const { t, i18n } = useTranslation();
-  const L = (k) => t(`ds.labels.${k}`);
-  const S = (k) => t(`ds.sections.${k}`);
+  const L = (k: string): string => t(`ds.labels.${k}`);
+  const S = (k: string): SectionCopy =>
+    t(`ds.sections.${k}`, { returnObjects: true }) as unknown as SectionCopy;
   const [dark, setDark] = useTheme();
   const [tab, setTab] = useState("thread");
   const [dialog, setDialog] = useState(false);
@@ -317,13 +351,13 @@ export function DesignSystem() {
                 columns={[
                   { key: "file", label: L("file"), mono: true },
                   { key: "type", label: L("type") },
-                  { key: "status", label: L("status"), render: (r) => <Badge tone={r.tone}>{r.status}</Badge> },
+                  {
+                    key: "status",
+                    label: L("status"),
+                    render: (r: DemoRow) => <Badge tone={r.tone}>{r.status}</Badge>,
+                  },
                 ]}
-                rows={[
-                  { file: "crates/rex-agent/src/events.rs", type: "rust", status: "ok", tone: "ok" },
-                  { file: "apps/ui/src/ui/Icon.jsx", type: "jsx", status: "new", tone: "accent" },
-                  { file: "crates/rex-session/src/lib.rs", type: "rust", status: "warn", tone: "warn" },
-                ]}
+                rows={DEMO_ROWS}
                 getKey={(r) => r.file}
               />
             </Card>
@@ -449,7 +483,17 @@ export function DesignSystem() {
   );
 }
 
-function Section({ id, title, lead, children }) {
+function Section({
+  id,
+  title,
+  lead,
+  children,
+}: {
+  id: string;
+  title: string;
+  lead: string;
+  children?: ReactNode;
+}) {
   return (
     <section id={id} className="ds__section">
       <header className="ds__section-head">

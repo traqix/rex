@@ -1,3 +1,5 @@
+import type { SVGProps } from "react";
+
 import solar from "./solar-subset.json";
 
 /// Unico conjunto de icones do produto: Solar (Bold Duotone).
@@ -69,20 +71,42 @@ const NAMES = {
   arrowRight: "arrow-right-bold-duotone",
   chevronDown: "alt-arrow-down-bold-duotone",
   chevronRight: "alt-arrow-right-bold-duotone",
-};
+} as const;
+
+/// Nomes semanticos que o codigo pode pedir. Nome fora daqui e erro de compilacao.
+export type IconName = keyof typeof NAMES;
+
+interface Glyph {
+  body: string;
+}
+
+interface IconSet {
+  width?: number;
+  height?: number;
+  icons: Record<string, Glyph>;
+}
+
+const SET = solar as unknown as IconSet;
 
 /// Nomes pedidos pelo codigo que NAO existem no pacote (detectado em teste/dev).
-export const MISSING = Object.entries(NAMES)
-  .filter(([, id]) => !solar.icons[id])
+export const MISSING: string[] = Object.entries(NAMES)
+  .filter(([, id]) => !SET.icons[id])
   .map(([key, id]) => `${key}=${id}`);
 
-export function iconIds() {
+export function iconIds(): string[] {
   return Object.values(NAMES);
 }
 
-export function Icon({ name, size = 16, className = "", title, ...rest }) {
-  const id = NAMES[name] || name;
-  const glyph = solar.icons[id];
+export interface IconProps extends Omit<SVGProps<SVGSVGElement>, "name"> {
+  /// Nome semantico de `NAMES` (ex.: `bolt`). Um id cru do Solar tambem passa.
+  name: IconName | (string & {});
+  size?: number;
+  title?: string;
+}
+
+export function Icon({ name, size = 16, className = "", title, ...rest }: IconProps) {
+  const id: string = (NAMES as Record<string, string>)[name] || name;
+  const glyph = SET.icons[id];
   if (!glyph) {
     // Nao quebra a tela: desenha um quadrado tracejado para o defeito ficar visivel.
     return (
@@ -108,9 +132,8 @@ export function Icon({ name, size = 16, className = "", title, ...rest }) {
       </svg>
     );
   }
-  const [, , vw, vh] = solar.width && solar.height
-    ? [solar.width, solar.height, solar.width, solar.height]
-    : [24, 24, 24, 24];
+  const vw = SET.width ?? 24;
+  const vh = SET.height ?? 24;
   return (
     <svg
       className={`icon ${className}`}
@@ -118,7 +141,7 @@ export function Icon({ name, size = 16, className = "", title, ...rest }) {
       height={size}
       viewBox={`0 0 ${vw} ${vh}`}
       fill="none"
-      aria-hidden={title ? undefined : "true"}
+      aria-hidden={title ? undefined : true}
       role={title ? "img" : undefined}
       {...rest}
       dangerouslySetInnerHTML={{ __html: title ? `<title>${title}</title>${glyph.body}` : glyph.body }}

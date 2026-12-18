@@ -1,11 +1,11 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { Icon } from "../ui/Icon.jsx";
-import { Button } from "../ui/Button.jsx";
-import { Input } from "../ui/Field.jsx";
-import { Badge, Chip } from "../ui/Feedback.jsx";
-import { Tabs } from "../ui/Surface.jsx";
+import { Icon } from "../ui/Icon";
+import { Button } from "../ui/Button";
+import { Input } from "../ui/Field";
+import { Badge, Chip } from "../ui/Feedback";
+import { Tabs } from "../ui/Surface";
 
 /// PREVIA da anatomia do shell — nao e a janela real ainda.
 ///
@@ -14,7 +14,7 @@ import { Tabs } from "../ui/Surface.jsx";
 /// continua (todo o historico da sessao escolhida) e o composer so envia.
 export function ShellPreview() {
   const { t } = useTranslation();
-  const L = (k) => t(`ds.labels.${k}`);
+  const L = (k: string): string => t(`ds.labels.${k}`);
 
   const [agent, setAgent] = useState("rex");
   const [chat, setChat] = useState("c2");
