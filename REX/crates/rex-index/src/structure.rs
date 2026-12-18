@@ -36,6 +36,7 @@ pub fn answer_with(index: &Index, graph: &RefGraph, key: &QueryKey) -> QueryAnsw
         .take(MAX_ANSWER_SYMBOLS)
         .map(|s| {
             let (calls_out, called_by) = graph.role(&s.name);
+            let (callees, callers) = graph.role_names(&s.name);
             StructSym {
                 name: s.name.clone(),
                 kind: s.kind.as_str().to_string(),
@@ -44,6 +45,8 @@ pub fn answer_with(index: &Index, graph: &RefGraph, key: &QueryKey) -> QueryAnsw
                 clipped: s.line < key.from || s.end_line > to,
                 calls_out,
                 called_by,
+                callees,
+                callers,
             }
         })
         .collect();

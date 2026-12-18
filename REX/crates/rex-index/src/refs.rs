@@ -463,6 +463,73 @@ impl RefGraph {
         out.into_iter().collect()
     }
 
+    /// Nomes do papel (F7.26, ADR-043): quem ele chama e quem o usa.
+    ///
+    /// Lista **completa** ou vazia. Acima de `MAX_NAMED_ROLE` nomes o lado proprio volta
+    /// vazio e o texto cai na contagem de [`RefGraph::role`]. Do lado de "usado por", um
+    /// site que nao cai dentro de simbolo nenhum (codigo de topo, `use`) tambem derruba
+    /// para a contagem: lista pela metade e pior pista que o numero.
+    pub fn role_names(&self, name: &str) -> (Vec<String>, Vec<String>) {
+        use rex_core::structure::MAX_NAMED_ROLE;
+        let callees = self.callees(name);
+        let callees = if callees.is_empty() || callees.len() > MAX_NAMED_ROLE {
+            Vec::new()
+        } else {
+            callees
+        };
+        let sites = self.referencers(name);
+        let callers: Vec<String> = if sites.is_empty() || sites.len() > MAX_NAMED_ROLE {
+            Vec::new()
+        } else {
+            let mut out: Vec<String> = Vec::new();
+            let mut completo = true;
+            for s in &sites {
+                match self.caller_owner(&s.path, s.line) {
+                    Some(owner) => {
+                        if !out.contains(&owner) {
+                            out.push(owner);
+                        }
+                    }
+                    None => {
+                        completo = false;
+                        break;
+                    }
+                }
+            }
+            if completo {
+                out
+            } else {
+                Vec::new()
+            }
+        };
+        (callees, callers)
+    }
+
+    /// Simbolo do proprio arquivo que **contem** a linha do uso.
+    ///
+    /// `None` = uso fora de qualquer simbolo (codigo de topo, `use`): o chamador entao
+    /// desiste da lista de nomes. Em simbolo aninhado vence o de menor faixa (o mais
+    /// interno), que e quem de fato executa a chamada.
+    fn caller_owner(&self, path: &str, line: u32) -> Option<String> {
+        let nomes = self.file_symbols.get(path)?;
+        let mut best: Option<(u32, String)> = None;
+        for n in nomes {
+            for d in self.decls.get(n).into_iter().flatten() {
+                if d.path == path && line >= d.line && line <= d.end_line {
+                    let span = d.end_line.saturating_sub(d.line);
+                    let melhor = match &best {
+                        None => true,
+                        Some((s, _)) => span < *s,
+                    };
+                    if melhor {
+                        best = Some((span, n.clone()));
+                    }
+                }
+            }
+        }
+        best.map(|(_, n)| n)
+    }
+
     /// Papel do simbolo no grafo: `(chama, usado por)` (ADR-039).
     ///
     /// `chama` = quantos simbolos distintos do projeto o corpo dele chama;
@@ -754,6 +821,84 @@ mod tests {
         assert_eq!(g.role("meio"), (1, 2), "meio e hub: {g:?}");
         // Simbolo desconhecido: zero dos dois lados (o stub nao inventa papel).
         assert_eq!(g.role("nao_existe"), (0, 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn papel_em_nomes_quando_sao_poucos() {
+        let dir = temp(
+            "nomes",
+            &[
+                (
+                    "a.rs",
+                    "pub fn folha() -> u32 { 1 }\npub fn meio() { folha(); }\n",
+                ),
+                ("b.rs", "pub fn usa() { meio(); }\n"),
+            ],
+        );
+        let idx = Index::build(&dir).unwrap();
+        let g = RefGraph::build(&idx);
+
+        // `meio` chama um so e e usada por um so: os dois lados saem com nome.
+        let (chama, usado) = g.role_names("meio");
+        assert_eq!(chama, vec!["folha".to_string()], "{g:?}");
+        assert_eq!(usado, vec!["usa".to_string()], "{g:?}");
+        // `folha` nao chama ninguem: so o lado de "usado por" tem nome.
+        let (chama, usado) = g.role_names("folha");
+        assert!(chama.is_empty(), "{g:?}");
+        assert_eq!(usado, vec!["meio".to_string()], "{g:?}");
+        // Desconhecido: nada dos dois lados.
+        assert_eq!(g.role_names("nao_existe"), (Vec::new(), Vec::new()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn papel_cai_na_contagem_acima_do_teto() {
+        // `hub` chama MAX_NAMED_ROLE + 1 simbolos: lista pela metade seria pior pista
+        // que o numero, entao o lado volta vazio e o texto usa `role()`.
+        let n = rex_core::structure::MAX_NAMED_ROLE + 1;
+        let mut a = String::from("pub fn hub() {\n");
+        for i in 0..n {
+            a.push_str(&format!("    alvo{i}();\n"));
+        }
+        a.push_str("}\n");
+        for i in 0..n {
+            a.push_str(&format!("pub fn alvo{i}() {{}}\n"));
+        }
+        let dir = temp(
+            "teto",
+            &[("a.rs", &a), ("b.rs", "pub fn usa() { hub(); }\n")],
+        );
+        let idx = Index::build(&dir).unwrap();
+        let g = RefGraph::build(&idx);
+        let (chama, usado) = g.role_names("hub");
+        assert!(chama.is_empty(), "acima do teto nao lista nomes: {g:?}");
+        assert_eq!(
+            usado,
+            vec!["usa".to_string()],
+            "um chamador so ainda tem nome"
+        );
+        assert_eq!(
+            g.role("hub"),
+            (n as u32, 1),
+            "a contagem e a verdade: {g:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn uso_fora_de_simbolo_derruba_a_lista_de_chamadores() {
+        // `b.py` chama `meio()` no nivel do modulo: o site existe, mas nao cai dentro
+        // de simbolo nenhum - a lista ficaria incompleta, entao volta vazia.
+        let dir = temp(
+            "topo",
+            &[("a.rs", "pub fn meio() {}\n"), ("b.py", "meio()\n")],
+        );
+        let idx = Index::build(&dir).unwrap();
+        let g = RefGraph::build(&idx);
+        let (_, usado) = g.role_names("meio");
+        assert!(usado.is_empty(), "site sem dono derruba a lista: {g:?}");
+        assert_eq!(g.role("meio"), (0, 1), "o numero continua valendo: {g:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -285,6 +285,20 @@ Legenda: ✅ feito neste chassi · ⏳ fase seguinte
   `reread_batch_e2e`. Total no workspace: 414 passed, 0 failed.**
 
 
+## F7.26 — Nomes no papel do símbolo + `rex team --roles` (ADR-043)
+
+- **Papel com nome, não só contagem.** `StructSym` ganhou `callees`/`callers`; o
+  `RefGraph::role_names` devolve a lista **completa** até `MAX_NAMED_ROLE = 4` nomes e
+  volta vazia acima disso (ou quando algum uso cai fora de símbolo) — aí o texto cai na
+  contagem de sempre. O stub passa a dizer `function hub_0 (5-7) chama folha_0, usado
+  por usa_0` em vez de `chama 1, usado por 1`.
+- **`rex team --roles dev,revisor`.** A CLI passou a usar `TurnService::roster_specs`
+  (a **mesma** validação da janela): nome desconhecido é recusa com saída 2, a ordem do
+  pedido é preservada e `--roles` ausente segue com a equipe padrão.
+- **Testes: 2 unit (`rex_index::refs`) + 3 unit (`rex_budget::summary`) + 1 unit
+  (`rex-cli`). Total no workspace: 421 passed, 0 failed.**
+
+
 ## Riscos e mitigação
 | Risco | Mitigação |
 |---|---|

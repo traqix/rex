@@ -382,6 +382,8 @@ mod tests {
                 clipped: true,
                 calls_out: 0,
                 called_by: 0,
+                callees: Vec::new(),
+                callers: Vec::new(),
             }],
             total_lines: 12,
             lang: "rust".into(),

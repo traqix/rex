@@ -85,7 +85,7 @@ fn help_text() -> String {
           rex turn    \"pedido\" [--session ID|new]   turno real (precisa de REX_API_KEY)\n  \
           rex sessions [--show ID] [--resume ID]\n  \
           rex doctor  [--root DIR] [--json]      diagnostico de ambiente (sem rede)\n  \
-          rex team    \"pedido\" [--root DIR] [--rounds N]  equipe de papeis (precisa de REX_API_KEY)\n  \
+          rex team    \"pedido\" [--root DIR] [--rounds N] [--roles a,b]  equipe de papeis\n  \
           rex version | --version | -V\n  \
           rex help | --help | -h\n\n\
          codigos de saida: 0 ok · 1 falha do pedido · 2 uso errado",
@@ -110,6 +110,27 @@ mod tests {
         ] {
             assert!(h.contains(cmd), "ajuda sem o subcomando {cmd}");
         }
+    }
+
+    #[test]
+    fn roles_da_cli_sao_lidos_como_lista() {
+        let a = |s: &str| vec![s.to_string()];
+        assert_eq!(
+            roles_of(&a("--roles=dev,revisor")),
+            Some(vec!["dev".into(), "revisor".into()])
+        );
+        // Espaco e vazio sao tolerados: `--roles " dev , , revisor "`.
+        let espaco = vec!["--roles".to_string(), " dev , , revisor ".to_string()];
+        assert_eq!(
+            roles_of(&espaco),
+            Some(vec!["dev".into(), "revisor".into()]),
+            "espaco e item vazio nao viram papel"
+        );
+        // Sem a flag: equipe padrao (None), nao lista vazia.
+        assert_eq!(roles_of(&a("--rounds=3")), None);
+        // A validacao de nome desconhecido e a do `roster_specs`, usada pela CLI e
+        // pela janela: aqui so se prova que a flag chega nela como lista.
+        assert!(rex_service::TurnService::roster_specs(Some(&["nao_existe".to_string()])).is_err());
     }
 
     #[test]
@@ -157,6 +178,19 @@ fn positional(args: &[String]) -> Option<String> {
         return Some(a.clone());
     }
     None
+}
+
+/// `--roles a,b` -> lista de nomes; `None` = a flag nao veio (equipe padrao).
+///
+/// Separado de `cmd_team` para ser testavel: a CLI passa a mesma lista que a janela
+/// passa, e a validacao de verdade (nome desconhecido = erro) e a do `roster_specs`.
+fn roles_of(args: &[String]) -> Option<Vec<String>> {
+    flag(args, "--roles").map(|v| {
+        v.split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
+    })
 }
 
 fn config(args: &[String]) -> RexConfig {
@@ -214,17 +248,24 @@ fn cmd_index(args: &[String]) -> i32 {
         match index.file(&path) {
             Some(file) => {
                 println!("\nOUTLINE {path} ({} linhas)", file.lines);
-                // O papel de cada simbolo (ADR-039) sai do grafo: e o mesmo numero
-                // que a compactacao escreve na linha estrutural, so que aqui para
-                // todos os simbolos do arquivo de uma vez.
+                // O papel de cada simbolo (ADR-039/043) sai do grafo e e escrito pelo
+                // MESMO formatador do stub da compactacao (`rex_core::role_text`): aqui
+                // para todos os simbolos do arquivo de uma vez. Duas copias divergiriam.
                 let graph = rex_index::RefGraph::build(&index);
                 for sym in &file.symbols {
                     let (chama, usado) = graph.role(&sym.name);
-                    let papel = match (chama, usado) {
-                        (0, 0) => String::new(),
-                        (c, 0) => format!("  chama {c}"),
-                        (0, u) => format!("  usado por {u}"),
-                        (c, u) => format!("  chama {c}, usado por {u}"),
+                    let (callees, callers) = graph.role_names(&sym.name);
+                    let partes: Vec<String> = [
+                        rex_core::structure::role_text("chama", chama, &callees),
+                        rex_core::structure::role_text("usado por", usado, &callers),
+                    ]
+                    .into_iter()
+                    .filter(|p| !p.is_empty())
+                    .collect();
+                    let papel = if partes.is_empty() {
+                        String::new()
+                    } else {
+                        format!("  {}", partes.join(", "))
                     };
                     println!(
                         "  {:>5}-{:<5} {:?} {}{}",
@@ -476,7 +517,7 @@ fn cmd_turn(args: &[String]) -> i32 {
 fn cmd_team(args: &[String]) -> i32 {
     let cfg = config(args);
     let Some(task) = positional(args) else {
-        eprintln!("uso: rex team \"pedido\" [--root DIR] [--rounds N]");
+        eprintln!("uso: rex team \"pedido\" [--root DIR] [--rounds N] [--roles a,b]");
         return 2;
     };
     let model = cfg.model.clone();
@@ -488,7 +529,17 @@ fn cmd_team(args: &[String]) -> i32 {
         rex_web::default_fetcher(),
         rex_tools::default_shell(&cfg),
     );
-    let mut team = match rex_team::Team::new(cfg.clone(), rex_team::default_team(), llm, tools) {
+    // `--roles` (ADR-043): a mesma validacao que a janela usa (`roster_specs`),
+    // para a CLI nao aceitar papel que a UI recusaria.
+    let roles = roles_of(args);
+    let specs = match rex_service::TurnService::roster_specs(roles.as_deref()) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("equipe recusada: {e}");
+            return 2;
+        }
+    };
+    let mut team = match rex_team::Team::new(cfg.clone(), specs, llm, tools) {
         Ok(t) => t,
         Err(e) => {
             eprintln!("equipe recusada: {e}");

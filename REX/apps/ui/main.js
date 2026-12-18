@@ -192,7 +192,7 @@ async function refreshHeader() {
     $("st-files").textContent = st.files;
     $("st-src").textContent = st.source_files;
     $("st-sym").textContent = st.symbols;
-  $("st-refs").textContent = st.refs;
+    $("st-refs").textContent = st.refs;
     $("st-ast").textContent = `${st.ast_files}/${st.source_files}`;
     $("st-reuse").textContent = `${st.reused}/${st.reused + st.parsed}`;
   } catch (e) {
@@ -314,8 +314,8 @@ async function sendTeam() {
     showTeamAnswers(team);
     line(
       `parada: ${team.stop} · ${team.rounds} rodada(s) · ${team.turns} turno(s) · ` +
-        `${team.model_calls} chamada(s) de modelo · ${team.tool_calls} ferramenta(s) · ` +
-        `sessao ${team.session ?? "-"} · ${team.events} eventos`,
+      `${team.model_calls} chamada(s) de modelo · ${team.tool_calls} ferramenta(s) · ` +
+      `sessao ${team.session ?? "-"} · ${team.events} eventos`,
       "stop"
     );
   } catch (e) {

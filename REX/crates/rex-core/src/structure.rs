@@ -33,6 +33,42 @@ pub struct StructSym {
     pub calls_out: u32,
     /// Quantos sites do projeto referenciam este (`RefGraph::referencers`).
     pub called_by: u32,
+    /// Nomes dos simbolos do projeto que este chama, **quando sao poucos** (ADR-043).
+    ///
+    /// Vazio quando nao chama ninguem **ou** quando passa de [`MAX_NAMED_ROLE`] -
+    /// e entao o texto cai na contagem (`calls_out`). Lista completa ou nada: meia
+    /// lista de chamadas e pior pista que o numero.
+    pub callees: Vec<String>,
+    /// Nomes dos simbolos que referenciam este, pelo mesmo criterio.
+    ///
+    /// Site de uso que nao cai dentro de simbolo nenhum (codigo de topo, `use`)
+    /// tambem derruba para a contagem: a lista ficaria incompleta.
+    pub callers: Vec<String>,
+}
+
+/// Teto de nomes citados no papel de um simbolo (ADR-043).
+///
+/// Acima disso o stub volta para a contagem: a linha estrutural tem teto de chars
+/// (`MAX_STRUCT_CHARS` em `rex-budget`) e um hub com 20 chamadores estouraria o
+/// resumo dos outros tres simbolos da faixa sozinho.
+pub const MAX_NAMED_ROLE: usize = 4;
+
+/// Um lado do papel em texto: nomes quando sao poucos, contagem quando nao (ADR-043).
+///
+/// `chama folha` / `usado por usa/usa2` / `chama 9`. `n == 0` -> vazio (o lado nao
+/// aparece). `nomes.len() != n` protege contra lista dessincronizada (indice com
+/// defeito): nesse caso a contagem e a verdade que sobra.
+///
+/// Mora aqui para o stub da compactacao (`rex-budget`) e o `--outline` da CLI
+/// (`rex-cli`) escreverem o **mesmo** texto: eram duas copias que ja divergiam.
+pub fn role_text(verbo: &str, n: u32, nomes: &[String]) -> String {
+    if n == 0 {
+        return String::new();
+    }
+    if nomes.is_empty() || nomes.len() as u32 != n {
+        return format!("{verbo} {n}");
+    }
+    format!("{verbo} {}", nomes.join("/"))
 }
 
 /// Faixa de linhas pedida a um arquivo: 1-based, inclusiva. `to = None` = ate o fim.
@@ -508,5 +544,32 @@ mod tests {
     fn caminho_e_normalizado() {
         let k = keys_of("read_file", &json!({"path": ".\\src\\x.rs"}));
         assert_eq!(k[0].path, "src/x.rs");
+    }
+
+    // --- um lado do papel em texto (F7.26, ADR-043) ------------------------
+
+    #[test]
+    fn role_text_usa_nomes_quando_sao_poucos() {
+        let um = role_text("chama", 1, &["folha".to_string()]);
+        assert_eq!(um, "chama folha");
+        let dois = role_text("usado por", 2, &["usa".to_string(), "usa2".to_string()]);
+        assert_eq!(dois, "usado por usa/usa2");
+        // Zero de um lado nao vira texto nenhum (o lado nao aparece).
+        assert_eq!(role_text("chama", 0, &[]), "");
+    }
+
+    #[test]
+    fn role_text_cai_na_contagem_quando_lista_falta_ou_sobra() {
+        // Lista vazia com n > 0 (acima do teto): a contagem e a verdade que sobra.
+        assert_eq!(role_text("chama", 9, &[]), "chama 9");
+        // Lista dessincronizada (indice com defeito): nao inventa nomes pela metade.
+        assert_eq!(
+            role_text("chama", 3, &["a".to_string(), "b".to_string()]),
+            "chama 3"
+        );
+        assert_eq!(
+            role_text("usado por", 1, &["a".to_string(), "b".to_string()]),
+            "usado por 1"
+        );
     }
 }

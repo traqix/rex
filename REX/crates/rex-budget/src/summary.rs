@@ -223,12 +223,17 @@ pub fn structural_line(key: &QueryKey, ans: &QueryAnswer) -> Option<String> {
 /// papel. Ordem: quem ele chama, depois quem o usa.
 fn role_of(s: &rex_core::StructSym) -> String {
     let mut parts: Vec<String> = Vec::new();
-    if s.calls_out > 0 {
-        parts.push(format!("chama {}", s.calls_out));
-    }
-    if s.called_by > 0 {
-        parts.push(format!("usado por {}", s.called_by));
-    }
+    parts.push(rex_core::structure::role_text(
+        "chama",
+        s.calls_out,
+        &s.callees,
+    ));
+    parts.push(rex_core::structure::role_text(
+        "usado por",
+        s.called_by,
+        &s.callers,
+    ));
+    parts.retain(|p| !p.is_empty());
     if parts.is_empty() {
         return String::new();
     }
@@ -383,6 +388,8 @@ mod tests {
             clipped: false,
             calls_out: 0,
             called_by: 0,
+            callees: Vec::new(),
+            callers: Vec::new(),
         }
     }
 
@@ -538,6 +545,8 @@ mod tests {
                     clipped: false,
                     calls_out: 2,
                     called_by: 7,
+                    callees: Vec::new(),
+                    callers: Vec::new(),
                 },
                 sym("Caixa", "struct", 32, 40),
             ],
@@ -570,6 +579,8 @@ mod tests {
                 clipped: false,
                 calls_out: 0,
                 called_by: 3,
+                callees: Vec::new(),
+                callers: Vec::new(),
             }],
             total_lines: 5,
             lang: "rust".into(),
@@ -577,5 +588,100 @@ mod tests {
         let l = structural_line(&key, &ans).unwrap();
         assert!(l.contains("function api (1-5) usado por 3"), "{l}");
         assert!(!l.contains("chama"), "zero de um lado nao vira texto: {l}");
+    }
+
+    // --- papel com nomes (F7.26, ADR-043) ----------------------------------
+
+    #[test]
+    fn estrutura_nomeia_o_papel_quando_sao_poucos() {
+        let key = QueryKey {
+            path: "src/x.rs".into(),
+            from: 1,
+            to: Some(40),
+        };
+        let ans = QueryAnswer {
+            symbols: vec![rex_core::StructSym {
+                name: "hub".into(),
+                kind: "function".into(),
+                line: 5,
+                end_line: 7,
+                clipped: false,
+                calls_out: 1,
+                called_by: 2,
+                callees: vec!["folha".into()],
+                callers: vec!["usa".into(), "usa2".into()],
+            }],
+            total_lines: 40,
+            lang: "rust".into(),
+        };
+        let l = structural_line(&key, &ans).expect("tem linha estrutural");
+        assert!(
+            l.contains("function hub (5-7) chama folha, usado por usa/usa2"),
+            "{l}"
+        );
+    }
+
+    #[test]
+    fn nome_com_contagem_dessincronizada_cai_no_numero() {
+        // `calls_out` diz 9 mas a lista traz 1: com lista que nao fecha com a
+        // contagem, o numero e a unica verdade que sobra.
+        let key = QueryKey {
+            path: "src/x.rs".into(),
+            from: 1,
+            to: None,
+        };
+        let ans = QueryAnswer {
+            symbols: vec![rex_core::StructSym {
+                name: "hub".into(),
+                kind: "function".into(),
+                line: 1,
+                end_line: 3,
+                clipped: false,
+                calls_out: 9,
+                called_by: 0,
+                callees: vec!["so_um".into()],
+                callers: Vec::new(),
+            }],
+            total_lines: 3,
+            lang: "rust".into(),
+        };
+        let l = structural_line(&key, &ans).unwrap();
+        assert!(l.contains("function hub (1-3) chama 9"), "{l}");
+        assert!(!l.contains("so_um"), "lista incompleta nao vira pista: {l}");
+    }
+
+    #[test]
+    fn nome_longo_ainda_cabe_no_teto_da_linha() {
+        let key = QueryKey {
+            path: "src/x.rs".into(),
+            from: 1,
+            to: None,
+        };
+        let ans = QueryAnswer {
+            symbols: vec![rex_core::StructSym {
+                name: "hub".into(),
+                kind: "function".into(),
+                line: 1,
+                end_line: 2,
+                clipped: false,
+                calls_out: 4,
+                called_by: 4,
+                callees: (0..4)
+                    .map(|i| format!("chamada_com_nome_longo_{i}"))
+                    .collect(),
+                callers: (0..4)
+                    .map(|i| format!("chamador_com_nome_longo_{i}"))
+                    .collect(),
+            }],
+            total_lines: 2,
+            lang: "rust".into(),
+        };
+        let l = structural_line(&key, &ans).unwrap();
+        assert!(
+            l.chars().count() <= MAX_STRUCT_CHARS,
+            "teto de {} chars estourado ({}): {l}",
+            MAX_STRUCT_CHARS,
+            l.chars().count()
+        );
     }
 }

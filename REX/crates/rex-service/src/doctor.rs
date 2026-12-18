@@ -524,8 +524,15 @@ mod tests {
             "pub fn usada() {}\npub fn chama() { usada(); }\n",
         )
         .unwrap();
-        let d = diagnose_with(&RexConfig::new(&dir), &com_chave("sk-or-v1-0123456789abcdef"));
-        let g = d.checks.iter().find(|c| c.name == "grafo").expect("linha do grafo");
+        let d = diagnose_with(
+            &RexConfig::new(&dir),
+            &com_chave("sk-or-v1-0123456789abcdef"),
+        );
+        let g = d
+            .checks
+            .iter()
+            .find(|c| c.name == "grafo")
+            .expect("linha do grafo");
         assert!(
             g.value.ends_with("simbolo(s) usados por outro"),
             "{}",
@@ -544,9 +551,20 @@ mod tests {
         // Projeto de exemplo: funcoes que ninguem chama. Nao e defeito do chassi.
         let dir = ws("grafo-zero");
         std::fs::write(dir.join("a.rs"), "pub fn solta() {}\n").unwrap();
-        let d = diagnose_with(&RexConfig::new(&dir), &com_chave("sk-or-v1-0123456789abcdef"));
-        let g = d.checks.iter().find(|c| c.name == "grafo").expect("linha do grafo");
-        assert_eq!(g.level, Level::Info, "zero nao pode sujar o diagnostico: {g:?}");
+        let d = diagnose_with(
+            &RexConfig::new(&dir),
+            &com_chave("sk-or-v1-0123456789abcdef"),
+        );
+        let g = d
+            .checks
+            .iter()
+            .find(|c| c.name == "grafo")
+            .expect("linha do grafo");
+        assert_eq!(
+            g.level,
+            Level::Info,
+            "zero nao pode sujar o diagnostico: {g:?}"
+        );
         assert!(d.healthy, "{:?}", d.problems());
     }
 

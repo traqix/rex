@@ -137,12 +137,12 @@ fn stub_diz_o_papel_do_simbolo_no_grafo() {
     let prompt = llm.ultimo_prompt();
     // O hub chama folha e e chamado por `usa_*` (outro arquivo):
     assert!(
-        prompt.contains("function hub_0 (5-7) chama 1, usado por 1"),
-        "o papel vem do grafo, nao do texto: {prompt}"
+        prompt.contains("function hub_0 (5-7) chama folha_0, usado por usa_0"),
+        "o papel vem do grafo, com nome quando e um so: {prompt}"
     );
     // A folha nao chama ninguem do projeto: so o lado de "usado por" aparece.
     assert!(
-        prompt.contains("function folha_0 (1-3) usado por 1"),
+        prompt.contains("function folha_0 (1-3) usado por hub_0"),
         "folha nao tem 'chama': {prompt}"
     );
 
@@ -216,13 +216,13 @@ fn simbolo_sem_uso_nao_ganha_parentese() {
     assert!(out.metrics.compacted_structural > 0, "{:?}", out.metrics);
     let prompt = llm.ultimo_prompt();
     assert!(
-        prompt.contains("function hub_0 (5-7) chama 1"),
+        prompt.contains("function hub_0 (5-7) chama folha_0"),
         "hub chama folha mas nao e usado: {prompt}"
     );
     // `folha_0` continua usada por `hub_0` (o "usado por" dela e legitimo); quem nao
     // pode ganhar o lado de "usado por" e o `hub_0`, que perdeu o unico usuario.
     assert!(
-        !prompt.contains("hub_0 (5-7) chama 1, usado por"),
+        !prompt.contains("chama folha_0, usado por"),
         "ninguem usa hub_0 de fora: {prompt}"
     );
 

@@ -1291,3 +1291,42 @@ ali, não em produção.
 `dependencia_transitiva_de_escrita_continua_barrando`) e 2 unit em
 `rex_service::doctor` (`grafo_relata_simbolos_usados`,
 `grafo_zerado_e_informacao_e_nao_aviso`). Total no workspace: 414 passed, 0 failed.
+
+## ADR-043 — Nomes no papel do símbolo + `rex team --roles` (F7.26)
+
+O stub já dizia o **tamanho** do papel (`chama 3, usado por 7`, ADR-039) e o ADR-039
+registrou explicitamente que os nomes ficaram de fora: num hub com 20 referências a
+lista estouraria o teto de 240 chars por um símbolo só e os outros três sairiam do
+resumo. O caso comum, porém — símbolo com um ou dois chamadores — pagava caro demais
+por essa proteção: `chamado por 1` não diz *quem*, e é justamente o nome que responde
+"posso mexer aqui?".
+
+**Decisão 1 — lista completa ou nada.** `StructSym` ganhou `callees: Vec<String>` e
+`callers: Vec<String>` (`rex-core::structure`). `RefGraph::role_names(name)` devolve as
+duas listas **somente** quando completas e curtas: acima de `MAX_NAMED_ROLE = 4` nomes,
+ou quando algum site de uso cai fora de qualquer símbolo (código de topo, `use`), o lado
+volta vazio. Meia lista é pior pista que o número — quem lê acharia que viu todos.
+`role_of` (`rex-budget::summary`) então escolhe por lado: `chama folha` quando há nomes
+verdadeiros (`nomes.len() == n`), `chama 9` quando não há. O teto de chars não mudou.
+
+**Decisão 2 — quem usa é o símbolo que contém a linha.** `caller_owner(path, line)`
+acha o símbolo do próprio arquivo que cobre a linha do uso; em aninhamento vence o de
+menor faixa (o mais interno, que é quem de fato executa a chamada). Uso fora de símbolo
+derruba a lista daquele lado, como acima.
+
+**Decisão 3 — `rex team --roles`.** A CLI usava sempre `default_team()`; passou a usar
+`TurnService::roster_specs(roles)`, a **mesma** validação que a janela usa (ADR-030).
+Nome desconhecido é recusa com saída 2 (não cai calado na equipe padrão), a ordem do
+pedido é preservada (é ela que decide quem fala primeiro) e `--roles` ausente mantém a
+equipe padrão. `roles_of` (parser do `--roles a,b`) é testável à parte.
+
+**Não feito de propósito.** Não há corte por "primeiros dois nomes": a lista é tudo ou
+nada. Cortar exigiria um formato novo (`+12 outros`), que o teto de 240 chars não
+garante caber junto com os outros três símbolos da faixa.
+
+**Testes.** 2 unit em `rex_index::refs` (lista completa quando poucos; lista vazia acima
+do teto e quando o uso cai fora de símbolo) + 3 unit em `rex_budget::summary` (`chama
+folha, usado por usa/usa2`; volta para contagem quando a lista vem vazia; `papel_so_com_
+um_lado_aparece` atualizado) + 1 unit em `rex-cli` (`roles_of`: `--roles=a,b`, com
+espaços, e flag ausente). Os 2 e2e de papel em `role_stub_e2e` foram atualizados para a
+forma nova. Total no workspace: **421 passed, 0 failed**, 47 suítes.
