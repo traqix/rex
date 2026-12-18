@@ -39,6 +39,7 @@ fn run(args: &[String]) -> i32 {
         "web" => cmd_web(rest),
         "turn" => cmd_turn(rest),
         "sessions" => cmd_sessions(rest),
+        "team" => cmd_team(rest),
         "version" | "--version" | "-V" => {
             println!("{}", version_line());
             0
@@ -81,6 +82,7 @@ fn help_text() -> String {
           rex web     URL [--max-chars N] [--focus TERMO]\n  \
           rex turn    \"pedido\" [--session ID|new]   turno real (precisa de REX_API_KEY)\n  \
           rex sessions [--show ID] [--resume ID]\n  \
+          rex team    \"pedido\" [--root DIR] [--rounds N]  equipe de papeis (precisa de REX_API_KEY)\n  \
           rex version | --version | -V\n  \
           rex help | --help | -h\n\n\
          codigos de saida: 0 ok · 1 falha do pedido · 2 uso errado",
@@ -100,7 +102,7 @@ mod tests {
     fn ajuda_traz_versao_e_todos_os_subcomandos() {
         let h = help_text();
         assert!(h.starts_with(&format!("rex {}", env!("CARGO_PKG_VERSION"))));
-        for cmd in ["selftest", "index", "plan", "web", "turn", "sessions", "version"] {
+        for cmd in ["selftest", "index", "plan", "web", "turn", "sessions", "team", "version"] {
             assert!(h.contains(cmd), "ajuda sem o subcomando {cmd}");
         }
     }
@@ -428,6 +430,59 @@ fn cmd_turn(args: &[String]) -> i32 {
             eprintln!("turno falhou: {e}");
             1
         }
+    }
+}
+
+/// `rex team` - equipe de papeis conversando pelo canal (ADR-027).
+fn cmd_team(args: &[String]) -> i32 {
+    let cfg = config(args);
+    let Some(task) = positional(args) else {
+        eprintln!("uso: rex team \"pedido\" [--root DIR] [--rounds N]");
+        return 2;
+    };
+    let model = cfg.model.clone();
+    let llm: Arc<dyn rex_team::LlmFactory> = Arc::new(move |_name: &str| -> Box<dyn LlmClient> {
+        Box::new(OpenRouterClient::from_env())
+    });
+    let tools = ToolContext::new(
+        cfg.clone(),
+        rex_web::default_fetcher(),
+        rex_tools::default_shell(&cfg),
+    );
+    let mut team = match rex_team::Team::new(cfg.clone(), rex_team::default_team(), llm, tools) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("equipe recusada: {e}");
+            return 2;
+        }
+    };
+    if let Some(rounds) = flag(args, "--rounds").and_then(|v| v.parse::<usize>().ok()) {
+        team = team.with_max_rounds(Some(rounds));
+    }
+    let res = match team.run(&task) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("equipe falhou: {e}");
+            return 1;
+        }
+    };
+    println!("{}", res.transcript());
+    for (name, answer) in &res.answers {
+        println!("\n[{name}] {answer}");
+    }
+    eprintln!(
+        "parada={} rodadas={} turnos={} chamadas={} tokens={}+{} (modelo {model})",
+        res.stopped_reason,
+        res.rounds,
+        res.turns,
+        res.tool_calls,
+        res.prompt_tokens,
+        res.completion_tokens
+    );
+    if res.completed() {
+        0
+    } else {
+        1
     }
 }
 

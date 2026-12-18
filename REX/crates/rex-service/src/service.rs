@@ -56,17 +56,17 @@ pub struct TurnReport {
 /// Toda a API da casca grafica. Clonavel: cada clone compartilha o mesmo estado.
 #[derive(Clone)]
 pub struct TurnService {
-    cfg: RexConfig,
-    llm: Arc<dyn LlmSource>,
-    shell: Arc<dyn ShellRunner + Send + Sync>,
-    cancel: Arc<AtomicBool>,
-    running: Arc<AtomicBool>,
+    pub(crate) cfg: RexConfig,
+    pub(crate) llm: Arc<dyn LlmSource>,
+    pub(crate) shell: Arc<dyn ShellRunner + Send + Sync>,
+    pub(crate) cancel: Arc<AtomicBool>,
+    pub(crate) running: Arc<AtomicBool>,
     /// Indice vivo do workspace (ADR-018): um so por servico, compartilhado pelos turnos.
-    index: Arc<IndexHandle>,
+    pub(crate) index: Arc<IndexHandle>,
     /// Sessao corrente da janela (ADR-024): `None` ate o primeiro turno.
-    session: Arc<Mutex<Option<String>>>,
+    pub(crate) session: Arc<Mutex<Option<String>>>,
     /// Mesa de aprovacao (ADR-025): o turno bloqueia ate a janela responder.
-    approval: Arc<ApprovalDesk>,
+    pub(crate) approval: Arc<ApprovalDesk>,
 }
 
 impl TurnService {
@@ -103,9 +103,28 @@ impl TurnService {
         Some(id)
     }
 
+    /// Contexto das ferramentas com o gate de aprovacao ligado (ADR-025).
+    /// Usado pelo turno simples e pela equipe: o gate vale para os dois.
+    pub(crate) fn tool_context(&self) -> ToolContext {
+        ToolContext::new(self.cfg.clone(), rex_web::default_fetcher(), self.shell.clone()).with_gate(
+            Arc::new(rex_tools::gate::Gate::new(
+                self.cfg.approval,
+                Some(Arc::clone(&self.approval) as Arc<dyn rex_core::Approver>),
+            )),
+        )
+    }
+
+    /// Aponta para onde os pedidos de aprovacao devem ser entregues.
+    pub(crate) fn approval_notify(
+        &self,
+        cb: Arc<dyn Fn(&rex_core::ApprovalRequest) + Send + Sync>,
+    ) {
+        self.approval.set_notify(cb);
+    }
+
     /// Sessao a usar neste turno: abre a corrente (ou a mais recente do workspace)
     /// quando o historico esta ligado. Falha de disco = `None` (o turno roda sem log).
-    fn session_for_turn(&self) -> Option<rex_session::Session> {
+    pub(crate) fn session_for_turn(&self) -> Option<rex_session::Session> {
         if !self.cfg.sessions_enabled {
             return None;
         }
@@ -241,27 +260,20 @@ impl TurnService {
         {
             let sink = Arc::clone(&sink);
             let counter = Arc::clone(&counter);
-            self.approval.set_notify(Arc::new(
-                move |req: &rex_core::ApprovalRequest| {
-                    counter.fetch_add(1, Ordering::SeqCst);
-                    if let Ok(mut f) = sink.lock() {
-                        f(&TurnEvent::ApprovalRequested {
-                            id: req.id.clone(),
-                            what: req.kind.clone(),
-                            summary: req.summary.clone(),
-                            detail: req.detail.clone(),
-                        });
-                    }
-                },
-            ));
+            self.approval_notify(Arc::new(move |req: &rex_core::ApprovalRequest| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                if let Ok(mut f) = sink.lock() {
+                    f(&TurnEvent::ApprovalRequested {
+                        id: req.id.clone(),
+                        what: req.kind.clone(),
+                        summary: req.summary.clone(),
+                        detail: req.detail.clone(),
+                    });
+                }
+            }));
         }
 
-        let tools =
-            ToolContext::new(self.cfg.clone(), rex_web::default_fetcher(), self.shell.clone())
-                .with_gate(Arc::new(rex_tools::gate::Gate::new(
-                    self.cfg.approval,
-                    Some(Arc::clone(&self.approval) as Arc<dyn rex_core::Approver>),
-                )));
+        let tools = self.tool_context();
         let mut agent = Agent::new(self.cfg.clone(), self.llm.create(), tools)
             .with_index(Arc::clone(&self.index))
             .with_cancel(Arc::clone(&self.cancel))

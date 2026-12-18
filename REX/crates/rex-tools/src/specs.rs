@@ -142,6 +142,52 @@ pub fn tool_specs() -> Vec<ToolSchema> {
     ]
 }
 
+/// Esquemas do canal da equipe (ADR-027): so entram quando o agente tem `Member`.
+///
+/// Fora de uma equipe o modelo nem ve essas ferramentas - assim o prompt de um
+/// agente sozinho nao promete um canal que nao existe.
+pub fn bus_specs() -> Vec<rex_core::ToolSchema> {
+    vec![
+        ToolSchema {
+            name: "send_message".into(),
+            description: "Envia mensagem pelo canal da equipe para um participante, para alguns ou para todos ([\"*\"]). Use kind='handoff' para passar a tarefa, 'ask' para perguntar, 'done' para avisar que sua parte terminou.".into(),
+            parameters: schema(
+                serde_json::json!({
+                    "to": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "nomes de destino; [\"*\"] para todos"
+                    },
+                    "content": {"type": "string"},
+                    "kind": {
+                        "type": "string",
+                        "description": "note | handoff | ask | done"
+                    }
+                }),
+                &["content"],
+            ),
+        },
+        ToolSchema {
+            name: "read_messages".into(),
+            description: "Le as mensagens nao lidas que chegaram no canal para voce (avanca o cursor).".into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+        },
+    ]
+}
+
+/// Especificacoes que valem para este turno: as normais + o canal so se houver equipe.
+pub fn tool_specs_for(member: bool) -> Vec<rex_core::ToolSchema> {
+    let mut specs = tool_specs();
+    if member {
+        specs.extend(bus_specs());
+    }
+    specs
+}
+
 /// Nomes das ferramentas, na ordem de `tool_specs`.
 pub fn tool_names() -> Vec<&'static str> {
     vec![

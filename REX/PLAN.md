@@ -101,7 +101,13 @@ Legenda: ✅ feito neste chassi · ⏳ fase seguinte
    `REX_SESSIONS=off` desliga; CLI `rex turn --session new|ID` e
    `rex sessions [--show ID] [--resume ID]` (ADR-024); 8 unit em `rex_session` + 4 e2e
    (`session_e2e`: retomada, sessão nova isolada, desligado não escreve, cancelamento fecha).
-8. **multi-agente** (`team`/`bus` do Python): handoff via mensagens tipadas.
+8. **multi-agente** ✅ — `rex_core::bus` (canal tipado: `note`/`handoff`/`ask`/`done`, cursor por
+   participante, `Bus` com `Mutex` tolerante a veneno, `Member` no `ToolContext`),
+   `rex_tools::bus` (`send_message`/`read_messages` como ferramenta de verdade, `kind` textual
+   e `to` lista ou `*`), `rex_team` (rodadas: 1ª todos, depois só quem tem mensagem não lida;
+   `Agent` com `history` entre rodadas e `extra_prompt` do canal; `Metrics.channel_calls` não
+   conta como progresso; tetos `max_rounds`/`round_ceiling`/`stagnation_limit`; CLI `rex team`)
+   (ADR-027); 11 unit em `rex_core::bus` + 8 em `rex_tools::bus` + 7 em `rex_team`.
 9. **aprovação humana + diff** ✅ — `rex_tools::guard` (classificação de risco por segmento,
    aspas descartadas, `rm` recursivo/glob, `git reset --hard`/`clean -f`/`push --force`,
    `del`/`rmdir`/`Remove-Item`, `format`/`dd`, `shutdown`, DDL, fork bomb; falso positivo
@@ -124,6 +130,19 @@ Legenda: ✅ feito neste chassi · ⏳ fase seguinte
    `crates/rex-cli/tests/version_contract.rs`: 6 testes de contrato (versão única em
    workspace ↔ CLI ↔ app ↔ tauri.conf, ícones existem, metadados preenchidos);
    3 unit na CLI. **246 testes no workspace, 0 falhas.**
+11. **equipe na casca** ✅ — `rex_service::team` (`TurnService::run_team`/`spawn_team`,
+   `TeamReport`/`AgentAnswer`, `LlmSource` → `LlmFactory`, gate de aprovação e índice
+   vivo herdados, `with_session_base("<sessao>-equipe")` → um `.jsonl` por participante);
+   `TurnEvent::{TeamRound, TeamMessage, TeamAgent}` (com `msg_kind`, porque `kind` é o
+   tag do serde; `TeamAgent` embrulha o evento do agente); mesmo `running` do turno
+   simples (um trabalho por vez, cancelar vale para todos); comando Tauri `run_team`;
+   botão `Equipe` no painel + `case` dos três eventos (ADR-029); `team_service_e2e`
+   (5 e2e). **294 testes no workspace, 0 falhas.**
+
+## Pendências conhecidas (fora do escopo das fases)
+- Tema claro/escuro no painel (anotado no item 9).
+- `apps/ui/main.js`: a resposta da equipe ainda é mostrada só no stream de eventos
+  (o `TeamReport` chega ao `invoke`, mas não há painel dedicado de respostas por papel).
 
 ## Riscos e mitigação
 | Risco | Mitigação |

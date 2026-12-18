@@ -17,5 +17,6 @@ rex-web.workspace = true
 rex-tools.workspace = true
 rex-agent.workspace = true
 rex-session.workspace = true
+rex-team.workspace = true
 rex-llm.workspace = true
 serde_json.workspace = true

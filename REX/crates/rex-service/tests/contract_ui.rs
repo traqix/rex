@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 use rex_agent::{Metrics, TurnEvent};
 use rex_budget::meter::StopReason;
-use rex_service::{IndexStatus, TurnReport};
+use rex_service::{AgentAnswer, IndexStatus, TeamReport, TurnReport};
 
 /// O front como esta no disco (nao uma copia: se mudar, o teste ve).
 const MAIN_JS: &str = include_str!("../../../apps/ui/main.js");
@@ -94,6 +94,21 @@ fn todos_os_eventos() -> Vec<TurnEvent> {
             what: "command".into(),
             summary: "comando destrutivo: rm recursivo".into(),
             detail: "rm -rf build".into(),
+        },
+        TurnEvent::TeamRound {
+            round: 1,
+            active: vec!["dev".into(), "revisor".into()],
+        },
+        TurnEvent::TeamMessage {
+            id: 7,
+            from: "dev".into(),
+            to: vec!["revisor".into()],
+            msg_kind: "handoff".into(),
+            chars: 42,
+        },
+        TurnEvent::TeamAgent {
+            agent: "dev".into(),
+            inner: Box::new(TurnEvent::RoundStarted { round: 1 }),
         },
     ]
 }
@@ -183,6 +198,44 @@ fn status_do_indice_bate_com_o_painel() {
             "main.js le `st.{campo}` mas IndexStatus nao tem (tem: {chaves:?})"
         );
     }
+}
+
+/// O relatorio da equipe (`TeamReport`) e consumido pela janela pelo comando
+/// `run_team`: os campos que o front le (`team.*`) tem de existir no JSON.
+#[test]
+fn relatorio_da_equipe_tem_os_campos_que_a_janela_mostra() {
+    let report = TeamReport {
+        task: "t".into(),
+        rounds: 2,
+        stop: "completed".into(),
+        transcript: "(canal vazio)".into(),
+        answers: vec![AgentAnswer {
+            agent: "dev".into(),
+            answer: "feito".into(),
+            stop: "completed".into(),
+        }],
+        roster: vec!["dev".into(), "revisor".into()],
+        turns: 3,
+        model_calls: 4,
+        tool_calls: 5,
+        prompt_tokens: 6,
+        completion_tokens: 7,
+        session: Some("1750000000000-1-equipe".into()),
+        events: 8,
+    };
+    let json = serde_json::to_value(&report).expect("team report serializa");
+    let chaves: BTreeSet<&str> = json.as_object().unwrap().keys().map(|s| s.as_str()).collect();
+    let usados = campos_do_front("team.");
+    for campo in &usados {
+        assert!(
+            chaves.contains(campo.as_str()),
+            "main.js le `team.{campo}` mas TeamReport nao tem (tem: {chaves:?})"
+        );
+    }
+    // O que a janela imprime direto: `team.stop` e string, `team.answers[i].agent`.
+    assert_eq!(json["stop"], serde_json::json!("completed"));
+    assert_eq!(json["answers"][0]["agent"], serde_json::json!("dev"));
+    assert_eq!(json["roster"][1], serde_json::json!("revisor"));
 }
 
 /// `report.stop` e exibido como texto: a lista de paradas tem de ser snake_case estavel.

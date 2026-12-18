@@ -23,6 +23,25 @@ pedido ──► ANTECIPAÇÃO (determinística, sem LLM)
                   ORÇAMENTO (compactação + tetos) ──► próxima volta ou STOP
 ```
 
+## Configuracao (`.env`)
+
+O `REX/.env` e carregado pelo proprio binario (ADR-028) — nao precisa `export` no shell.
+Copie `.env.example` e preencha:
+
+```powershell
+cd C:\Users\Vaio\Downloads\MINI-HARNESS\REX
+Copy-Item .env.example .env
+# edite .env: OPENROUTER_API_KEY=... e MODEL=inclusionai/ling-3.0-flash
+cargo run -p rex-cli -- turn "responda apenas: ok"
+```
+
+Precedencia: **variavel de ambiente do processo > `.env` > default do codigo**.
+`REX_API_KEY`/`REX_MODEL`/`REX_BASE_URL` tem prioridade, mas os nomes do harness Python
+(`OPENROUTER_API_KEY`, `MODEL`, `OPENROUTER_BASE_URL`) sao aceitos como alias, entao o
+`.env` antigo continua valendo. O arquivo e procurado no workspace, no diretorio atual e
+na pasta do executavel, subindo ate 6 ancestrais — por isso `cargo run -p rex-cli` acha o
+mesmo `.env` mesmo rodando de `crates/rex-cli`.
+
 ## Compilar e testar
 
 ```powershell
@@ -48,6 +67,7 @@ cargo run -p rex-cli -- plan "leia crates/rex-core/src/config.rs e explique"
 | `rex-llm` | cliente OpenAI-compatível + retry 429 | `llm.py` |
 | `rex-cli` | binário `rex` | `cli.py` |
 | `rex-service` | ponte da UI: turno, stream de eventos, cancelar | (o `client_api.py`/`server` Python) |
+| `rex-team` | vários agentes em rodadas, canal tipado (`note`/`handoff`/`ask`/`done`) | `team.py`, `bus.py` |
 | `apps/rex-desktop` | casca Tauri fina (fora do workspace) | — |
 
 ## Casca grafica (Tauri)

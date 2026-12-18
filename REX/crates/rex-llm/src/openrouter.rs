@@ -17,11 +17,17 @@ pub struct OpenRouterClient {
 
 impl OpenRouterClient {
     pub fn from_env() -> Self {
-        let base_url = std::env::var("REX_BASE_URL").unwrap_or_else(|_| DEFAULT_BASE_URL.to_string());
-        let api_key = std::env::var("REX_API_KEY")
-            .or_else(|_| std::env::var("OPENROUTER_API_KEY"))
+        // O `.env` pode nao ter sido carregado ainda (o cliente tambem e criado em
+        // teste/CLI isolado). `load_for` e idempotente: chamar de novo e barato, e
+        // ele ja procura no diretorio atual e na pasta do executavel.
+        rex_core::dotenv::load_for(std::path::Path::new("."));
+
+        let base_url = rex_core::dotenv::env_first(&["REX_BASE_URL", "OPENROUTER_BASE_URL"])
+            .unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
+        let api_key = rex_core::dotenv::env_first(&["REX_API_KEY", "OPENROUTER_API_KEY"])
             .unwrap_or_default();
-        let model = std::env::var("REX_MODEL").unwrap_or_else(|_| "openrouter/auto".to_string());
+        let model = rex_core::dotenv::env_first(&["REX_MODEL", "MODEL"])
+            .unwrap_or_else(|| "openrouter/auto".to_string());
         let retries = std::env::var("REX_RATE_LIMIT_RETRIES")
             .ok()
             .and_then(|v| v.parse().ok())

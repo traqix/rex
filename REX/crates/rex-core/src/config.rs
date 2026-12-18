@@ -114,7 +114,12 @@ impl RexConfig {
     }
 
     /// Aplica overrides de ambiente (`REX_*`). Nada obrigatório: tudo tem default.
+    ///
+    /// **Antes** de ler qualquer variável, carrega o `.env` (ver [`crate::dotenv`]):
+    /// sem isso o `REX/.env` com `OPENROUTER_API_KEY`/`MODEL` era ignorado e o turno
+    /// morria em "defina REX_API_KEY (ou OPENROUTER_API_KEY)".
     pub fn with_env(mut self) -> Self {
+        crate::dotenv::load_for(&self.workspace);
         if let Some(v) = env_parse::<usize>("REX_TOOL_KEEP_FULL") {
             self.tool_keep_full = v;
         }
@@ -165,15 +170,13 @@ impl RexConfig {
                 _ => self.approval,
             };
         }
-        if let Ok(v) = std::env::var("REX_MODEL") {
-            if !v.trim().is_empty() {
-                self.model = v;
-            }
+        // `REX_MODEL` manda; `MODEL` e aceito para reusar o `.env` do harness Python
+        // (`MODEL=inclusionai/ling-3.0-flash`) sem renomear nada.
+        if let Some(v) = crate::dotenv::env_first(&["REX_MODEL", "MODEL"]) {
+            self.model = v;
         }
-        if let Ok(v) = std::env::var("REX_WORKSPACE") {
-            if !v.trim().is_empty() {
-                self.workspace = PathBuf::from(v);
-            }
+        if let Some(v) = crate::dotenv::env_first(&["REX_WORKSPACE"]) {
+            self.workspace = PathBuf::from(v);
         }
         self
     }

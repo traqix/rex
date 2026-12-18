@@ -1,0 +1,20 @@
+[package]
+name = "rex-team"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rex-core.workspace = true
+rex-agent.workspace = true
+rex-budget.workspace = true
+rex-tools.workspace = true
+rex-web.workspace = true
+rex-llm.workspace = true
+rex-index.workspace = true
+rex-session.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+rex-llm.workspace = true

@@ -4,6 +4,7 @@
 //! Regra de ouro: erro de ferramenta vira **texto** no historico, nunca `panic`.
 
 pub mod batch;
+pub mod bus;
 pub mod cache;
 pub mod diff;
 pub mod gate;
@@ -19,7 +20,7 @@ pub use gate::Gate;
 pub use guard::{classify, Risk};
 pub use registry::{ToolContext, ToolOutput, ToolRegistry};
 pub use shell::{FakeShell, StdShell};
-pub use specs::{tool_names, tool_specs};
+pub use specs::{bus_specs, tool_names, tool_specs, tool_specs_for};
 
 use std::sync::Arc;
 

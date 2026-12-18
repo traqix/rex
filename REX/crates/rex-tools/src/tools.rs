@@ -34,6 +34,8 @@ pub fn dispatch(ctx: &ToolContext, name: &str, args: &serde_json::Value, cov: &C
         "run_command" => run_command(ctx, args),
         "web_fetch" => web_fetch(ctx, args, cov),
         "batch" => crate::batch::run(ctx, args, cov),
+        "send_message" => crate::bus::send(ctx, args),
+        "read_messages" => crate::bus::read(ctx, args),
         other => ToolOutput::failure(other, "ferramenta desconhecida"),
     }
 }

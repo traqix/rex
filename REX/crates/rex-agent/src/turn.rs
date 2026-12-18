@@ -28,6 +28,9 @@ pub struct Metrics {
     pub model_calls: u32,
     pub tool_calls: u32,
     pub tool_blocked: u32,
+    /// Chamadas as ferramentas do canal (`send_message`/`read_messages`).
+    /// Nao contam como progresso de equipe: trocar recado nao mexe no disco.
+    pub channel_calls: u32,
     pub compacted_results: u32,
     /// Linhas-ancora preservadas nos stubs pela compactacao (ADR-021).
     pub compacted_anchors: u32,
@@ -74,11 +77,41 @@ pub struct Agent {
     pub observer: Option<Arc<dyn Fn(&TurnEvent) + Send + Sync>>,
     /// Historico persistente da sessao (ADR-024). `None` = nada vai para o disco.
     pub session: Option<rex_session::Session>,
+    /// Conversa entre turnos do MESMO agente (multi-agente, ADR-027): pares
+    /// user/assistant em texto. `run_turn` acrescenta o turno e corta em `HISTORY_LIMIT`.
+    pub history: Vec<Message>,
+    /// Texto extra no prompt de sistema (contrato do canal da equipe, ADR-027).
+    pub extra_prompt: String,
 }
+
+/// Quantas mensagens (user/assistant) da memoria do agente sobrevivem entre turnos.
+pub const HISTORY_LIMIT: usize = 40;
 
 impl Agent {
     pub fn new(cfg: RexConfig, llm: Box<dyn LlmClient>, tools: ToolContext) -> Self {
-        Self { cfg, llm, tools, index: None, cancel: None, observer: None, session: None }
+        Self {
+            cfg,
+            llm,
+            tools,
+            index: None,
+            cancel: None,
+            observer: None,
+            session: None,
+            history: Vec::new(),
+            extra_prompt: String::new(),
+        }
+    }
+
+    /// Acrescenta um bloco fixo ao prompt de sistema (ex.: contrato do canal da equipe).
+    pub fn with_extra_prompt(mut self, text: impl Into<String>) -> Self {
+        self.extra_prompt = text.into();
+        self
+    }
+
+    /// Semeia a memoria do agente com a conversa de turnos anteriores (ADR-027).
+    pub fn with_history(mut self, history: Vec<Message>) -> Self {
+        self.history = history;
+        self
     }
 
     /// Liga o indice vivo: a antecipacao le o indice ja indexado e so re-parseia o
@@ -106,6 +139,16 @@ impl Agent {
         self
     }
 
+    /// Esquema das ferramentas desta volta. Em equipe (ADR-027) o agente tambem
+    /// recebe `send_message`/`read_messages`; sozinho, o contrato e o de sempre.
+    fn tool_specs(&self) -> Vec<rex_core::ToolSchema> {
+        if self.tools.member.is_some() {
+            rex_tools::specs::tool_specs_for(true)
+        } else {
+            rex_tools::specs::tool_specs()
+        }
+    }
+
     fn emit(&self, event: TurnEvent) {
         if let Some(observer) = &self.observer {
             observer(&event);
@@ -131,7 +174,23 @@ impl Agent {
             let tokens = o.metrics.prompt_tokens + o.metrics.completion_tokens;
             let _ = s.end_turn(&o.answer, o.stop.as_str(), o.metrics.rounds, tokens);
         }
+        // Memoria entre turnos (ADR-027): so texto, sem ferramenta. Assim o
+        // participante de uma equipe continua de onde parou na rodada seguinte.
+        if let Ok(o) = &outcome {
+            self.remember(query, &o.answer);
+        }
         outcome
+    }
+
+    /// Guarda o par user/assistant e corta em `HISTORY_LIMIT` mensagens.
+    fn remember(&mut self, query: &str, answer: &str) {
+        self.history.push(Message::user(query.to_string()));
+        self.history.push(Message::assistant(answer.to_string(), Vec::new()));
+        while self.history.len() > HISTORY_LIMIT {
+            // Descarta o par mais antigo (nunca deixa comecar em `assistant`).
+            let drop = if self.history.len() >= 2 { 2 } else { 1 };
+            self.history.drain(0..drop);
+        }
     }
 
     fn run_loop(&mut self, query: &str) -> RexResult<TurnOutcome> {
@@ -177,7 +236,16 @@ impl Agent {
             system.push_str(&ant.text);
         }
 
-        let mut messages: Vec<Message> = vec![Message::system(system), Message::user(query)];
+        if !self.extra_prompt.is_empty() {
+            system.push_str("\n\n");
+            system.push_str(&self.extra_prompt);
+        }
+
+        let mut messages: Vec<Message> = vec![Message::system(system)];
+        // Memoria entre turnos (ADR-027): a rodada seguinte do mesmo participante
+        // ve o que ele mesmo fez antes.
+        messages.extend(self.history.iter().cloned());
+        messages.push(Message::user(query));
         let mut cov = Coverage::from_grants(&ant.grants);
         // Sinais da volta anterior: alimentam estagnacao (novidade) e maratona (acao).
         let mut had_novelty = true;
@@ -237,7 +305,7 @@ impl Agent {
             // 4) chamada ao modelo
             let req = LlmRequest {
                 messages: messages.clone(),
-                tools: rex_tools::specs::tool_specs(),
+                tools: self.tool_specs(),
                 max_output_tokens: self.cfg.max_output_tokens,
                 model: self.cfg.model.clone(),
             };
@@ -294,6 +362,10 @@ impl Agent {
                     grants_by_call.insert(call.id.clone(), out.grants.clone());
                 }
                 metrics.tool_calls += 1;
+                if call.name == "send_message" || call.name == "read_messages" {
+                    // Canal coordena, mas nao e progresso: quem decide isso e a equipe.
+                    metrics.channel_calls += 1;
+                }
                 if out.blocked {
                     metrics.tool_blocked += 1;
                 }

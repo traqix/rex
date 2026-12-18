@@ -38,4 +38,18 @@ pub enum TurnEvent {
     /// Uma acao destrutiva espera resposta humana (ADR-025): o turno fica bloqueado
     /// ate a casca responder (`respond_approval`). `detail` e o diff ou o comando.
     ApprovalRequested { id: String, what: String, summary: String, detail: String },
+    /// Rodada da equipe (ADR-027): `active` sao os participantes que vao falar agora.
+    TeamRound { round: usize, active: Vec<String> },
+    /// Mensagem nova no canal da equipe (`msg_kind` = note/handoff/ask/done).
+    /// O campo nao se chama `kind` porque `kind` e o tag do serde neste enum.
+    TeamMessage {
+        id: u32,
+        from: String,
+        to: Vec<String>,
+        msg_kind: String,
+        chars: usize,
+    },
+    /// Evento de UM participante: a janela sabe de quem e a linha (o front desce
+    /// recursivamente em `inner`). Assim `describe` nao precisa de caso por papel.
+    TeamAgent { agent: String, inner: Box<TurnEvent> },
 }

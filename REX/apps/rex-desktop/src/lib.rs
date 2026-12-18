@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use rex_core::{LlmClient, RexConfig};
 use rex_llm::OpenRouterClient;
-use rex_service::{IndexStatus, LlmSource, TurnReport, TurnService};
+use rex_service::{IndexStatus, LlmSource, TeamReport, TurnReport, TurnService};
 use tauri::{Emitter, State};
 
 /// Informacoes que a janela mostra no cabecalho.
@@ -88,6 +88,34 @@ async fn run_turn(
     }
 }
 
+/// Roda a equipe (ADR-027) fora da thread da interface, com o mesmo stream de
+/// eventos do turno simples: cada participante aparece como `team_agent`.
+///
+/// `max_rounds = 0` (ou ausente) usa o teto de seguranca da equipe.
+#[tauri::command]
+async fn run_team(
+    task: String,
+    max_rounds: Option<usize>,
+    app: tauri::AppHandle,
+    svc: State<'_, Arc<TurnService>>,
+) -> Result<TeamReport, String> {
+    if svc.is_running() {
+        return Err("ja existe um turno em andamento".to_string());
+    }
+    let svc = Arc::clone(&svc);
+    let rounds = max_rounds.filter(|n| *n > 0);
+    let handle = tauri::async_runtime::spawn_blocking(move || {
+        svc.run_team(&task, TurnService::default_roster(), rounds, move |event| {
+            let _ = app.emit("turn-event", event);
+        })
+    });
+    match handle.await {
+        Ok(Ok(report)) => Ok(report),
+        Ok(Err(e)) => Err(e.to_string()),
+        Err(e) => Err(format!("equipe abortou: {e}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,7 +165,8 @@ pub fn run() {
             index_status,
             cancel_turn,
             respond_approval,
-            run_turn
+            run_turn,
+            run_team
         ])
         .run(tauri::generate_context!())
         .expect("falha ao iniciar a janela do REX");

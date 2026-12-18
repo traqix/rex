@@ -53,11 +53,25 @@ pub struct ToolContext {
     pub shell: Arc<dyn ShellRunner>,
     /// Gate de aprovacao humana (ADR-025). `Gate::off()` = nunca pergunta.
     pub gate: Arc<crate::gate::Gate>,
+    /// Quem e o agente neste turno + o canal da equipe (ADR-027).
+    /// `None` = agente sozinho: `send_message`/`read_messages` ficam de fora.
+    pub member: Option<rex_core::Member>,
 }
 
 impl ToolContext {
     pub fn new(cfg: RexConfig, fetcher: Arc<dyn Fetcher>, shell: Arc<dyn ShellRunner>) -> Self {
-        Self { cfg, fetcher, shell, gate: crate::gate::Gate::off() }
+        Self { cfg, fetcher, shell, gate: crate::gate::Gate::off(), member: None }
+    }
+
+    /// Entra numa equipe: o agente ganha `send_message`/`read_messages` (ADR-027).
+    pub fn with_member(mut self, member: rex_core::Member) -> Self {
+        self.member = Some(member);
+        self
+    }
+
+    /// Nome do agente neste turno (`None` = agente sozinho).
+    pub fn member_name(&self) -> Option<&str> {
+        self.member.as_ref().map(|m| m.name.as_str())
     }
 
     /// Liga o gate de aprovacao (a casca injeta o aprovador; CLI pode nao ter nenhum).

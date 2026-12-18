@@ -534,3 +534,165 @@ e todos os subcomandos). Total do workspace depois desta fase: **246 testes, 0 f
 **Nao feito (de proposito):** assinatura de codigo (`codesign`/Authenticode) e updater —
 precisam de certificado e de servidor de release; o `tauri.conf.json` nao declara
 `updater` e o script nao finge assinar.
+
+---
+
+## ADR-027 — Multi-agente: rodadas + canal tipado (F7.13)
+
+**Contexto:** o item 8 do backlog pedia o `team`/`bus` do harness Python. O chassi
+ja tinha tudo o que a equipe precisa (turno, orcamento, cobertura, indice, gate de
+aprovacao, sessoes), mas **um agente so**: nao havia como dois papeis (quem faz,
+quem revisa) trocarem mensagem, e o handoff ficava na cabeca do usuario.
+
+**Decisao:**
+
+1. **O canal mora em `rex-core`** (`bus.rs`), nao em `rex-team`: e uma estrutura
+   pura (`Channel` com cursor de leitura por participante + `Bus` com `Mutex`) e
+   precisa atravessar a fronteira do crate — o handler de `send_message` roda
+   *dentro* do turno de um agente, no mesmo estado que a orquestracao le. Um canal
+   fora de `rex-core` obrigaria `rex-tools` a depender de `rex-team` (inversao).
+2. **Mensagem e tipada** (`MessageKind`: `note`/`handoff`/`ask`/`done`), com
+   `parse()` tolerante (rotulo desconhecido cai em `note` — o canal nunca rejeita
+   mensagem por causa do rotulo). `BusMessage.line()` sai como
+   `#3 dev -> revisor [handoff]: ...`, formato que o prompt e o transcript usam.
+3. **Cursor por participante**: `drain` de um nao rouba a mensagem do colega;
+   `register(name, start_after = last_id)` impede que um participante recem-chegado
+   seja inundado com o historico antigo. Remetente nunca recebe a propria mensagem
+   coletiva.
+4. **As ferramentas de canal sao opcionais** — `send_message`/`read_messages` so
+   aparecem no esquema quando o `ToolContext` carrega um `Member` (`member: Option<Member>`).
+   Um agente sozinho continua com o contrato de sempre: `tool_specs()` devolve as
+   specs sem canal. Quem decide e o `Agent` (`tool_specs_for(member.is_some())`),
+   nao um `if` no prompt.
+5. **A equipe e orquestrada por RODADAS** (`rex-team/src/team.rs`), nao por
+   mensagens em fila: rodada 1 todos recebem a tarefa (`task_prompt`); rodadas
+   seguintes so quem tem mensagem nao lida (`inbox_prompt`). A equipe fecha quando
+   ninguem tem nada pendente (`completed`) — ou no teto pedido (`max_rounds`), no
+   teto de seguranca (`round_ceiling`, 24) ou por estagnacao (`team_stagnated`).
+6. **Progresso de equipe exclui o canal**: trocar recado **nao** e progresso.
+   `Metrics.channel_calls` conta `send_message`/`read_messages` e a equipe so
+   conta `tool_calls - channel_calls` (menos os bloqueados) — sem isso dois agentes
+   educados ficam se elogiando ate o teto (era o ping-pong infinito do Python).
+7. **Memoria por agente entre rodadas** (`Agent.history`: pares user/assistant,
+   cortados em `MAX_AGENT_HISTORY = 40` em blocos, nunca comecando em `assistant`)
+   + contrato do canal no prompt (`Agent.extra_prompt`, `team_system_prompt`).
+   Sem isso a rodada 3 nao lembra o que a rodada 1 decidiu.
+
+**Custo:** o canal e `O(mensagens)`; a memoria por agente e o proprio historico do
+LLM (custo real de token), limitada a 40 mensagens.
+
+**Consequencia:** `rex-core::bus` (10 unit de canal), `rex-tools::bus` (handlers +
+teste de "sem canal responde indisponivel"), `rex-team` (**7 unit**: conversa que
+fecha no silencio, teto pedido, teto de seguranca, estagnacao por ping-pong,
+metricas somadas, validacao, prompt do canal) e a CLI `rex team`. O item 8 do
+backlog fecha e o chassi passa a ter uma equipe de papeis, nao so um agente.
+
+---
+
+## ADR-028 - `.env` de verdade: o REX le o arquivo, nao so o ambiente
+
+**Contexto:** `REX/.env` existia com `OPENROUTER_API_KEY` e
+`MODEL=inclusionai/ling-3.0-flash`, mas **nada no binario abria esse arquivo**. Todo o
+codigo lia `std::env::var` direto (`config.rs`, `openrouter.rs`), entao quem rodava
+`rex turn` sem exportar as variaveis recebia:
+
+```text
+erro do modelo: llm: defina REX_API_KEY (ou OPENROUTER_API_KEY) para chamar o modelo
+```
+
+Nao era erro de chave nem de modelo: era arquivo nunca lido. O harness Python tinha
+`load_dotenv()` (`mini_code.py`) e `dotenv_values` (`config.py`); a reescrita em Rust
+perdeu essa peca e ninguem percebeu, porque o `.env` tambem estava exportado no shell
+da maquina.
+
+**Decisao:**
+
+1. **`rex_core::dotenv`** - carregador proprio, **sem dependencia externa** (mesmo
+   espirito de `keys.rs`: o parser de `.env` e ~150 linhas e evita puxar `dotenvy` +
+   `regex` + arvore de crates nova para algo que cabe num arquivo). `parse(text)` e
+   puro (testavel sem `set_var`, que e global e suja os testes irmaos).
+2. **Precedencia: ambiente real > `.env` > default do codigo.** O loader nunca
+   sobrescreve variavel ja definida. Inverter isso quebraria CI e `REX_MODEL=x rex turn`.
+3. **Ponto unico de carga:** `RexConfig::with_env()` chama `dotenv::load_for(&workspace)`
+   antes de ler qualquer chave. CLI (`cmd_*`) e o app Tauri (`run()`) passam os dois por
+   ali, entao nao existe caminho que esqueca de carregar. `OpenRouterClient::from_env()`
+   tambem chama (e idempotente) para o caso de uso isolado em teste.
+4. **Onde procura:** pasta do workspace, diretorio atual e pasta do executavel, subindo
+   ate 6 ancestrais e parando no `.env` mais proximo de cada cadeia. E isso que faz
+   `cargo run -p rex-cli` (cwd em `REX/` ou em `crates/rex-cli`) achar o mesmo arquivo.
+5. **Nomes do harness Python sao aceitos como alias:** `MODEL` vale quando `REX_MODEL`
+   nao existe, e `OPENROUTER_BASE_URL` quando `REX_BASE_URL` nao existe. Assim o `.env`
+   antigo continua servindo sem renomear nada (`REX_*` continua tendo prioridade).
+6. **Sintaxe tolerante:** `export K=V`, aspas simples (literal) e duplas (com `\n`,
+   `\t`, `\\`), comentario de fim de linha **so depois de espaco** (`#` dentro de chave
+   de API nao corta o valor), CRLF e BOM (arquivo salvo no Notepad), valor vazio tratado
+   como "nao definido".
+
+**Custo:** um `read_to_string` + parse no primeiro `with_env()` de cada caminho; as
+chamadas seguintes viram so um `stat` (os arquivos carregados ficam num `Mutex` estatico).
+
+**Consequencia:** `crates/rex-core/src/dotenv.rs` (**7 unit**: parse de comentario,
+aspas/`export`, CRLF+BOM+`#` no valor, linha invalida, `=` dentro do valor, alias,
+`load_for` subindo ancestrais + idempotencia) e `crates/rex-core/tests/env_contract.rs`
+(**4 testes de contrato**: `.env` do workspace chega ao config, ambiente real vence o
+`.env`, descoberta a partir de subpasta, `MODEL` como alias). Os testes usam chaves
+proprias e uma trava (`ENV_LOCK`) porque `std::env` e global ao processo - sem ela dois
+testes disputando `REX_TURN_CEILING` alternam entre verde e vermelho.
+
+**Nao feito (de proposito):** expansao de `${VAR}` dentro do `.env` (nao era usada) e
+`dotenv` como dependencia (o parser cabe no core).
+
+---
+
+## ADR-029 - A equipe na casca: `run_team` no servico, eventos proprios, um trabalho por vez
+
+**Contexto:** o `rex-team` existia (ADR-027) mas so a CLI (`rex team`) o alcancava.
+A janela continuava com um agente so, e o painel nao tinha como mostrar quem falou o
+que. Expor a equipe "na casca" levanta tres perguntas que nao estavam decididas:
+como o progresso de N participantes chega ao stream de eventos (que era `TurnEvent` do
+turno simples), como a sessao de cada participante e gravada, e como o servico continua
+a garantir "um trabalho por vez".
+
+**Decisao:**
+
+1. **Eventos proprios, nao um campo opcional.** `TurnEvent` ganhou `TeamRound { round,
+   active }`, `TeamMessage { id, from, to, msg_kind, chars }` e `TeamAgent { agent,
+   inner: Box<TurnEvent> }`. O nome `agent`/`msg_kind` e obrigatorio: `TurnEvent` e
+   `#[serde(tag = "kind")]`, entao um campo `kind` colidiria com o discriminante (foi o
+   erro que apareceu — renomeei para `msg_kind` e o teste de contrato confirmou).
+   `TeamAgent` **embrulha** o evento do agente em vez de duplica-lo: o front ja sabe
+   tratar `RoundStarted`/`ToolCalled`/`ToolDone`, e aqui so aprende um prefixo
+   `[dev] ...`. Nada de schema paralelo.
+2. **A orquestracao continua em `rex-team`.** `rex-service::team` e adaptacao pura:
+   `LlmSource` (sem nome) vira `LlmFactory`, o `ToolContext` leva o gate de aprovacao
+   (ADR-025), o indice vivo e o cancelamento, e o `Team` recebe `with_observer` e
+   `with_session_base`. O servico nao reimplementa rodada nem teto.
+3. **Aprovacao vale para a equipe.** O `tool_context()` e o mesmo do turno simples (com
+   o `ApprovalDesk` no gate), e o aviso de aprovacao cai no mesmo stream: comando
+   destrutivo de **qualquer** participante espera a janela responder.
+4. **Um `.jsonl` por participante, sob a sessao da janela**: `with_session_base(
+   "<sessao>-equipe")` faz cada papel gravar `<base>-<nome>.jsonl`. Assim a auditoria da
+   equipe nao se mistura com a do turno simples e o `rex sessions` continua listando
+   cada um. `TeamReport.session` devolve a base.
+5. **"Um trabalho por vez" inclui a equipe**: `run_team` usa a MESMA `AtomicBool`
+   `running` do `run_turn` (`swap(true)`), e `cancel()` (o botao parar) vale para todos
+   os participantes porque a flag de cancelamento e compartilhada. `spawn_team` roda em
+   thread propria, como `spawn_turn`.
+6. **`TeamReport` e o contrato da janela** (`task`, `rounds`, `stop`, `transcript`,
+   `answers` com parada por agente, `roster`, `turns`, tokens, `session`, `events`).
+   O `transcript` vem pronto de `TeamResult::transcript()` — o front nao recompõe texto.
+
+**Custo:** nenhum no turno simples (variantes novas so sao emitidas quando ha equipe);
+na equipe, o custo e o do `rex-team` mais um clone de `TurnEvent` por evento de agente
+para o embrulho `TeamAgent` (eventos sao pequenos: nomes e contadores).
+
+**Consequencia:** `crates/rex-service/src/team.rs` (adaptacao), `lib.rs` exportando
+`TeamReport`/`AgentAnswer`, `rex-agent::events` com as tres variantes, `apps/ui` com o
+botao `Equipe`, `case` para os tres eventos e o `main.js` desabilitando o botao durante
+o trabalho; comando Tauri `run_team`. Testes: `contract_ui` cobre os campos novos
+(`ev.msg_kind`, `ev.active`, `ev.inner`, `report.stop`/`report.answers`/`report.roster`)
+e `crates/rex-service/tests/team_service_e2e.rs` (**5 e2e**: stream com
+`TeamRound`/`TeamMessage`/`TeamAgent`, recusa com trabalho em andamento, sessao por
+participante no disco, evento nomeado por agente, equipe silenciosa fecha em 1 rodada).
+**294 testes no workspace, 0 falhas.**
+
