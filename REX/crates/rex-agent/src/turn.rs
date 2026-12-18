@@ -419,12 +419,16 @@ impl Agent {
         }
     }
 
-    /// Releitura de faixa ja compactada (F7.20, ADR-037).
+    /// Releitura de faixa ja compactada (F7.20/F7.21, ADR-037/ADR-038).
     ///
     /// Se a chamada repete os argumentos de um resultado que a compactacao estigou,
     /// consulta o indice e **amplia a faixa ate o simbolo inteiro**. Sem indice (ou
     /// sem simbolo cortado) a chamada segue intacta - o caminho antigo continua
     /// valendo, e o gate de cobertura decide como sempre.
+    ///
+    /// Vale para `read_file` de topo e para `read_file` **dentro de um `batch`**: no
+    /// batch os argumentos do item sao reescritos ali mesmo, sem mexer em ids, ordem
+    /// nem ondas; item com `depends_on` fica de fora (ADR-038).
     fn widen_reread(
         &self,
         messages: &[Message],
@@ -432,30 +436,25 @@ impl Agent {
         metrics: &mut Metrics,
     ) -> ToolCall {
         let Some(handle) = &self.index else { return call.clone() };
-        let Some(key) = crate::reread::matched(messages, call) else { return call.clone() };
-        let widened = handle.read(|idx| crate::reread::widen(idx, &key));
-        let Some((from, to)) = widened else { return call.clone() };
-        let pedido_from = key.from;
-        let pedido_to = key.to.unwrap_or(0);
-        if from == pedido_from && pedido_to != 0 && to == pedido_to {
-            return call.clone();
-        }
-        let mut out = call.clone();
-        if let Some(obj) = out.args.as_object_mut() {
-            obj.insert("offset".into(), serde_json::Value::from(from));
-            obj.insert("limit".into(), serde_json::Value::from(to.saturating_sub(from) + 1));
-        }
-        metrics.reread_resolved += 1;
-        // So conta linhas a mais quando a faixa pedida tinha fim explicito: sem
-        // `limit` a chamada ja ia ate o fim do arquivo e nao ha o que ampliar.
-        if let Some(pedido_to) = key.to {
-            let antes = pedido_to.saturating_sub(pedido_from).saturating_add(1);
-            metrics.reread_extra_lines +=
-                (to.saturating_sub(from) + 1).saturating_sub(antes);
-        }
-        out
-    }
+        // Consulta ao indice em memoria, sob lock: uma funcao so, usada pelos dois
+        // caminhos (chamada de topo e item de batch).
+        let ask = |key: &QueryKey| handle.read(|idx| rex_index::structure::answer(idx, key));
 
+        if call.name == "batch" {
+            let (args, quantos, extra) = crate::reread::widen_batch(messages, &call.args, &ask);
+            if quantos == 0 {
+                return call.clone();
+            }
+            metrics.reread_resolved += quantos;
+            metrics.reread_extra_lines += extra;
+            return ToolCall { args, ..call.clone() };
+        }
+
+        let Some(w) = crate::reread::widen_call(messages, call, &ask) else { return call.clone() };
+        metrics.reread_resolved += 1;
+        metrics.reread_extra_lines += w.extra_lines();
+        ToolCall { args: w.args, ..call.clone() }
+    }
     /// Despacha com cache por argumento canonico (ADR-016). So ferramentas puras
     /// entram; acao (escrita/comando) limpa o cache porque o disco mudou.
     fn run_cached(

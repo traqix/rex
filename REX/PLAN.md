@@ -228,6 +228,18 @@ Legenda: ✅ feito neste chassi · ⏳ fase seguinte
    `reread_extra_lines`, com linha "releitura" no painel da janela.
    **Testes: 4 e2e (`reread_e2e`). Total no workspace: 378 passed, 0 failed.**
 
+- [x] **F7.21 — releitura ampliada também dentro do `batch` (ADR-038).**
+  A F7.20 só olhava chamada de topo: `read_file` dentro de `calls` era despachado por
+  `rex-tools::batch::run` com a faixa crua. Agora o `batch` aceita um hook opcional
+  (`BatchHook::expand(tool, args)`) chamado item a item antes do `dispatch`, e o chassi
+  (`rex_agent::reread::BatchWiden`) responde com o mesmo `matched`/`widen` — resolvido por
+  **argumentos** (`resolve_range`), porque item de batch não é `ToolCall`. `rex-tools`
+  continua sem saber o que é índice ou compactação. Item com `depends_on` **não** é
+  reescrito (pode ser lido depois de uma escrita da mesma leva: a faixa do índice seria a
+  de antes, e o modelo receberia faixa errada com cara de certa). Contabilidade nas mesmas
+  métricas (`reread_resolved`, `reread_extra_lines`). `read_files` no batch fica de fora.
+  **Testes: 8 novos (5 unit + 3 e2e em `reread_batch_e2e`). Total no workspace: 386 passed, 0 failed.**
+
 ## Riscos e mitigação
 | Risco | Mitigação |
 |---|---|

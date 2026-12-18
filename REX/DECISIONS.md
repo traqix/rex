@@ -1055,3 +1055,43 @@ Testes: 11 novos — 4 unit em `rex_agent::reread` (`matched`/`widen`), 3 unit d
 `clipped`/`expand_range`/`resolve_range` (`rex-core::structure`, `rex-index::structure`,
 `rex-budget::summary`) e 4 e2e em `reread_e2e` — **378 no workspace, 43 suítes, 0 falhas,
 0 warnings** (era 367 em 42).
+
+---
+
+## ADR-038 — Releitura ampliada também dentro do `batch` (F7.21)
+
+**Contexto.** O ADR-037 amplia a releitura de faixa já compactada, mas só olhava chamadas de
+**topo**: `Agent::widen_reread` recebia o `ToolCall` do modelo e reescrevia `offset`/`limit`
+antes do despacho. O `batch` (ADR-015) despacha por dentro (`rex-tools::batch::run`), então um
+`read_file` **dentro** de `calls` chegava ao disco com a faixa crua — o modelo pedia "a função
+inteira" e recebia meia função de novo, gastando uma volta.
+
+**Decisão.**
+
+1. A ampliação passou a **acompanhar o despacho**: o `batch` recebe um hook opcional
+   (`BatchHook`) com `expand(&self, tool, args) -> Option<(args, extra_lines)>`, chamado item a
+   item **antes** de `dispatch`. `rex-tools` não sabe o que é índice nem compactação — só pergunta.
+2. O chassi (`rex-agent::reread::BatchWiden`) é quem responde: usa o mesmo `matched`/`widen` do
+   ADR-037, mas agora resolvendo por **argumentos** (`resolve_range`) em vez de `ToolCall` — a
+   chamada do `batch` não é `ToolCall`, só `(tool, args)`.
+3. **Item com dependência não é reescrito.** Um `read_file` que `depends_on` outra chamada
+   pode ser lido depois de uma **escrita** da mesma volta: a faixa do índice seria a de antes da
+   escrita, e o modelo receberia uma faixa errada com cara de certa. Anular é mais honesto — a
+   chamada segue com os argumentos do modelo.
+4. **Contabilidade**: a ampliação feita dentro do `batch` soma nas **mesmas** métricas
+   (`reread_resolved`, `reread_extra_lines`) que a de topo, para o painel não ter dois números
+   para a mesma coisa. O hook precisa devolver quantas linhas a mais entregou, porque depois de
+   entrar no `batch` ninguém mais vê o "antes".
+5. **Observável**: a métrica nova **nenhuma**. O que mudou é que o número que já existia passa a
+   contar as ampliações dentro do `batch` também.
+
+**Não feito (de propósito).** Não amplia item de `batch` com `depends_on` (item 3). Não amplia
+`read_files` dentro do `batch` (o hook devolve `None`: um `offset`/`limit` único para vários
+arquivos ampliaria cada um por uma faixa diferente e não há como escrever isso em um argumento).
+
+**Testes: 8 novos** — 5 unit em `rex_agent::reread` (batch reconhecido por argumentos; item com
+dependência não é reescrito; faixa que já cabe volta intacta; batch sem releitura estigada volta
+intacto; releitura de topo continua funcionando) e 3 e2e em `reread_batch_e2e` (o `read_file`
+dentro do `batch` chega ampliado e traz a linha 11; item com `depends_on` não é ampliado; faixa
+que já cobre o símbolo não é reescrita) — **386 no workspace, 44 binários de teste, 0 falhas, 0
+warnings** (era 378).
