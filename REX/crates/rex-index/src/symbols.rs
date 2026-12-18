@@ -16,6 +16,22 @@ pub enum SymbolKind {
     Module,
 }
 
+impl SymbolKind {
+    /// Rotulo estavel do tipo (o mesmo que o `serde` grava no cache em disco).
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            SymbolKind::Function => "function",
+            SymbolKind::Method => "method",
+            SymbolKind::Class => "class",
+            SymbolKind::Struct => "struct",
+            SymbolKind::Enum => "enum",
+            SymbolKind::Trait => "trait",
+            SymbolKind::Const => "const",
+            SymbolKind::Module => "module",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Lang {
     Python,
@@ -27,6 +43,18 @@ pub enum Lang {
 }
 
 impl Lang {
+    /// Rotulo estavel da linguagem (`rust`, `python`, ...), o mesmo do painel.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Lang::Python => "python",
+            Lang::Rust => "rust",
+            Lang::JsTs => "js",
+            Lang::Go => "go",
+            Lang::Java => "java",
+            Lang::Other => "outra",
+        }
+    }
+
     pub fn from_path(path: &str) -> Self {
         let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
         match ext.as_str() {

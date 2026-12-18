@@ -6,12 +6,18 @@
 //!
 //! Zero LLM: regra lexica, estavel e testavel. O modelo le o resumo, nao o texto.
 
+use rex_core::structure::{QueryAnswer, QueryKey};
+
 /// Teto de linhas-ancora preservadas no stub.
 pub const MAX_ANCHORS: usize = 6;
 /// Teto de chars por linha-ancora.
 pub const MAX_ANCHOR_CHARS: usize = 160;
 /// Teto de chars do resumo da chamada.
 pub const MAX_DIGEST_CHARS: usize = 120;
+/// Teto de chars da linha estrutural (maior que a de ancora: carrega caminho + simbolos).
+pub const MAX_STRUCT_CHARS: usize = 240;
+/// Teto de simbolos citados na linha estrutural.
+pub const MAX_STRUCT: usize = 4;
 
 /// Assinaturas que valem como pista (erro/falha/aviso de ferramenta).
 const SIGNATURES: &[&str] = &[
@@ -169,23 +175,61 @@ pub fn digest(args: &serde_json::Value) -> String {
     clip(&format!("({})", parts.join(", ")), MAX_DIGEST_CHARS)
 }
 
+/// Linha-ancora **estrutural** (F7.19, ADR-036): o que o indice conhece da faixa de
+/// linhas que foi entregue.
+///
+/// `estrutura: src/x.rs linhas 10-40/120 · function retry_after (12-30), struct Caixa (32-40)`
+///
+/// Devolve `None` quando o indice nao conhece o arquivo (`total_lines == 0`) ou quando
+/// a faixa pedida comeca depois do fim do arquivo (nada foi entregue) - o stub entao
+/// nao ganha linha estrutural: melhor nada que linha errada.
+pub fn structural_line(key: &QueryKey, ans: &QueryAnswer) -> Option<String> {
+    if ans.total_lines == 0 || key.from > ans.total_lines {
+        return None;
+    }
+    let to = key.to.unwrap_or(ans.total_lines).min(ans.total_lines);
+    let mut out = format!(
+        "estrutura: {} linhas {}-{}/{}",
+        key.path, key.from, to, ans.total_lines
+    );
+    let total = ans.symbols.len();
+    if total > 0 {
+        let list: Vec<String> = ans
+            .symbols
+            .iter()
+            .take(MAX_STRUCT)
+            .map(|s| format!("{} {} ({}-{})", s.kind, s.name, s.line, s.end_line))
+            .collect();
+        out.push_str(&format!(" · {}", list.join(", ")));
+        if total > MAX_STRUCT {
+            out.push_str(&format!(" (+{} outro(s))", total - MAX_STRUCT));
+        }
+    }
+    Some(clip(&out, MAX_STRUCT_CHARS))
+}
+
 /// O stub que substitui o resultado inteiro no historico.
 ///
 /// Mantem o prefixo `[resultado compactado` (contrato observavel das metricas e dos
-/// testes) e carrega o resumo da chamada + as linhas-ancora.
+/// testes) e carrega o resumo da chamada, as linhas-ancora estruturais (ADR-036) e as
+/// lexicais (ADR-021).
 pub fn stub(
     call: Option<(&str, &serde_json::Value)>,
     content_chars: usize,
     anchor_lines: &[String],
+    structural: &[String],
 ) -> String {
     let mut out = format!("[resultado compactado - {content_chars} chars liberados]");
     if let Some((name, args)) = call {
         out.push_str(&format!(" {name}{}", digest(args)));
     }
     out.push('\n');
-    if anchor_lines.is_empty() {
+    if anchor_lines.is_empty() && structural.is_empty() {
         out.push_str("  (sem linha-ancora: resultado sem erro nem localizacao)\n");
     } else {
+        for s in structural {
+            out.push_str(&format!("  {s}\n"));
+        }
         for a in anchor_lines {
             out.push_str(&format!("  {a}\n"));
         }
@@ -253,7 +297,7 @@ mod tests {
     fn stub_carrega_digest_e_ancoras() {
         let args = serde_json::json!({"pattern": "retry_after", "path": "crates"});
         let lines = vec!["crates/x.rs:9: let retry_after = 5;".to_string()];
-        let s = stub(Some(("search_text", &args)), 1234, &lines);
+        let s = stub(Some(("search_text", &args)), 1234, &lines, &[]);
         assert!(s.contains("[resultado compactado - 1234 chars liberados]"), "{s}");
         assert!(s.contains("search_text("), "{s}");
         assert!(s.contains("pattern=\"retry_after\""), "{s}");
@@ -263,8 +307,81 @@ mod tests {
 
     #[test]
     fn stub_sem_ancora_diz_que_nao_ha() {
-        let s = stub(None, 10, &[]);
+        let s = stub(None, 10, &[], &[]);
         assert!(s.contains("sem linha-ancora"), "{s}");
         assert!(s.contains("compactado"), "{s}");
+    }
+
+    // --- ancora estrutural (ADR-036) ---------------------------------------
+
+    fn sym(name: &str, kind: &str, line: u32, end_line: u32) -> rex_core::StructSym {
+        rex_core::StructSym {
+            name: name.to_string(),
+            kind: kind.to_string(),
+            line,
+            end_line,
+        }
+    }
+
+    #[test]
+    fn estrutura_lista_os_simbolos_da_faixa_lida() {
+        let key = QueryKey { path: "src/x.rs".into(), from: 1, to: Some(40) };
+        let ans = QueryAnswer {
+            symbols: vec![sym("retry_after", "function", 12, 30), sym("Caixa", "struct", 32, 40)],
+            total_lines: 120,
+            lang: "rust".into(),
+        };
+        let l = structural_line(&key, &ans).expect("tem linha estrutural");
+        assert!(l.starts_with("estrutura: src/x.rs linhas 1-40/120"), "{l}");
+        assert!(l.contains("function retry_after (12-30)"), "{l}");
+        assert!(l.contains("struct Caixa (32-40)"), "{l}");
+    }
+
+    #[test]
+    fn faixa_sem_limite_superior_vai_ate_o_fim_do_arquivo() {
+        let key = QueryKey { path: "src/x.rs".into(), from: 1, to: None };
+        let ans = QueryAnswer { symbols: vec![], total_lines: 120, lang: "rust".into() };
+        let l = structural_line(&key, &ans).expect("tem linha");
+        assert!(l.contains("linhas 1-120/120"), "{l}");
+        // Sem simbolo: a linha existe (o arquivo e conhecido), mas nao inventa lista.
+        assert!(!l.contains("·"), "{l}");
+    }
+
+    #[test]
+    fn arquivo_desconhecido_ou_faixa_alem_do_fim_nao_gera_linha() {
+        let key = QueryKey { path: "src/x.rs".into(), from: 1, to: None };
+        // `total_lines == 0` = indice nao conhece o arquivo.
+        assert!(structural_line(&key, &QueryAnswer::default()).is_none());
+        // Faixa comecando depois do fim: nada foi entregue.
+        let ans = QueryAnswer { symbols: vec![], total_lines: 10, lang: "rust".into() };
+        let depois = QueryKey { path: "src/x.rs".into(), from: 11, to: None };
+        assert!(structural_line(&depois, &ans).is_none());
+    }
+
+    #[test]
+    fn estrutura_respeita_o_teto_e_conta_o_resto() {
+        let key = QueryKey { path: "src/x.rs".into(), from: 1, to: None };
+        let symbols: Vec<_> = (0..(MAX_STRUCT + 3))
+            .map(|i| sym(&format!("f{i}"), "function", i as u32 + 1, i as u32 + 2))
+            .collect();
+        let ans = QueryAnswer { symbols, total_lines: 50, lang: "rust".into() };
+        let l = structural_line(&key, &ans).unwrap();
+        assert!(l.contains("(+3 outro(s))"), "{l}");
+        assert!(l.chars().count() <= MAX_STRUCT_CHARS, "{l}");
+        assert!(!l.contains("f4 "), "o quinto simbolo nao entra: {l}");
+    }
+
+    /// A linha estrutural entra no stub **antes** das ancoras lexicais: e a primeira
+    /// coisa que o modelo le depois do cabecalho.
+    #[test]
+    fn stub_traz_estrutura_antes_das_ancoras() {
+        let args = serde_json::json!({"path": "src/x.rs", "limit": 40});
+        let anchors = vec!["error[E0308]: tipos diferentes".to_string()];
+        let strukt = vec!["estrutura: src/x.rs linhas 1-40/120 · function foo (3-9)".to_string()];
+        let s = stub(Some(("read_file", &args)), 900, &anchors, &strukt);
+        let pos_e = s.find("estrutura:").expect("estrutura no stub");
+        let pos_a = s.find("error[E0308]").expect("ancora no stub");
+        assert!(pos_e < pos_a, "estrutura vem primeiro: {s}");
+        assert!(s.contains("function foo (3-9)"), "{s}");
     }
 }

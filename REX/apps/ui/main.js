@@ -25,7 +25,8 @@ function describe(ev) {
       return `volta ${ev.round}`;
     case "compacted":
       return `compactação: ${ev.dropped} resultado(s) estigado(s)` +
-        (ev.anchors ? `, ${ev.anchors} linha(s)-âncora preservada(s)` : "");
+        (ev.anchors ? `, ${ev.anchors} linha(s)-âncora preservada(s)` : "") +
+        (ev.structural ? `, ${ev.structural} estrutura(s) do índice` : "");
     case "tool_called":
       return `  → ${ev.name} (${ev.args_chars} chars de args)`;
     case "tool_done":
@@ -54,7 +55,9 @@ function showMetrics(m) {
   $("m-idx").textContent = `${m.index_reused}/${m.index_reused + m.index_parsed}`;
   $("m-ant").textContent = `${m.anticipated_chars} chars`;
   $("m-tokens").textContent = `${m.prompt_tokens}+${m.completion_tokens}`;
-  $("m-comp").textContent = `${m.compacted_anchors} âncora(s)`;
+  $("m-comp").textContent =
+    `${m.compacted_anchors} âncora(s)` +
+    (m.compacted_structural ? ` + ${m.compacted_structural} estrutura(s)` : "");
 }
 
 function setRunning(running) {

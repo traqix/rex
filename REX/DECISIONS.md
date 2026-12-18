@@ -949,3 +949,54 @@ faltavam existiam e passaram a ser cobrados.
 
 Testes: 1 em `contract_ui` (diálogo × `Doctor`, campos do item e os quatro níveis) —
 quantidade total inalterada em `rex-service`, **352 no workspace, 0 falhas**.
+
+---
+
+## ADR-036 — Compactação ancorada no índice (âncora estrutural)
+
+**Contexto.** O ADR-021 deixou explícita a limitação: o resumo da compactação é **lexical**.
+Depois de estigado um `read_file`, o stub dizia `read_file(limit=30, path="src/f0.rs")` e as
+linhas-âncora (erro de compilador, `arquivo:linha`), mas **não** dizia o que havia naquele
+trecho. O modelo sabia que tinha lido o arquivo e não sabia *onde* estava o que ele viu —
+então a releitura pós-compactação reabria o arquivo inteiro (`path` sem `offset`), pagando de
+novo o texto que a compactação acabou de liberar.
+
+O índice já sabia a resposta desde o ADR-018/ADR-020: `IndexedFile.symbols` tem nome, tipo,
+linha e fim de cada símbolo. Faltava ligar as duas pontas.
+
+**Decisão.**
+
+1. **Tipos no `rex-core`** (`structure.rs`): `QueryKey { path, from, to }`,
+   `StructSym { name, kind, line, end_line }`, `QueryAnswer { symbols, total_lines, lang }` e
+   `keys_of(name, args)` — a tradução "chamada de leitura → faixa de linhas". `read_file` gera
+   uma chave (`offset` default 1, `to = from + limit - 1`, ausente = até o fim);
+   `read_files` gera uma por caminho com o mesmo `limit`/`offset`. Qualquer outra ferramenta
+   devolve vazio: não existe faixa de linhas em shell ou busca. Caminho normalizado (`\` → `/`,
+   sem `./`) para casar com a chave do índice.
+2. **Consulta no `rex-index`** (`structure.rs`): `answer(idx, key)` devolve os símbolos **que
+   caem na faixa** (interseção com `line..end_line`) e o `total_lines`. Arquivo desconhecido
+   devolve `total_lines == 0` — e aí **não há** linha estrutural: melhor nada que linha errada.
+3. **Texto no `rex-budget`** (`summary.rs::structural_line`):
+   `estrutura: src/x.rs linhas 10-40/120 · function retry_after (12-30), struct Caixa (32-40)`,
+   com teto de 4 símbolos (`+N outro(s)`) e 240 chars. Entra **antes** das âncoras lexicais no
+   stub; o prefixo `[resultado compactado` e a frase final continuam os mesmos (o contrato
+   observável do ADR-021 não mudou).
+4. **Injeção por trait** (`compaction.rs::Structure`) — `compact_history_with(messages, keep,
+   slack, &structure)` consulta o índice; `compact_history(...)` (assinatura antiga) usa
+   `NoStructure` e continua existindo. `rex-budget` **não** depende de `rex-index`: quem
+   implementa o trait é o `rex-agent` (`SupportedStructure(handle)`), que já tinha o índice.
+   O `Agent` lê o índice **em memória** (sem `refresh()`), o que significa: arquivo indexado
+   antes do turno ganha âncora; arquivo criado pelo próprio turno pode ficar sem ela — mesma
+   política do cache do turno, que é limpo a cada ação (ADR-016).
+5. **Observável**: `Compaction.structural_lines`, `BudgetMeter.compacted_structural`,
+   `Metrics.compacted_structural`, `TurnEvent::Compacted { dropped, anchors, structural }`,
+   painel (`+ N estrutura(s)`) e a linha do evento no stream.
+
+**Consequência.** O stub de uma leitura compactada passa a dizer **o que havia lá**, com
+linha de início e fim: a releitura vira `read_file(path, offset=12, limit=19)` em vez de
+reabrir o arquivo. A compactação continua lexical no que não é leitura de arquivo (shell,
+busca, web) — não há estrutura indexada para esses resultados, e o ADR-021 segue valendo.
+
+Testes: 15 novos (5 em `rex_core::structure`, 2 em `rex_index::structure`, 5 unit de
+`structural_line` + stub no `rex_budget::summary`, 3 e2e em `structural_stub_e2e`) —
+**367 no workspace, 0 falhas, 0 warnings** (era 352).

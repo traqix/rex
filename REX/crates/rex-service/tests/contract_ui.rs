@@ -74,7 +74,7 @@ fn todos_os_eventos() -> Vec<TurnEvent> {
             target: Some("notas.md".into()),
         },
         TurnEvent::RoundStarted { round: 1 },
-        TurnEvent::Compacted { dropped: 2, anchors: 4 },
+        TurnEvent::Compacted { dropped: 2, anchors: 4, structural: 1 },
         TurnEvent::ToolCalled {
             round: 1,
             name: "read_file".into(),

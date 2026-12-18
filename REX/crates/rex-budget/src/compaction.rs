@@ -1,4 +1,28 @@
 use rex_core::message::{Message, Role};
+use rex_core::structure::{keys_of, QueryAnswer, QueryKey};
+
+/// O que a compactacao pergunta ao indice para ancorar por simbolo (ADR-036).
+pub trait Structure {
+    fn answer(&self, key: &QueryKey) -> QueryAnswer;
+}
+
+/// Sem indice disponivel: o stub fica so com as ancoras lexicais (ADR-021).
+pub struct NoStructure;
+
+impl Structure for NoStructure {
+    fn answer(&self, _key: &QueryKey) -> QueryAnswer {
+        QueryAnswer::default()
+    }
+}
+
+impl<F> Structure for F
+where
+    F: Fn(&QueryKey) -> QueryAnswer,
+{
+    fn answer(&self, key: &QueryKey) -> QueryAnswer {
+        (self)(key)
+    }
+}
 
 /// Chamadas do turno indexadas por `tool_call_id`: `(nome, argumentos)`.
 ///
@@ -25,6 +49,8 @@ pub fn index_calls(messages: &[Message]) -> Calls {
 pub struct Compaction {
     pub dropped: usize,
     pub anchor_lines: usize,
+    /// Linhas estruturais (simbolos do indice, ADR-036).
+    pub structural_lines: usize,
 }
 
 /// Quantos resultados de ferramenta ainda estão inteiros (não estigados).
@@ -38,6 +64,18 @@ pub fn live_tool_results(messages: &[Message]) -> usize {
 /// o resumo da chamada (`nome(args)`) e as **linhas-ancora** do texto (F7.8, ADR-021):
 /// o texto inteiro sai, a pista (erro, `arquivo:linha`, `exit=`) fica.
 pub fn compact_history(messages: &mut [Message], keep_full: usize, slack: usize) -> Compaction {
+    compact_history_with(messages, keep_full, slack, &NoStructure)
+}
+
+/// Mesma compactacao, agora consultando o **indice** para ancorar por simbolo: a linha
+/// estrutural diz quais simbolos o indice conhece na faixa de linhas entregue
+/// (F7.19, ADR-036), entao a releitura pede `offset`/`limit` certo.
+pub fn compact_history_with<S: Structure + ?Sized>(
+    messages: &mut [Message],
+    keep_full: usize,
+    slack: usize,
+    structure: &S,
+) -> Compaction {
     let trigger = keep_full + slack;
     let live = live_tool_results(messages);
     if live <= trigger || live <= keep_full {
@@ -58,10 +96,20 @@ pub fn compact_history(messages: &mut [Message], keep_full: usize, slack: usize)
                 .as_deref()
                 .and_then(|id| calls.get(id))
                 .map(|(n, a)| (n.as_str(), a));
-            msg.content = crate::summary::stub(found, chars, &lines);
+            // Ancora estrutural: so leitura de arquivo tem faixa de linhas.
+            let structural: Vec<String> = found
+                .map(|(name, args)| {
+                    keys_of(name, args)
+                        .iter()
+                        .filter_map(|k| crate::summary::structural_line(k, &structure.answer(k)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            msg.content = crate::summary::stub(found, chars, &lines, &structural);
             msg.compacted = true;
             out.dropped += 1;
             out.anchor_lines += lines.len();
+            out.structural_lines += structural.len();
         }
     }
     out

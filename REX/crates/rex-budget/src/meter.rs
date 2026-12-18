@@ -78,6 +78,8 @@ pub struct BudgetMeter {
     pub compacted_results: u32,
     /// Linhas-ancora preservadas nos stubs (ADR-021).
     pub compacted_anchors: u32,
+    /// Linhas-ancora estruturais (simbolos do indice, ADR-036).
+    pub compacted_structural: u32,
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
 }
@@ -146,9 +148,10 @@ impl BudgetMeter {
         self.completion_tokens += completion_tokens;
     }
 
-    pub fn count_compaction(&mut self, n: usize, anchors: usize) {
+    pub fn count_compaction(&mut self, n: usize, anchors: usize, structural: usize) {
         self.compacted_results += n as u32;
         self.compacted_anchors += anchors as u32;
+        self.compacted_structural += structural as u32;
     }
 }
 

@@ -6,7 +6,8 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use rex_budget::compaction::compact_history;
+use rex_budget::compaction::{compact_history_with, Structure as CompactStructure};
+use rex_core::structure::QueryKey;
 use rex_budget::meter::{BudgetMeter, Limits, StopReason};
 use rex_core::message::{Grant, Message, Role, ToolCall};
 use rex_core::{LlmClient, LlmRequest, RexConfig, RexResult};
@@ -34,6 +35,8 @@ pub struct Metrics {
     pub compacted_results: u32,
     /// Linhas-ancora preservadas nos stubs pela compactacao (ADR-021).
     pub compacted_anchors: u32,
+    /// Linhas-ancora estruturais: simbolos do indice na faixa lida (ADR-036).
+    pub compacted_structural: u32,
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     pub anticipated_chars: usize,
@@ -289,15 +292,34 @@ impl Agent {
             self.emit(TurnEvent::RoundStarted { round: meter.rounds });
 
             // 3) compactacao antes de chamar o modelo
-            let comp = compact_history(
-                &mut messages,
-                self.cfg.tool_keep_full,
-                self.cfg.compaction_slack,
-            );
+            //
+            // Com o indice vivo (ADR-036), o stub ganha a linha-ancora **estrutural**:
+            // quais simbolos o indice conhece na faixa de linhas que foi entregue.
+            let comp = match &self.index {
+                Some(handle) => {
+                    let supported = SupportedStructure(handle);
+                    compact_history_with(
+                        &mut messages,
+                        self.cfg.tool_keep_full,
+                        self.cfg.compaction_slack,
+                        &supported,
+                    )
+                }
+                None => compact_history_with(
+                    &mut messages,
+                    self.cfg.tool_keep_full,
+                    self.cfg.compaction_slack,
+                    &rex_budget::compaction::NoStructure,
+                ),
+            };
             let dropped = comp.dropped;
             if dropped > 0 {
-                meter.count_compaction(dropped, comp.anchor_lines);
-                self.emit(TurnEvent::Compacted { dropped, anchors: comp.anchor_lines });
+                meter.count_compaction(dropped, comp.anchor_lines, comp.structural_lines);
+                self.emit(TurnEvent::Compacted {
+                    dropped,
+                    anchors: comp.anchor_lines,
+                    structural: comp.structural_lines,
+                });
                 // estigar resultado descarta o grant: a cobertura e reconstruida
                 cov = live_coverage(&messages, &grants_by_call);
             }
@@ -420,6 +442,21 @@ impl Agent {
 /// Chave sintetica para os grants que vieram da antecipacao (`messages[0]`).
 pub const SYSTEM_GRANTS: &str = "__system__";
 
+/// Consulta estrutural ao indice do turno (ADR-036).
+///
+/// Le o indice **em memoria** (sem refresh): o `refresh()` do topo do turno ja
+/// rodou, e re-varrer a cada compactacao custaria disco no meio de uma volta. Um
+/// arquivo criado ontem e lido hoje esta na memoria; o que nasceu depois do
+/// `refresh()` (escrita do proprio turno) fica sem linha estrutural - e a mesma
+/// politica do cache do turno, que e limpo a cada acao (ADR-016).
+pub struct SupportedStructure<'a>(pub &'a Arc<IndexHandle>);
+
+impl CompactStructure for SupportedStructure<'_> {
+    fn answer(&self, key: &QueryKey) -> rex_core::structure::QueryAnswer {
+        self.0.read(|idx| rex_index::structure::answer(idx, key))
+    }
+}
+
 /// Reconstroi a cobertura a partir dos resultados **vivos**: cada `role: tool` nao
 /// estigado contribui com os grants da chamada que o produziu (ADR-005).
 pub fn live_coverage(
@@ -447,6 +484,7 @@ fn finish(mut metrics: Metrics, meter: &BudgetMeter) -> Metrics {
     metrics.completion_tokens = meter.completion_tokens;
     metrics.compacted_results = meter.compacted_results;
     metrics.compacted_anchors = meter.compacted_anchors;
+    metrics.compacted_structural = meter.compacted_structural;
     metrics
 }
 

@@ -204,6 +204,19 @@ Legenda: ✅ feito neste chassi · ⏳ fase seguinte
     `chk.*` e a lista fechada de níveis (`ok`/`info`/`warn`/`fail`) — o CSS pinta por ela.
     **Teste: 1 em `contract_ui`. Total no workspace: 352 passed, 0 failed.**
 
+## F7.19 — Compactação ancorada no índice ✅
+
+15. **Âncora estrutural no stub** ✅ — o resumo da compactação (ADR-021) passou a dizer **o
+    que havia** na faixa lida: `estrutura: src/x.rs linhas 10-40/120 · function retry_after
+    (12-30), struct Caixa (32-40)`, com os símbolos que o índice conhece naquela faixa. A
+    releitura pós-compactação passa a pedir `read_file(path, offset, limit)` em vez de
+    reabrir o arquivo inteiro. `rex-core::structure` (tipos + `keys_of`), `rex-index::structure`
+    (consulta) e `rex-budget::summary::structural_line` (texto) — ligados por trait, então
+    `rex-budget` continua sem depender de `rex-index` (ADR-036).
+    Sem índice (ou arquivo criado no meio do turno), o stub fica como era: nada de linha
+    errada. Métrica nova `compacted_structural` no painel e no evento `Compacted`.
+    **Testes: 15 novos (5 + 2 + 5 unit + 3 e2e). Total no workspace: 367 passed, 0 failed.**
+
 ## Riscos e mitigação
 | Risco | Mitigação |
 |---|---|

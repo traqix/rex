@@ -13,6 +13,7 @@ pub mod index;
 pub mod planner;
 pub mod pyast;
 pub mod refs;
+pub mod structure;
 pub mod symbols;
 pub mod watch;
 
