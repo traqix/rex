@@ -21,7 +21,11 @@ pub const DIR: &str = ".rex/sessions";
 /// Formato do `Header`. Incrementar marca arquivos antigos como de outra geracao.
 pub const VERSION: u32 = 1;
 /// Teto de caracteres de um texto gravado (pedido / resposta).
-pub const MAX_TEXT: usize = 4_000;
+///
+/// Alto de proposito: o `.jsonl` e a fonte do transcript que a janela desenha
+/// (ADR-024), nao so da retomada. O resumo continua curto porque corta de novo
+/// em `resume_text` (200/300 chars por campo).
+pub const MAX_TEXT: usize = 100_000;
 /// Turnos anteriores que entram na retomada por padrao.
 pub const RESUME_TURNS: usize = 3;
 /// Orcamento de caracteres da retomada por padrao.
@@ -147,7 +151,7 @@ impl Session {
         append_line(
             &self.path,
             &Line::User {
-                text: clip(query, MAX_TEXT),
+                text: cap(query, MAX_TEXT),
             },
         )?;
         Ok(n)
@@ -185,7 +189,7 @@ impl Session {
         append_line(
             &self.path,
             &Line::Answer {
-                text: clip(answer, MAX_TEXT),
+                text: cap(answer, MAX_TEXT),
             },
         )?;
         append_line(
@@ -225,6 +229,30 @@ pub fn clip(s: &str, max: usize) -> String {
     }
     let head: String = clean.chars().take(max).collect();
     format!("{} [cortado em {max}]", head.trim_end())
+}
+
+/// Corta em `max` chars **preservando** quebras de linha e indentacao.
+///
+/// `clip` colapsa espacos porque serve ao resumo em uma linha; aqui o texto e o
+/// proprio conteudo do chat (markdown, blocos de codigo) — colapsar estragaria
+/// a resposta que a janela redesenha.
+pub fn cap(s: &str, max: usize) -> String {
+    let clean = s.trim_end();
+    if clean.chars().count() <= max {
+        return clean.to_string();
+    }
+    let head: String = clean.chars().take(max).collect();
+    format!("{}\n[cortado em {max}]", head.trim_end())
+}
+
+/// Id aceitavel para virar nome de arquivo: letras, digitos, `-` e `_`.
+///
+/// Recusa `..` e separadores — o id chega da janela e vira caminho em `path_of`.
+pub fn is_valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 /// Le e faz parse tolerante de um `.jsonl`: linha invalida e ignorada, nao quebra o resto.
@@ -383,6 +411,125 @@ fn render(ds: &[TurnDigest]) -> String {
         }
     }
     out.trim_end().to_string()
+}
+
+/// Uma chamada de ferramenta dentro de um turno (o que a thread mostra agrupado).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolStep {
+    pub round: u32,
+    pub name: String,
+    pub target: Option<String>,
+    pub chars: usize,
+    pub blocked: bool,
+    pub action: bool,
+}
+
+/// Um turno inteiro, do pedido a parada.
+///
+/// `stop` ausente = turno **aberto** (a janela fechou no meio): a thread desenha
+/// com `stopped = false` em vez de fingir que terminou.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Turn {
+    pub n: u32,
+    pub query: String,
+    pub answer: String,
+    pub tools: Vec<ToolStep>,
+    pub stop: Option<String>,
+    pub rounds: u32,
+    pub tokens: u64,
+}
+
+/// O que a janela precisa para redesenhar uma sessao inteira.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Transcript {
+    pub id: String,
+    /// Turnos em ordem cronologica (sempre `n` crescente).
+    pub turns: Vec<Turn>,
+    /// Total de linhas lidas do `.jsonl` (auditoria: quantas sobreviveram ao parse).
+    pub lines: usize,
+    /// Quantos turnos ficaram **sem** `Stop` (fecham a sessao em aberto).
+    pub open: usize,
+}
+
+/// Reconstroi os turnos de um arquivo de sessao, em ordem cronologica.
+///
+/// A leitura e **tolerante** (como todo o resto do formato): linha invalida ja foi
+/// descartada por `read`, e o que nao pertence a nenhum turno (o `Header`) e ignorado.
+/// Pedido/resposta ausentes viram string vazia — nunca erro.
+pub fn transcript(path: &Path, id: &str) -> Transcript {
+    let lines = read(path);
+    let total = lines.len();
+    let mut turns: Vec<Turn> = Vec::new();
+    let mut cur: Option<Turn> = None;
+    for line in lines {
+        match line {
+            Line::Turn { n } => {
+                if let Some(c) = cur.take() {
+                    turns.push(c);
+                }
+                cur = Some(Turn {
+                    n,
+                    query: String::new(),
+                    answer: String::new(),
+                    tools: Vec::new(),
+                    stop: None,
+                    rounds: 0,
+                    tokens: 0,
+                });
+            }
+            Line::User { text } => {
+                if let Some(c) = cur.as_mut() {
+                    c.query = text;
+                }
+            }
+            Line::Tool {
+                round,
+                name,
+                target,
+                chars,
+                blocked,
+                action,
+            } => {
+                if let Some(c) = cur.as_mut() {
+                    c.tools.push(ToolStep {
+                        round,
+                        name,
+                        target,
+                        chars,
+                        blocked,
+                        action,
+                    });
+                }
+            }
+            Line::Answer { text } => {
+                if let Some(c) = cur.as_mut() {
+                    c.answer = text;
+                }
+            }
+            Line::Stop {
+                reason,
+                rounds,
+                tokens,
+            } => {
+                if let Some(c) = cur.as_mut() {
+                    c.stop = Some(reason);
+                    c.rounds = rounds;
+                    c.tokens = tokens;
+                }
+            }
+            Line::Header { .. } => {}
+        }
+    }
+    if let Some(c) = cur.take() {
+        turns.push(c);
+    }
+    let open = turns.iter().filter(|t| t.stop.is_none()).count();
+    Transcript {
+        id: id.to_string(),
+        turns,
+        lines: total,
+        open,
+    }
 }
 
 /// Sessoes de um workspace, **mais recente primeiro** (o id comeca pelo tempo zerado).
@@ -611,6 +758,87 @@ mod tests {
         let c = clip(&longo, 4);
         assert!(c.starts_with("áááá"), "{c}");
         assert!(c.contains("[cortado em 4]"), "{c}");
+    }
+
+    #[test]
+    fn transcript_reconstroi_turnos_com_pedido_ferramentas_e_parada() {
+        let dir = temp_dir("transcript");
+        let mut s = Session::create(&dir, "ws", "m");
+        s.begin_turn("leia a.rs").unwrap();
+        s.tool(1, "read_file", Some("a.rs"), 120, false, false)
+            .unwrap();
+        s.tool(2, "write_file", Some("b.rs"), 80, false, true)
+            .unwrap();
+        s.end_turn("li e escrevi", "completed", 2, 900).unwrap();
+
+        let t = transcript(&s.path(), s.id());
+        assert_eq!(t.id, s.id());
+        assert_eq!(t.turns.len(), 1);
+        assert_eq!(t.open, 0);
+        let turn = &t.turns[0];
+        assert_eq!(turn.n, 1);
+        assert_eq!(turn.query, "leia a.rs");
+        assert_eq!(turn.answer, "li e escrevi");
+        assert_eq!(turn.stop.as_deref(), Some("completed"));
+        assert_eq!(turn.rounds, 2);
+        assert_eq!(turn.tokens, 900);
+        assert_eq!(turn.tools.len(), 2);
+        assert_eq!(turn.tools[1].name, "write_file");
+        assert_eq!(turn.tools[1].target.as_deref(), Some("b.rs"));
+        assert!(turn.tools[1].action);
+        // Header + Turn + User + 2 Tool + Answer + Stop = 7 linhas.
+        assert_eq!(t.lines, 7, "linhas={}", t.lines);
+    }
+
+    #[test]
+    fn transcript_mantem_varios_turnos_e_marca_o_aberto() {
+        let dir = temp_dir("transcript-multi");
+        let mut s = Session::create(&dir, "ws", "m");
+        s.begin_turn("um").unwrap();
+        s.end_turn("r1", "completed", 1, 10).unwrap();
+        s.begin_turn("dois").unwrap();
+        s.tool(1, "list_files", None, 5, false, false).unwrap();
+        // Segundo turno sem `Stop`: a janela fechou no meio.
+
+        let t = transcript(&s.path(), s.id());
+        assert_eq!(t.turns.len(), 2, "{:?}", t.turns);
+        assert_eq!(t.turns[0].n, 1);
+        assert_eq!(t.turns[1].n, 2);
+        assert_eq!(t.turns[1].query, "dois");
+        assert!(t.turns[1].stop.is_none(), "turno aberto");
+        assert_eq!(t.open, 1);
+    }
+
+    #[test]
+    fn transcript_de_sessao_inexistente_e_vazio_sem_panico() {
+        let dir = temp_dir("transcript-vazio");
+        let t = transcript(&Session::path_of(&dir, "nao-existe"), "nao-existe");
+        assert!(t.turns.is_empty());
+        assert_eq!(t.open, 0);
+        assert_eq!(t.lines, 0);
+        assert_eq!(t.id, "nao-existe");
+    }
+
+    #[test]
+    fn cap_preserva_quebras_de_linha_e_corta_em_fronteira_de_char() {
+        let texto = "linha 1\n  linha 2\n\n```rust\nfn a() {}\n```";
+        assert_eq!(cap(texto, 1_000), texto, "nao mexe no que cabe");
+        let c = cap(&"á".repeat(10), 4);
+        assert!(c.starts_with("áááá"), "{c}");
+        assert!(c.contains("[cortado em 4]"), "{c}");
+        // Diferente de `clip`: o espaco e a indentacao continuam la.
+        assert_eq!(cap("a   b\n c  ", 100), "a   b\n c");
+    }
+
+    #[test]
+    fn id_invalido_e_recusado() {
+        assert!(is_valid_id("1797605035400-1234"));
+        assert!(is_valid_id("sess_1"));
+        assert!(!is_valid_id(""));
+        assert!(!is_valid_id("../fora"));
+        assert!(!is_valid_id("a/b"));
+        assert!(!is_valid_id("a\\b"));
+        assert!(!is_valid_id("com espaco"));
     }
 
     #[test]

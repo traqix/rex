@@ -11,6 +11,6 @@ pub mod team;
 
 pub use approval::{ApprovalDesk, APPROVAL_TIMEOUT};
 pub use doctor::{diagnose, diagnose_service, diagnose_with, Check, Doctor, Level};
-pub use rex_session::SessionInfo;
+pub use rex_session::{SessionInfo, ToolStep, Transcript, Turn};
 pub use service::{IndexStatus, LlmSource, TurnReport, TurnService};
 pub use team::{AgentAnswer, RoleInfo, TeamReport};

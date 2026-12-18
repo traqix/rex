@@ -8,8 +8,8 @@ use std::sync::Arc;
 use rex_core::{LlmClient, RexConfig};
 use rex_llm::OpenRouterClient;
 use rex_service::{
-    diagnose_service, Doctor, IndexStatus, LlmSource, RoleInfo, SessionInfo, TeamReport, TurnReport,
-    TurnService,
+    diagnose_service, Doctor, IndexStatus, LlmSource, RoleInfo, SessionInfo, TeamReport, Transcript,
+    TurnReport, TurnService,
 };
 use tauri::{Emitter, State};
 
@@ -76,6 +76,18 @@ fn session_id(svc: State<'_, Arc<TurnService>>) -> Option<String> {
 #[tauri::command]
 fn new_session(id: Option<String>, svc: State<'_, Arc<TurnService>>) -> Option<String> {
     svc.new_session(id.as_deref())
+}
+
+/// Transcricao completa de uma sessao (ADR-024) para a thread continua da janela.
+///
+/// `id` ausente = sessao corrente. `None` = historico desligado, id invalido ou
+/// nenhuma sessao corrente: a janela cai na lista de sessoes em vez de quebrar.
+#[tauri::command]
+fn session_transcript(
+    id: Option<String>,
+    svc: State<'_, Arc<TurnService>>,
+) -> Option<Transcript> {
+    svc.transcript(id.as_deref())
 }
 
 /// Papeis disponiveis para o seletor de equipe (nome, papel, instrucao).
@@ -207,6 +219,7 @@ pub fn run() {
             doctor,
             sessions,
             session_id,
+            session_transcript,
             new_session,
             roster,
             cancel_turn,

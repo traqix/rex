@@ -127,6 +127,28 @@ impl TurnService {
         rex_session::list(&self.cfg.workspace)
     }
 
+    /// Transcricao completa de uma sessao para a thread da janela (ADR-024).
+    ///
+    /// `id` ausente = sessao corrente da janela. Devolve `None` quando o historico
+    /// esta desligado, quando o id nao e aceitavel como nome de arquivo (chega do
+    /// front e viraria caminho) ou quando ainda nao existe sessao corrente.
+    /// Sessao inexistente no disco devolve transcricao **vazia**, nao erro: a
+    /// janela abre em branco em vez de mostrar falha.
+    pub fn transcript(&self, id: Option<&str>) -> Option<rex_session::Transcript> {
+        if !self.cfg.sessions_enabled {
+            return None;
+        }
+        let id = match id {
+            Some(i) => i.to_string(),
+            None => self.session_id()?,
+        };
+        if !rex_session::is_valid_id(&id) {
+            return None;
+        }
+        let path = rex_session::Session::path_of(&self.cfg.workspace, &id);
+        Some(rex_session::transcript(&path, &id))
+    }
+
     /// Contexto das ferramentas com o gate de aprovacao ligado (ADR-025).
     /// Usado pelo turno simples e pela equipe: o gate vale para os dois.
     pub(crate) fn tool_context(&self) -> ToolContext {
