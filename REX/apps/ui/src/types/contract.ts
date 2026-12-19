@@ -105,6 +105,8 @@ export interface Metrics {
   pinned_results: number;
   // ADR-048 (F8.5): chars liberados porque o teto `context_budget` estourou.
   budget_freed_chars: number;
+  // ADR-053 (F8.10): pico de chars do prompt enviado ao modelo no turno.
+  context_chars_peak: number;
   // ADR-049 (F8.6): arquivos materializados inteiros no prompt por estarem em estudo.
   studied_files: number;
   studied_chars: number;

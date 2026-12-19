@@ -88,6 +88,12 @@ pub struct BudgetMeter {
     pub pinned_results: u32,
     /// Chars liberados porque o teto `context_budget` estourou (F8.5, ADR-048).
     pub budget_freed_chars: u64,
+    /// Pico de chars do prompt de fato enviado ao modelo (F8.5, ADR-048).
+    ///
+    /// E' a medida que faltava para responder "a compactacao esta funcionando?":
+    /// `compacted_results` diz quantas coisas sairam, nao **quao grande** ficou a
+    /// janela. Sem o pico nao havia como ver o orcamento estourar e voltar.
+    pub context_chars_peak: usize,
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     /// Tokens do prompt servidos do cache do provedor (ADR-044, F8.1).
@@ -175,6 +181,13 @@ impl BudgetMeter {
     pub fn count_arg_stubs(&mut self, calls: usize, chars: usize) {
         self.compacted_args += calls as u32;
         self.compacted_args_chars += chars as u64;
+    }
+
+    /// Registra o tamanho do prompt de uma volta, guardando o **pico** (F8.5).
+    pub fn count_context_chars(&mut self, chars: usize) {
+        if chars > self.context_chars_peak {
+            self.context_chars_peak = chars;
+        }
     }
 
     /// Resultados poupados por pin (F8.4) e chars liberados pelo teto (F8.5).

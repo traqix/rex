@@ -1624,3 +1624,67 @@ proximo passo e' um segundo breakpoint — com numero que justifique.
 **Metrica.** `Metrics.prompt_cache_hits` (ADR-044) + o par `hits / prompt_tokens` no
 card de metricas da janela.
 
+
+## ADR-053 (F8.10) — Memoria nivel 2 sai do papel: o turno fecha e deixa nota
+
+**Problema.** O ADR-051 entregou dois niveis de memoria, mas so' o nivel 1 (fatos do
+indice) estava ligado em producao. `rex_index::memory::append_note` — o gravador das
+notas de sessao — era chamado **exclusivamente por testes**: nenhum turno real escrevia
+em `.rex/memory.jsonl`. O bloco `=== NOTAS DE SESSOES ANTERIORES ===` existia no codigo
+e nunca tinha conteudo. Ou seja: o turno 2 continuava sem saber o que o turno 1 tentou,
+exatamente o buraco que o ADR-051 dizia ter fechado.
+
+**Decisao.** `Agent::run_turn` grava a nota no fechamento de **todo** turno que terminou
+com `Ok` (conclusao, teto, erro de modelo, cancelamento — todos viram `TurnOutcome`):
+
+- `Agent.touched` acumula os caminhos de disco que as chamadas do turno tocaram
+  (`touched_paths`, o mesmo mapa que o cache usa para a versao `(mtime, size)`), zerado
+  no inicio de cada turno;
+- a nota leva `at_ms`, `session`, `query` (clip 200), `files` (dedup, max 8) e `stop`;
+- falha de disco e' **ignorada**: memoria e' bonus, nunca correcao.
+
+**Invariante de isolamento (ADR-030).** As notas sao **escopadas por sessao**. Sessao
+nova le' apenas notas dela; fatos do projeto (nivel 1) continuam valendo para todas,
+porque descrevem o workspace, nao uma conversa. Foi a primeira tentativa de implementar
+sem o escopo que quebrou `sessao_nova_nao_herda_a_anterior`: o pedido da sessao antiga
+vazava para o prompt da nova. `memory::render_scoped(root, max_chars, session)` e' a
+porta unica; `render(root, chars)` equivale a `session = None` (todas as notas —
+diagnostico, testes, CLI sem sessao).
+
+**Metrica.** Nenhuma nova: o ganho e' `metrics.memory_chars` (ADR-051) crescendo com
+conteudo, e o prompt do turno seguinte citando o que o anterior fez.
+
+## ADR-054 (F8.11) — A busca lexical para de ler o disco no meio
+
+**Problema.** `rank::search_lines` (ADR-050) pontuava e limitava o numero de **arquivos**
+(`prefetch_lines`), mas nao limitava os **bytes** lidos. Um unico log de 50 MB que
+estivesse no indice custava 50 MB de `read_to_string` por pedido — mesmo que as linhas
+bem pontuadas ja' estivessem nas primeiras. Latencia e memoria crescendo com o tamanho
+do arquivo, nao com a qualidade do resultado.
+
+**Decisao.** `MAX_SCAN_BYTES = 4 MiB`: o laco para de ler arquivos ao cruzar o teto. O
+corte e' checado **antes** de cada leitura (nao no meio: ler e truncar continuaria
+pagando o custo que se quer evitar), e o ranking do que ja' foi lido continua valendo —
+nunca se perde o resultado parcial. `search_lines` chama
+`search_lines_capped(.., MAX_SCAN_BYTES)`; a variante com teto explicito existe para o
+teste poder cortar com 1 byte.
+
+**Invariante.** Projeto pequeno (todo o codigo somado < 4 MiB) le' exatamente o que lia
+antes: o teto so' entra em cena quando ha' arquivo grande o bastante para doer.
+
+## ADR-055 (F8.12) — `context_chars_peak`: medir a janela que foi enviada
+
+**Problema.** Os contadores de compactacao (ADR-021/045/047/048) dizem **quantas coisas
+sairam** (`compacted_results`, `compacted_args_chars`, `budget_freed_chars`), nao **quao
+grande ficou a janela**. Sem esse numero nao da' para responder a pergunta que importa:
+"a compactacao esta funcionando?". Um turno podia reportar 12 resultados estigados e
+`context_budget` respeitado, e ainda assim mandar 200 KB para o modelo.
+
+**Decisao.** `BudgetMeter::count_context_chars(chars)` guarda o **maior** valor visto no
+turno (`context_chars_peak`), medido em `history_chars(&messages)` imediatamente antes de
+cada chamada ao modelo — o prompt que de fato e' enviado, depois da compactacao. O pico
+(nao a media nem o ultimo) e' o numero certo porque e' o que estoura a janela do
+provedor e o que define o custo de entrada.
+
+**Metrica.** `Metrics.context_chars_peak` no card da janela (3 locales + `contract.ts`),
+com paridade garantida pelo `contract_ui`.

@@ -351,12 +351,39 @@ pub fn write_facts(root: &Path, facts: &Facts) -> std::io::Result<()> {
 /// Le do disco — nao regenera. Quem regenera e' [`refresh`], chamado pelo turno quando
 /// a geracao do indice muda.
 pub fn render(root: &Path, max_chars: usize) -> String {
+    render_scoped(root, max_chars, None)
+}
+
+/// Mesmo bloco, mas com as notas **restritas a uma sessao** (ADR-030).
+///
+/// Os dois niveis de memoria tem escopos diferentes, de proposito:
+/// - **fatos** do projeto sao do workspace — valem para qualquer sessao (e' o que
+///   sobrevive ao processo, ADR-051);
+/// - **notas** sao de sessao: o que foi tentado no turno anterior daquela conversa.
+///   Misturar notas de outra sessao faria a sessao nova "lembrar" de um pedido que
+///   nunca fez — exatamente o que o ADR-030 proibe (sessao nova comeca limpa).
+///
+/// `session = None` devolve todas as notas (comportamento de [`render`], usado por
+/// quem quer o texto completo: diagnostico, testes e a CLI sem sessao).
+pub fn render_scoped(root: &Path, max_chars: usize, session: Option<&str>) -> String {
     let mut out = String::new();
     if let Ok(facts) = std::fs::read_to_string(facts_path(root)) {
         out.push_str(facts.trim_end());
         out.push('\n');
     }
-    let notes = read_notes(root);
+    let notes: Vec<Note> = match session {
+        Some(id) if !id.is_empty() => read_notes(root)
+            .into_iter()
+            .filter(|n| n.session == id)
+            .collect(),
+        // Sem sessao: turno avulso (CLI sem historico). So' notas tambem sem sessao,
+        // para nao vazar conversa de sessao para um turno que nao e' dela.
+        Some(_) => read_notes(root)
+            .into_iter()
+            .filter(|n| n.session.is_empty())
+            .collect(),
+        None => read_notes(root),
+    };
     if !notes.is_empty() {
         out.push_str("\n=== NOTAS DE SESSOES ANTERIORES ===\n");
         let start = notes.len().saturating_sub(RECENT_NOTES);
@@ -531,6 +558,49 @@ mod tests {
         assert!(refresh(&dir, &index, &graph, 1), "1a vez grava");
         assert!(!refresh(&dir, &index, &graph, 1), "mesma geracao nao regrava");
         assert!(refresh(&dir, &index, &graph, 2), "geracao nova regrava");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ADR-053 (F8.10): as notas sao da sessao que as produziu. Sessao nova le os
+    /// FATOS do projeto (valem para qualquer sessao) mas nao herda o pedido da anterior
+    /// — e' o que o ADR-030 exige: "sessao nova comeca limpa".
+    #[test]
+    fn notas_sao_escopadas_por_sessao() {
+        let dir = ws("escopo");
+        write_facts(
+            &dir,
+            &Facts {
+                files: 3,
+                symbols: 9,
+                ..Facts::default()
+            },
+        )
+        .unwrap();
+        for (s, q) in [("s-antiga", "pedido da sessao antiga"), ("s-nova", "pedido novo")] {
+            append_note(
+                &dir,
+                &Note {
+                    at_ms: 1_700_000_000_000,
+                    session: s.to_string(),
+                    query: q.to_string(),
+                    files: Vec::new(),
+                    stop: "completed".into(),
+                },
+            )
+            .unwrap();
+        }
+
+        let nova = render_scoped(&dir, 0, Some("s-nova"));
+        assert!(nova.contains("MEMORIA DO PROJETO"), "fatos sempre entram: {nova}");
+        assert!(nova.contains("pedido novo"), "{nova}");
+        assert!(
+            !nova.contains("pedido da sessao antiga"),
+            "nota de outra sessao nao vaza (ADR-030): {nova}"
+        );
+
+        // Sem sessao (None) o render devolve tudo: e' o texto de diagnostico/testes.
+        let todas = render(&dir, 0);
+        assert!(todas.contains("pedido da sessao antiga"), "{todas}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

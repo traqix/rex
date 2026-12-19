@@ -940,6 +940,7 @@ function MetricsView({ rex }: { rex: ReturnType<typeof useRex> }) {
               value={compact(m.prompt_cache_hits)}
               tone={m.prompt_cache_hits ? "ok" : undefined}
             />
+            <Stat label={t("app.metrics.contextPeak")} value={compact(m.context_chars_peak)} />
           </div>
 
           <div className="ds__grid-2">

@@ -49,6 +49,8 @@ pub struct Metrics {
     pub pinned_results: u32,
     /// Chars liberados porque o teto context_budget estourou (F8.5, ADR-048).
     pub budget_freed_chars: u64,
+    /// Pico de chars do prompt enviado ao modelo no turno (F8.5, ADR-048).
+    pub context_chars_peak: usize,
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     /// Tokens de prompt servidos do cache do provedor (ADR-044, F8.1).
@@ -113,6 +115,9 @@ pub struct Agent {
     /// Cache de ferramenta que **atravessa turnos** (F8.2, ADR-046): o turno 2 relê
     /// o mesmo `Cargo.toml` do turno 1 sem voltar ao disco.
     pub cache: ToolCache,
+    /// Arquivos tocados neste turno (F8.8, ADR-051). Alimenta a nota de sessao que
+    /// o turno seguinte le como memoria. Zerado no inicio de cada turno.
+    pub touched: Vec<String>,
 }
 
 /// Quantas mensagens (user/assistant) da memoria do agente sobrevivem entre turnos.
@@ -131,6 +136,7 @@ impl Agent {
             history: Vec::new(),
             extra_prompt: String::new(),
             cache: ToolCache::new(),
+            touched: Vec::new(),
         }
     }
 
@@ -214,6 +220,9 @@ impl Agent {
     /// aconteca em **toda** saida — conclusao, teto, erro do modelo ou cancelamento.
     /// Falha de escrita no `.jsonl` e ignorada: historico e auditoria, nunca correcao.
     pub fn run_turn(&mut self, query: &str) -> RexResult<TurnOutcome> {
+        // F8.8 (ADR-051): a nota de sessao descreve SO' este turno. Sem zerar, um
+        // agente reutilizado (equipe, ADR-027) arrastaria os arquivos do turno anterior.
+        self.touched.clear();
         if let Some(s) = &mut self.session {
             let _ = s.begin_turn(query);
         }
@@ -226,8 +235,42 @@ impl Agent {
         // participante de uma equipe continua de onde parou na rodada seguinte.
         if let Ok(o) = &outcome {
             self.remember(query, &o.answer);
+            // Memoria nivel 2 (F8.8, ADR-051): o turno fechado deixa uma nota no
+            // `.rex/memory.jsonl` — o que foi pedido e como terminou. Sem isto a
+            // nota so' existia nos testes: `append_note` era codigo morto em producao
+            // e o turno seguinte recomecava sem saber o que o anterior tentou.
+            self.note_turn(query, o);
         }
         outcome
+    }
+
+    /// Grava a nota do turno na memoria do projeto (F8.8, ADR-051).
+    ///
+    /// Nivel 2 da memoria: uma linha JSON no `.rex/memory.jsonl` com o pedido, os
+    /// arquivos tocados e o motivo de parada. O turno seguinte — de qualquer sessao —
+    /// le isso em `=== NOTAS DE SESSOES ANTERIORES ===` e sabe o que ja foi tentado.
+    ///
+    /// Falha de disco **nunca** derruba o turno: memoria e' bonus, nao correcao.
+    fn note_turn(&self, query: &str, outcome: &TurnOutcome) {
+        let at_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let mut files = self.touched.clone();
+        files.dedup();
+        files.truncate(8);
+        let note = rex_index::memory::Note {
+            at_ms,
+            session: self
+                .session
+                .as_ref()
+                .map(|s| s.id().to_string())
+                .unwrap_or_default(),
+            query: rex_index::memory::clip(query, 200),
+            files,
+            stop: outcome.stop.as_str().to_string(),
+        };
+        let _ = rex_index::memory::append_note(&self.cfg.workspace, &note);
     }
 
     /// Guarda o par user/assistant e corta em `HISTORY_LIMIT` mensagens.
@@ -297,7 +340,15 @@ impl Agent {
         // estavel para o mais volatil:
         //   regras fixas -> memoria do projeto -> resumo da sessao -> antecipacao.
         {
-            let got = mem::render(&self.cfg.workspace, self.cfg.memory_chars);
+            // Escopo (ADR-030): fatos do projeto valem para qualquer sessao; as
+            // NOTAS sao da sessao corrente — sessao nova comeca limpa, sem herdar
+            // o pedido da anterior. Turno avulso (sem sessao) le' so' notas avulsas.
+            let sess_id = self.session.as_ref().map(|s| s.id().to_string());
+            let got = mem::render_scoped(
+                &self.cfg.workspace,
+                self.cfg.memory_chars,
+                sess_id.as_deref(),
+            );
             if !got.is_empty() {
                 metrics.memory_chars = got.chars().count();
                 system.push_str("\n\n");
@@ -441,6 +492,11 @@ impl Agent {
             }
 
             // 4) chamada ao modelo
+            //
+            // F8.5 (ADR-048): mede o prompt que **de fato** vai ser enviado. E' a
+            // unica forma de responder "a compactacao esta funcionando?": os contadores
+            // de compactacao dizem quantas coisas sairam, nao quao grande ficou a janela.
+            meter.count_context_chars(rex_budget::compaction::history_chars(&messages));
             let req = LlmRequest {
                 messages: messages.clone(),
                 tools: self.tool_specs(),
@@ -493,6 +549,9 @@ impl Agent {
                     args_chars: call.args.to_string().len(),
                 });
                 let out = self.run_cached(call, &cov, cache, &mut metrics);
+                // Memoria nivel 2 (F8.8, ADR-051): o que o turno tocou vai para a
+                // nota de sessao. So caminhos de disco -- `web_fetch` nao e' arquivo.
+                self.touched.extend(touched_paths(&call.name, &call.args));
                 if let Some(s) = &self.session {
                     // Auditoria (ADR-024): a chamada e o arquivo-alvo vao para o .jsonl.
                     let target = call.args.get("path").and_then(|v| v.as_str());
@@ -723,10 +782,9 @@ fn finish(mut metrics: Metrics, meter: &BudgetMeter) -> Metrics {
     metrics.compacted_args_chars = meter.compacted_args_chars;
     metrics.pinned_results = meter.pinned_results;
     metrics.budget_freed_chars = meter.budget_freed_chars;
+    metrics.context_chars_peak = meter.context_chars_peak;
     metrics
 }
-
-/// Tokens de prompt servidos do cache do provedor neste turno (ADR-044).
 
 /// Helper publico para registrar grants vivos (usado por testes e pelo `rex-cli`).
 pub fn grant_records(grants: &[rex_core::Grant]) -> Vec<GrantRecord> {

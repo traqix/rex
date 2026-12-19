@@ -283,6 +283,7 @@ export const ptBR = {
       studied: "estudados",
       pinned: "pinados",
       promptCache: "Cache do prompt",
+      contextPeak: "Pico do contexto",
     },
     index: {
       title: "Workspace",

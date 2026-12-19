@@ -284,6 +284,7 @@ export const enUS = {
       studied: "studied",
       pinned: "pinned",
       promptCache: "Prompt cache",
+      contextPeak: "Context peak",
     },
     index: {
       title: "Workspace",

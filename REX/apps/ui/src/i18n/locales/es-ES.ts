@@ -283,6 +283,7 @@ export const esES = {
       studied: "estudiados",
       pinned: "fijados",
       promptCache: "Caché del prompt",
+      contextPeak: "Pico del contexto",
     },
     index: {
       title: "Workspace",

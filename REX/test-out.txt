@@ -1,0 +1,1242 @@
+﻿cargo :   
+ 
+Compiling 
+rex-agent 
+v0.1.0 (C:
+\Users\Vai
+o\Download
+s\MINI-HAR
+NESS\REX\c
+rates\rex-
+agent)
+No 
+linha:1 ca
+ractere:9
++ cd REX; 
+cargo 
+test --wor
+kspace 
+2>&1 | 
+Out-File 
+-Encoding 
+utf8 
+test-ou 
+...
++         
+~~~~~~~~~~
+~~~~~~~~~~
+~~~~~~~
+    + Cat 
+   egory  
+  Info    
+          
+    :     
+NotS    
+pecif    
+ied:     
+(   C    
+ompil    
+ing r    
+e...a    
+tes\r    
+ex-ag    
+ent):    
+Strin    
+g) []    
+, Rem    
+oteEx    
+cepti    
+on
+    + Ful 
+   lyQua  
+  lifie   
+ dErro    
+rId :     
+Nati    
+veCom    
+mandE    
+rror
+ 
+   
+Compiling 
+rex-team 
+v0.1.0 (C:
+\Users\Vai
+o\Download
+s\MINI-HAR
+NESS\REX\c
+rates\rex-
+team)
+   
+Compiling 
+rex-servic
+e v0.1.0 (
+C:\Users\V
+aio\Downlo
+ads\MINI-H
+ARNESS\REX
+\crates\re
+x-service)
+   
+Compiling 
+rex-cli 
+v0.1.0 (C:
+\Users\Vai
+o\Download
+s\MINI-HAR
+NESS\REX\c
+rates\rex-
+cli)
+    
+Finished 
+`test` 
+profile [u
+noptimized
+ + debugin
+fo] 
+target(s) 
+in 1m 10s
+     
+Running 
+unittests 
+src\lib.rs
+ (target\d
+ebug\deps\
+rex_agent-
+59d890c80a
+953e43.exe
+)
+
+running 36 tests
+test actionplan::tests::intencao_por_palavra_inteira ... ok
+test reread::tests::batch_sem_releitura_estigada_volta_intacto ... ok
+test prompt::tests::prompt_lista_ferramentas_e_regra_de_internet ... ok
+test reread::tests::faixa_diferente_nao_e_releitura ... ok
+test reread::tests::dependencia_transitiva_de_escrita_barra_a_ampliacao ... ok
+test reread::tests::ferramenta_sem_faixa_de_linhas_nunca_casa ... ok
+test reread::tests::faixa_que_ja_cabe_no_simbolo_nao_volta_ampliada ... ok
+test reread::tests::item_que_depende_de_leitura_e_ampliado ... ok
+test reread::tests::item_do_batch_com_dependencia_nao_e_reescrito ... ok
+test reread::tests::read_file_dentro_do_batch_e_ampliado ... ok
+test reread::tests::read_files_dentro_do_batch_tambem_e_ampliado ... ok
+test reread::tests::read_files_estigado_e_ampliado_por_entrada ... ok
+test reread::tests::read_files_sem_releitura_estigada_volta_intacto ... ok
+test reread::tests::releitura_da_mesma_faixa_e_reconhecida_mesmo_com_chaves_trocadas ... ok
+test reread::tests::releitura_de_topo_vem_com_a_faixa_ampliada ... ok
+test reread::tests::resultado_vivo_nao_e_releitura_de_estigado ... ok
+test study::tests::arquivo_ja_materializado_nao_volta_para_a_fila ... ok
+test study::tests::bloco_tem_o_mesmo_formato_da_antecipacao ... ok
+test study::tests::duas_leituras_com_um_quarto_do_arquivo_materializam ... ok
+test study::tests::duas_leituras_de_poucas_linhas_nao_materializam ... ok
+test study::tests::leitura_com_linhas_novas_fecha_o_limiar ... ok
+test study::tests::leitura_que_nao_e_de_arquivo_e_ignorada ... ok
+test study::tests::orcamento_limita_a_materializacao ... ok
+test study::tests::reler_a_mesma_faixa_nao_materializa ... ok
+test study::tests::subfaixas_sobrepostas_nao_contam_duas_vezes ... ok
+test study::tests::uma_leitura_nao_basta ... ok
+test actionplan::tests::url_nao_e_confundida_com_alvo ... ok
+test actionplan::tests::pedido_so_de_leitura_nao_gera_plano_de_acao ... ok
+test actionplan::tests::editar_arquivo_inexistente_cai_para_write_file ... ok
+test actionplan::tests::criar_arquivo_novo_vira_write_file ... ok
+test actionplan::tests::editar_arquivo_existente_vira_edit_file_e_avisa_que_ja_tem_o_conteudo ... ok
+test anticipate::tests::arquivo_citado_entra_inteiro_e_gera_grant ... ok
+test anticipate::tests::plano_do_indice_vem_junto ... ok
+test anticipate::tests::web_desligado_nao_gera_bloco ... ok
+test actionplan::tests::comando_de_teste_vem_do_projeto ... ok
+test actionplan::tests::marcadores_de_build_de_go_e_java_viram_comando_de_teste ... ok
+
+test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     
+Running 
+unittests 
+src\lib.rs
+ (target\d
+ebug\deps\
+rex_budget
+-944ed7f3c
+5f55ea4.ex
+e)
+
+running 38 tests
+test compaction::tests::current_round_start_aponta_a_ultima_assistant ... ok
+test compaction::tests::abaixo_do_gatilho_nao_compacta ... ok
+test compaction::tests::orcamento_folgado_nao_compacta ... ok
+test compaction::tests::orcamento_estourado_compacta_antes_do_limite_de_quantidade ... ok
+test compaction::tests::argumento_pequeno_nao_e_tocado ... ok
+test compaction::tests::resultado_compactado_avisa_que_existiu ... ok
+test compaction::tests::acima_do_gatilho_sobra_keep_full ... ok
+test compaction::tests::pin_nao_aumenta_a_janela ... ok
+test compaction::tests::arquivo_em_estudo_sobrevive_a_compactacao ... ok
+test compaction::tests::ferramenta_de_leitura_nunca_tem_argumento_estigado ... ok
+test compaction::tests::sem_protecao_o_argumento_da_volta_corrente_e_estigado ... ok
+test meter::tests::estagnacao_dispara_apos_10_voltas_sem_novidade ... ok
+test meter::tests::teto_total_dispara_na_volta_31 ... ok
+test compaction::tests::stub_herda_nome_e_argumentos_da_chamada ... ok
+test meter::tests::tokens_cacheados_somam_e_nunca_passam_do_prompt ... ok
+test meter::tests::uma_escrita_zera_a_maratona ... ok
+test summary::tests::ancora_de_busca_arquivo_linha ... ok
+test summary::tests::ancora_de_erro_de_compilador ... ok
+test summary::tests::arquivo_desconhecido_ou_faixa_alem_do_fim_nao_gera_linha ... ok
+test compaction::tests::argumento_enorme_vira_marcador_e_conta_o_que_liberou ... ok
+test summary::tests::codigo_fonte_sem_erro_nao_vira_ancora_e_a_primeira_linha_fica ... ok
+test summary::tests::estrutura_lista_os_simbolos_da_faixa_lida ... ok
+test summary::tests::estrutura_mostra_o_papel_do_simbolo ... ok
+test summary::tests::estrutura_nomeia_o_papel_quando_sao_poucos ... ok
+test summary::tests::estrutura_respeita_o_teto_e_conta_o_resto ... ok
+test summary::tests::faixa_sem_limite_superior_vai_ate_o_fim_do_arquivo ... ok
+test summary::tests::horario_de_log_nao_e_ancora ... ok
+test compaction::tests::volta_em_curso_fica_inteira ... ok
+test summary::tests::limite_de_ancoras_e_respeitado ... ok
+test summary::tests::nome_com_contagem_dessincronizada_cai_no_numero ... ok
+test summary::tests::nome_longo_ainda_cabe_no_teto_da_linha ... ok
+test summary::tests::papel_so_com_um_lado_aparece ... ok
+test summary::tests::releitura_exige_mesma_ferramenta_e_mesmos_argumentos ... ok
+test summary::tests::releitura_sem_limit_superior_vai_ate_o_fim ... ok
+test summary::tests::resumo_da_chamada_e_canonico_e_curto ... ok
+test summary::tests::stub_carrega_digest_e_ancoras ... ok
+test summary::tests::stub_sem_ancora_diz_que_nao_ha ... ok
+test summary::tests::stub_traz_estrutura_antes_das_ancoras ... ok
+
+test result: ok. 38 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     
+Running 
+unittests 
+src\main.r
+s (target\
+debug\deps
+\rex-db644
+84f817548e
+3.exe)
+
+running 4 tests
+test tests::ajuda_traz_versao_e_todos_os_subcomandos ... ok
+test tests::versao_traz_versao_do_crate_e_plataforma ... ok
+test tests::versao_e_help_saem_com_zero ... ok
+test tests::roles_da_cli_sao_lidos_como_lista ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     
+Running te
+sts\versio
+n_contract
+.rs (targe
+t\debug\de
+ps\version
+_contract-
+00d7fad29a
+d9e7a2.exe
+)
+
+running 6 tests
+test versao_da_cli_bate_com_o_workspace ... ok
+test script_de_empacotamento_existe_e_nao_reinventa_o_build ... ok
+test config_por_plataforma_e_json_valido ... ok
+test icones_declarados_no_bundle_existem ... ok
+test versao_do_app_tauri_bate_com_o_workspace ... ok
+test metadados_do_instalador_estao_preenchidos ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+     
+Running 
+unittests 
+src\lib.rs
+ (target\d
+ebug\deps\
+rex_core-d
+8e493d8b7c
+1df77.exe)
+
+running 42 tests
+test bus::tests::registro_repetido_e_nome_vazio_sao_recusados ... ok
+test bus::tests::asterisco_resolve_para_todos_menos_o_remetente ... ok
+test bus::tests::destinatario_desconhecido_e_erro_previsto ... ok
+test bus::tests::recem_chegado_com_start_after_nao_e_inundado ... ok
+test bus::tests::remetente_nao_registrado_e_mensagem_vazia_sao_recusados ... ok
+test bus::tests::sem_destinatario_e_todos ... ok
+test bus::tests::cursor_por_participante_ler_nao_rouba_do_colega ... ok
+test bus::tests::remetente_nao_recebe_a_propria_mensagem_coletiva ... ok
+test bus::tests::tipo_desconhecido_cai_em_note ... ok
+test bus::tests::canal_serializa_e_volta_com_cursores ... ok
+test bus::tests::transcript_mostra_remetente_destinatarios_e_tipo ... ok
+test bus::tests::bus_compartilhado_envia_e_le_entre_threads ... ok
+test config::tests::teto_de_voltas_vem_ligado_e_zero_desliga ... ok
+test config::tests::trigger_de_compactacao_e_keep_mais_folga ... ok
+test config::tests::web_e_privados_bloqueados_por_padrao ... ok
+test dotenv::tests::env_first_pega_o_primeiro_preenchido ... ok
+test dotenv::tests::parse_aceita_aspas_e_export ... ok
+test dotenv::tests::parse_aceita_valor_com_igual_dentro ... ok
+test dotenv::tests::parse_ignora_linha_sem_igual_e_chave_invalida ... ok
+test dotenv::tests::parse_le_pares_e_ignora_comentarios ... ok
+test dotenv::tests::parse_tolera_crlf_bom_e_valor_com_cerquilha ... ok
+test keys::tests::file_key_normaliza_barras_e_caixa ... ok
+test keys::tests::url_perde_fragmento_e_porta_implicita ... ok
+test structure::tests::arquivo_inteiro_nao_tem_limite_superior ... ok
+test keys::tests::web_key_prefixa ... ok
+test structure::tests::caminho_e_normalizado ... ok
+test structure::tests::entrada_de_read_files_herda_so_o_que_nao_declarou ... ok
+test structure::tests::entrada_invalida_de_read_files_e_ignorada ... ok
+test structure::tests::entrada_string_vira_objeto_ao_ganhar_faixa_propria ... ok
+test structure::tests::faixa_de_leitura_usa_offset_e_limit ... ok
+test structure::tests::entrada_objeto_ganha_offset_e_limit_proprios ... ok
+test structure::tests::faixa_vai_e_volta_em_vetor_de_u32 ... ok
+test structure::tests::outras_ferramentas_nao_tem_faixa ... ok
+test structure::tests::read_files_aceita_faixa_propria_por_arquivo ... ok
+test structure::tests::read_files_gera_uma_chave_por_arquivo ... ok
+test structure::tests::read_keys_indexed_guarda_a_posicao_no_array ... ok
+test structure::tests::role_text_cai_na_contagem_quando_lista_falta_ou_sobra ... ok
+test structure::tests::role_text_usa_nomes_quando_sao_poucos ... ok
+test text::tests::cabeca_e_cauda_de_linhas ... ok
+test text::tests::hash_e_estavel_e_tem_16_hex ... ok
+test text::tests::truncamento_respeita_fronteira_utf8 ... ok
+test dotenv::tests::load_for_encontra_o_env_subindo_ancestrais ... ok
+
+test result: ok. 42 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.55s
+
+     
+Running te
+sts\env_co
+ntract.rs 
+(target\de
+bug\deps\e
+nv_contrac
+t-dc4bb0d0
+9cf610e7.e
+xe)
+
+running 4 tests
+test ambiente_real_vence_o_dotenv ... ok
+test dotenv_e_encontrado_subindo_a_partir_do_workspace ... ok
+test modelo_do_harness_python_e_aceito_como_alias ... ok
+test with_env_le_o_dotenv_do_workspace ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     
+Running 
+unittests 
+src\lib.rs
+ (target\d
+ebug\deps\
+rex_index-
+83b17079fe
+aaf1b7.exe
+)
+
+running 105 tests
+test ast::tests::refs_por_ast_devolve_none_quando_nao_compila ... ok
+test ast::tests::arquivo_que_nao_compila_cai_no_lexico ... ok
+test ast::tests::comentario_de_bloco_e_string_nao_viram_simbolo ... ok
+test ast::tests::doc_vem_do_atributo_e_a_linha_e_a_do_fn ... ok
+test ast::tests::cabecalho_de_impl_nao_e_simbolo ... ok
+test ast::tests::mod_inline_entra_no_indice ... ok
+test ast::tests::pega_itens_com_linha_e_fim_exatos ... ok
+test cache::tests::lookup_exige_mtime_e_tamanho ... ok
+test ast::tests::refs_por_ast_pegam_metodo_e_qualificado ... ok
+test ast::tests::refs_por_ast_ignoram_homonimo_em_variavel ... ok
+test ast::tests::refs_por_ast_marcam_chamada_e_acesso ... ok
+test cache::tests::cache_de_outra_raiz_e_descartado ... ok
+test gojava::tests::go_sintaxe_invalida_devolve_none ... ok
+test gojava::tests::go_refs_pegam_chamada_e_metodo_qualificado ... ok
+test gojava::tests::go_funcao_anonima_nao_entra_no_outline ... ok
+test gojava::tests::go_refs_nao_leem_comentario_nem_string ... ok
+test gojava::tests::go_funcao_metodo_e_type_com_linha_do_ast ... ok
+test gojava::tests::go_struct_vira_struct_e_interface_vira_trait ... ok
+test gojava::tests::go_comentario_e_string_nao_geram_simbolo ... ok
+test gojava::tests::java_anotacao_nao_desloca_a_linha ... ok
+test gojava::tests::java_doc_do_comentario_de_bloco ... ok
+test gojava::tests::java_classe_aninhada_entra_e_classe_local_nao ... ok
+test gojava::tests::java_classe_metodo_e_construtor_com_linha ... ok
+test gojava::tests::java_refs_nao_leem_comentario_nem_string ... ok
+test gojava::tests::kt_e_outra_linguagem_sem_gramatica_aqui ... ok
+test gojava::tests::java_interface_enum_e_record ... ok
+test gojava::tests::java_sintaxe_invalida_devolve_none ... ok
+test gojava::tests::java_refs_pegam_chamada_criacao_e_campo ... ok
+test ast::tests::extract_symbols_ex_marca_quem_teve_ast ... ok
+test jsast::tests::arrow_function_e_funcao_e_nao_const ... ok
+test handle::tests::cache_desligado_varre_sempre ... ok
+test jsast::tests::chamada_e_acesso_na_mesma_linha_nao_duplicam ... ok
+test jsast::tests::comentario_e_string_nao_geram_simbolo ... ok
+test jsast::tests::doc_comentario_do_export_vem_junto ... ok
+test handle::tests::vigia_escolhe_o_motor_nativo_quando_disponivel ... ok
+test index::tests::indexa_um_projeto_temporario ... ok
+test jsast::tests::funcao_classe_e_metodo_com_linha_do_ast ... ok
+test jsast::tests::funcao_aninhada_e_classe_anonima_nao_entram ... ok
+test cache::tests::grava_e_le_de_volta ... ok
+test jsast::tests::refs_nao_leem_comentario_nem_string_mas_leem_template ... ok
+test jsast::tests::refs_do_ast_pegam_chamada_qualificada_e_new ... ok
+test memory::tests::data_civil_do_instante_esta_correta ... ok
+test cache::tests::versao_antiga_e_descartada ... ok
+test jsast::tests::sintaxe_invalida_devolve_none ... ok
+test jsast::tests::typescript_interface_enum_e_tipo ... ok
+test jsast::tests::tsx_aceita_jsx_e_js_nao_aceita_ts ... ok
+test memory::tests::descobre_cargo_e_comando_de_teste ... ok
+test memory::tests::notas_sobrevivem_ao_processo ... ok
+test handle::tests::segundo_refresh_nao_reparseia_nada ... ok
+test memory::tests::notas_sao_escopadas_por_sessao ... ok
+test memory::tests::descobre_pacotes_em_subdiretorios ... ok
+test memory::tests::refresh_so_regenera_quando_a_geracao_muda ... ok
+test index::tests::segunda_varredura_reaproveita_o_cache ... ok
+test planner::tests::orcamento_e_respeitado ... ok
+test planner::tests::outline_do_arquivo_citado_aparece ... ok
+test pyast::tests::chamada_e_atributo_na_mesma_linha_nao_duplicam ... ok
+test planner::tests::termos_do_pedido_viram_busca_lexical ... ok
+test pyast::tests::docstring_de_varias_linhas_vira_uma ... ok
+test pyast::tests::decorador_nao_e_a_linha_do_simbolo ... ok
+test pyast::tests::funcao_aninhada_em_funcao_nao_entra_no_outline ... ok
+test pyast::tests::instanciar_classe_conta_como_chamada ... ok
+test pyast::tests::classe_metodo_async_e_funcao ... ok
+test pyast::tests::refs_do_ast_pegam_chamada_e_acesso_e_ignoram_declaracao ... ok
+test planner::tests::simbolo_certo_vem_primeiro_em_qualquer_ordem_de_indice ... ok
+test rank::tests::casamento_exato_vence_prefixo_e_contem ... ok
+test pyast::tests::refs_nao_leem_string_nem_comentario ... ok
+test rank::tests::fatias_somam_o_orcamento_e_o_lexical_e_a_maior ... ok
+test pyast::tests::sintaxe_invalida_devolve_none ... ok
+test refs::tests::chamada_e_acesso_qualificado_contam ... ok
+test rank::tests::busca_lexical_pontua_e_nao_para_na_primeira_linha ... ok
+test refs::tests::declaracao_nao_e_referencia ... ok
+test memory::tests::render_respeita_o_orcamento ... ok
+test rank::tests::skip_remove_o_que_ja_foi_entregue ... ok
+test rank::tests::busca_lexical_para_no_teto_de_bytes ... ok
+test rank::tests::simbolo_certo_vem_primeiro_e_a_ordem_do_indice_nao_importa ... ok
+test refs::tests::ciclo_nao_estoura ... ok
+test refs::tests::python_e_js_tambem_geram_referencias ... ok
+test refs::tests::pula_string_e_comentario ... ok
+test handle::tests::grafo_e_reaproveitado_e_refeito_quando_o_indice_muda ... ok
+test refs::tests::papel_cai_na_contagem_acima_do_teto ... ok
+test refs::tests::papel_do_simbolo_conta_chamadas_e_usos ... ok
+test rank::tests::idf_penaliza_termo_que_aparece_em_todo_arquivo ... ok
+test handle::tests::arquivo_novo_entra_e_apagado_sai ... ok
+test refs::tests::refs_atravessam_o_cache_em_disco ... ok
+test symbols::tests::arquivo_desconhecido_nao_e_fonte ... ok
+test symbols::tests::python_pega_funcao_classe_e_metodo ... ok
+test refs::tests::papel_em_nomes_quando_sao_poucos ... ok
+test planner::tests::bloco_lexical_tem_fatia_garantida ... ok
+test symbols::tests::rust_doc_comentario_vem_junto ... ok
+test symbols::tests::rust_pega_pub_fn_struct_enum_trait ... ok
+test refs::tests::retry_after_nao_casa_com_retry ... ok
+test watch::tests::is_ignored_respeita_as_pastas_do_indice ... ok
+test structure::tests::arquivo_fora_do_indice_nao_responde ... ok
+test refs::tests::impacto_transitivo_com_profundidade ... ok
+test watch::tests::auto_cai_para_polling_sem_raiz_valida ... ok
+test handle::tests::cache_em_disco_vale_entre_sessoes ... ok
+test structure::tests::papel_vem_do_grafo_e_fica_zero_sem_ele ... ok
+test refs::tests::uso_fora_de_simbolo_derruba_a_lista_de_chamadores ... ok
+test structure::tests::simbolos_que_intersectam_a_faixa ... ok
+test refs::tests::referencers_e_callees ... ok
+test handle::tests::vigia_atualiza_sozinho_e_para_no_drop ... ok
+test watch::tests::polling_ainda_atualiza_e_check_avisa ... ok
+test watch::tests::nativo_sobe_e_reindexa_arquivo_novo ... ok
+test watch::tests::nativo_ignora_pastas_fora_do_indice ... ok
+test watch::tests::burst_de_escritas_vira_uma_atualizacao ... ok
+
+test result: ok. 105 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.63s
+
+     
+Running 
+unittests 
+src\lib.rs
+ (target\d
+ebug\deps\
+rex_llm-e7
+1945d13359
+af7d.exe)
+
+running 7 tests
+test openrouter::tests::system_cacheavel_vira_bloco_com_cache_control ... ok
+test openrouter::tests::system_sem_pedido_continua_string_simples ... ok
+test openrouter::tests::parse_le_content_tool_calls_e_usage ... ok
+test openrouter::tests::sem_metrica_de_cache_e_zero_nao_erro ... ok
+test openrouter::tests::payload_leva_tools_e_tool_results ... ok
+test openrouter::tests::sem_api_key_erro_claro ... ok
+test openrouter::tests::parse_le_cached_tokens_dos_tres_dialetos ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     
+Running 
+unittests 
+src\lib.rs
+ (target\d
+ebug\deps\
+rex_readst
+ate-f8ef30
+0bbf9ede49
+.exe)
+
+running 4 tests
+test coverage::tests::cobertura_vem_dos_grants ... ok
+test coverage::tests::gate_bloqueia_so_o_que_esta_coberto ... ok
+test coverage::tests::faixas_mesclam_adjacentes ... ok
+test coverage::tests::documento_completo_bloqueia_qualquer_faixa ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     
+Running 
+unittests 
+src\lib.rs
+ (target\d
+ebug\deps\
+rex_servic
+e-94f70be6
+a14597e1.e
+xe)
+
+running 25 tests
+test doctor::tests::env_names_nao_estao_orfaos ... ok
+test approval::tests::resposta_para_pedido_desconhecido_e_ignorada ... ok
+test approval::tests::sem_janela_nega_na_hora_no_timeout_zero ... ok
+test doctor::tests::mascara_nao_vaza_a_chave_inteira ... ok
+test approval::tests::janela_nega_e_a_acao_nao_acontece ... ok
+test approval::tests::janela_permite_e_o_pedido_e_liberado ... ok
+test doctor::tests::workspace_inexistente_e_falha ... ok
+test doctor::tests::sem_chave_e_falha_com_dica ... ok
+test doctor::tests::render_alinha_cabecalho_e_dica ... ok
+test team::tests::roster_info_expoe_nome_e_papel_de_cada_participante ... ok
+test team::tests::roster_specs_filtra_pela_escolha_da_janela ... ok
+test team::tests::roster_specs_ignora_duplicata_e_preserva_a_ordem ... ok
+test team::tests::roster_specs_recusa_papel_desconhecido ... ok
+test team::tests::roster_specs_sem_escolha_usa_a_equipe_padrao ... ok
+test doctor::tests::sintaxe_quebrada_avisa_sem_falhar ... ok
+test doctor::tests::relata_ast_por_linguagem ... ok
+test doctor::tests::com_chave_fica_saudavel_e_mascarada ... ok
+test doctor::tests::grafo_zerado_e_informacao_e_nao_aviso ... ok
+test doctor::tests::grafo_relata_simbolos_usados ... ok
+test service::tests::index_status_le_o_workspace ... ok
+test service::tests::recusa_segundo_turno_enquanto_um_esta_rodando ... ok
+test approval::tests::prazo_estourado_nega_e_limpa_a_fila ... ok
+test service::tests::cancelar_encerra_o_turno_na_proxima_volta ... ok
+test service::tests::turno_emite_stream_de_eventos_e_volta_metricas ... ok
+test service::tests::spawn_turn_devolve_o_relatorio_em_outra_thread ... ok
+
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.26s
+
+     
+Running te
+sts\action
+_plan_e2e.
+rs (target
+\debug\dep
+s\action_p
+lan_e2e-9b
+d9f5fa894e
+1277.exe)
+
+running 3 tests
+test pedido_de_criar_arquivo_chega_ao_modelo_com_plano_de_acao_na_primeira_volta ... ok
+test pedido_de_editar_arquivo_existente_avisa_que_o_conteudo_ja_esta_no_contexto ... ok
+test pedido_so_de_leitura_nao_ganha_plano_de_acao ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     
+Running te
+sts\approv
+al_e2e.rs 
+(target\de
+bug\deps\a
+pproval_e2
+e-e4681629
+765b0c0b.e
+xe)
+
+running 7 tests
+test approval_off_desliga_o_gate_por_completo ... ok
+test cancelar_nega_pedidos_pendentes_em_vez_de_esperar_o_prazo ... ok
+test permitir_na_janela_deixa_o_comando_rodar ... ok
+test negar_impede_o_comando_e_informa_o_modelo ... ok
+test ninguem_responde_no_prazo_nega_e_informa_o_modelo ... ok
+test modo_always_pede_aprovacao_de_escrita_com_diff ... ok
+test write_e_edit_devolvem_o_diff_no_resultado_ao_modelo ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+
+     
+Running te
+sts\ast_e2
+e.rs (targ
+et\debug\d
+eps\ast_e2
+e-d4bf755a
+34fda08e.e
+xe)
+
+running 4 tests
+test outras_linguagens_continuam_lexicas ... ok
+test indice_le_rust_com_ast_e_nao_com_lexico ... ok
+test ast_e_marcado_atravessa_o_cache_em_disco ... ok
+test rust_invalido_cai_no_lexico_sem_perder_o_arquivo ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+     
+Running te
+sts\cache_
+between_tu
+rns_e2e.rs
+ (target\d
+ebug\deps\
+cache_betw
+een_turns_
+e2e-435db1
+696624da51
+.exe)
+
+running 4 tests
+test list_files_da_raiz_em_dois_turnos_e_cache_hit ... ok
+test read_file_do_mesmo_arquivo_em_dois_turnos_e_cache_hit ... ok
+test arquivo_alterado_no_meio_derruba_o_cache ... ok
+test escrita_no_turno_anterior_invalida_o_caminho_no_turno_seguinte ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+
+     
+Running te
+sts\compac
+tion_e2e.r
+s (target\
+debug\deps
+\compactio
+n_e2e-d43d
+57eeaa14e8
+62.exe)
+
+running 3 tests
+test o_prompt_que_vai_ao_modelo_tem_o_stub_e_nao_o_texto ... ok
+test stub_carrega_ancora_da_compilacao_e_o_resumo_da_chamada ... ok
+test rea_leitura_depois_de_compactar_volta_a_ser_permitida ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     
+Running te
+sts\contra
+ct_ui.rs (
+target\deb
+ug\deps\co
+ntract_ui-
+2bd84a2c67
+8504bd.exe
+)
+
+running 10 tests
+test motivos_de_parada_sao_snake_case_conhecidos ... ok
+test o_tipo_turn_event_cobre_exatamente_as_variantes_do_rust ... ok
+test relatorio_do_turno_bate_com_turn_report_do_contract ... ok
+test metricas_do_contract_de_existem_em_metrics ... ok
+test seletor_de_sessoes_bate_com_session_info_do_contract ... ok
+test relatorio_da_equipe_bate_com_team_report_do_contract ... ok
+test status_do_indice_bate_com_o_contract ... ok
+test seletor_de_papeis_bate_com_role_info_do_contract ... ok
+test transcript_e_turnos_batem_com_o_contract ... ok
+test doctor_e_checks_batem_com_o_contract ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     
+Running te
+sts\doctor
+_e2e.rs (t
+arget\debu
+g\deps\doc
+tor_e2e-f5
+c714b933d0
+91b1.exe)
+
+running 4 tests
+test relatorio_em_texto_traz_gravidade_e_dica ... ok
+test workspace_sem_fonte_avisa_sem_falhar ... ok
+test json_do_doctor_nao_vaza_a_chave ... ok
+test diagnostico_cobre_as_cinco_linguagens_com_ast ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     
+Running te
+sts\gojava
+_ast_e2e.r
+s (target\
+debug\deps
+\gojava_as
+t_e2e-c5ed
+363348755f
+ba.exe)
+
+running 5 tests
+test indice_le_java_com_ast_e_nao_com_lexico ... ok
+test indice_le_go_com_ast_e_nao_com_lexico ... ok
+test ast_de_go_e_java_atravessa_o_cache_em_disco ... ok
+test go_quebrado_cai_no_lexico_sem_perder_o_arquivo ... ok
+test referencias_do_go_saem_do_ast_e_alimentam_o_impacto ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     
+Running te
+sts\impact
+_e2e.rs (t
+arget\debu
+g\deps\imp
+act_e2e-8d
+922c25f0a4
+f899.exe)
+
+running 3 tests
+test impacto_entra_antes_da_primeira_volta_sem_gastar_chamada ... ok
+test indice_vivo_reflete_impacto_novo_depois_de_editar_com_vigia ... ok
+test pedido_que_nomeia_simbolo_chega_com_quem_o_usa ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     
+Running te
+sts\index_
+handle_e2e
+.rs (targe
+t\debug\de
+ps\index_h
+andle_e2e-
+c153cbaac4
+7324b8.exe
+)
+
+running 3 tests
+test metricas_do_indice_aparecem_no_relatorio_do_turno ... ok
+test segundo_turno_reaproveita_o_indice_e_so_reparseia_o_que_mudou ... ok
+test cache_em_disco_vale_entre_sessoes ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     
+Running te
+sts\js_ast
+_e2e.rs (t
+arget\debu
+g\deps\js_
+ast_e2e-5d
+551c5d0543
+33a1.exe)
+
+running 5 tests
+test typescript_ve_interface_tipo_e_enum ... ok
+test ast_do_js_atravessa_o_cache_em_disco ... ok
+test referencias_do_js_saem_do_ast_e_alimentam_o_impacto ... ok
+test js_quebrado_cai_no_lexico_sem_perder_o_arquivo ... ok
+test indice_le_js_com_ast_e_nao_com_lexico ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     
+Running te
+sts\persis
+tent_shell
+_e2e.rs (t
+arget\debu
+g\deps\per
+sistent_sh
+ell_e2e-f9
+bba8f97cc1
+5081.exe)
+
+running 4 tests
+test dois_comandos_no_mesmo_turno_usam_um_so_interpretador ... ok
+test variavel_de_ambiente_sobrevive_de_um_comando_ao_outro ... ok
+test cd_de_um_comando_nao_vaza_para_o_seguinte ... ok
+test comando_que_falha_nao_derruba_a_sessao_do_turno ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+     
+Running te
+sts\prompt
+_cache_e2e
+.rs (targe
+t\debug\de
+ps\prompt_
+cache_e2e-
+dc38a76131
+86c89e.exe
+)
+
+running 3 tests
+test provedor_sem_cache_reportado_zera_a_metrica ... ok
+test cache_maior_que_o_prompt_fica_limitado_ao_prompt ... ok
+test cache_do_provedor_soma_por_chamada_e_nao_se_mistura_com_o_prompt ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     
+Running te
+sts\read_f
+iles_range
+_e2e.rs (t
+arget\debu
+g\deps\rea
+d_files_ra
+nge_e2e-d5
+8c1d41068f
+9232.exe)
+
+running 2 tests
+test read_files_honra_a_faixa_de_cada_arquivo ... ok
+test stub_estrutural_concorda_com_a_faixa_por_arquivo ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     
+Running te
+sts\reread
+_batch_e2e
+.rs (targe
+t\debug\de
+ps\reread_
+batch_e2e-
+7ade27f532
+5eaaac.exe
+)
+
+running 5 tests
+test read_file_dentro_do_batch_vem_ampliado_ate_o_simbolo ... ok
+test item_que_espera_leitura_ainda_e_ampliado ... ok
+test faixa_que_ja_cabe_no_simbolo_nao_e_reescrita_no_batch ... ok
+test item_com_dependencia_no_batch_nao_e_ampliado ... ok
+test dependencia_transitiva_de_escrita_continua_barrando ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     
+Running te
+sts\reread
+_e2e.rs (t
+arget\debu
+g\deps\rer
+ead_e2e-05
+cea3634ca1
+143e.exe)
+
+running 4 tests
+test sem_indice_a_releitura_nao_e_ampliada ... ok
+test releitura_de_resultado_vivo_continua_sendo_bloqueada ... ok
+test faixa_que_ja_cabe_no_simbolo_nao_e_reescrita ... ok
+test releitura_de_faixa_estigada_vem_ampliada_ate_o_simbolo_inteiro ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     
+Running te
+sts\reread
+_read_file
+s_e2e.rs (
+target\deb
+ug\deps\re
+read_read_
+files_e2e-
+1fb4bbbb44
+d8e54c.exe
+)
+
+running 3 tests
+test read_files_com_limit_diferente_nao_e_releitura ... ok
+test read_files_estigado_vem_ampliado_por_entrada ... ok
+test duas_entradas_sao_ampliadas_cada_uma_na_sua_faixa ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     
+Running te
+sts\role_s
+tub_e2e.rs
+ (target\d
+ebug\deps\
+role_stub_
+e2e-9a7c3a
+4817fa885b
+.exe)
+
+running 3 tests
+test sem_indice_nao_ha_papel_nem_estrutura ... ok
+test simbolo_sem_uso_nao_ganha_parentese ... ok
+test stub_diz_o_papel_do_simbolo_no_grafo ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     
+Running te
+sts\sessio
+n_e2e.rs (
+target\deb
+ug\deps\se
+ssion_e2e-
+2a22051dd6
+f52c87.exe
+)
+
+running 4 tests
+test historico_desligado_nao_escreve_nada ... ok
+test cancelamento_tambem_fecha_o_turno_no_historico ... ok
+test sessao_nova_nao_herda_a_anterior ... ok
+test turno_grava_sessao_e_o_seguinte_recebe_a_retomada ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+     
+Running te
+sts\struct
+ural_stub_
+e2e.rs (ta
+rget\debug
+\deps\stru
+ctural_stu
+b_e2e-ca53
+561f176ac5
+7d.exe)
+
+running 3 tests
+test sem_indice_o_stub_nao_tem_estrutura ... ok
+test stub_traz_a_estrutura_do_indice_para_a_faixa_lida ... ok
+test arquivo_criado_no_meio_do_turno_nao_ganha_estrutura_errada ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     
+Running te
+sts\team_e
+2e.rs (tar
+get\debug\
+deps\team_
+e2e-270876
+78d4986f3f
+.exe)
+
+running 3 tests
+test so_quem_tem_mensagem_nao_lida_roda_na_rodada_seguinte ... ok
+test dev_escreve_o_revisor_le_o_arquivo_pela_mensagem_handoff ... ok
+test bate_teto_de_rodadas_quando_o_canal_nunca_fica_vazio ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     
+Running te
+sts\team_s
+ervice_e2e
+.rs (targe
+t\debug\de
+ps\team_se
+rvice_e2e-
+b61e905771
+c374e1.exe
+)
+
+running 5 tests
+test equipe_respeita_um_trabalho_por_vez ... ok
+test equipe_grava_a_sessao_de_cada_participante ... ok
+test eventos_da_equipe_chegam_com_o_nome_de_quem_falou ... ok
+test equipe_sem_conversa_termina_em_uma_rodada ... ok
+test run_team_emite_eventos_de_equipe_e_devolve_o_relatorio ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+
+     
+Running te
+sts\tool_c
+ache_e2e.r
+s (target\
+debug\deps
+\tool_cach
+e_e2e-14c2
+f36782d27b
+94.exe)
+
+running 7 tests
+test ferramenta_de_acao_nunca_e_cacheada ... ok
+test busca_repetida_sem_acao_no_meio_e_hit ... ok
+test escrita_invalida_o_cache ... ok
+test argumento_diferente_nao_e_cache_e_ainda_cai_no_gate ... ok
+test web_fetch_parcial_repetido_nao_baixa_duas_vezes ... ok
+test pagina_completa_repetida_vira_cache_hit_sem_rede ... ok
+test ordem_dos_argumentos_nao_muda_a_chave ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+
+     
+Running te
+sts\watch_
+e2e.rs (ta
+rget\debug
+\deps\watc
+h_e2e-42c8
+cc3f3177cc
+39.exe)
+
+running 3 tests
+test turno_seguinte_nao_paga_a_varredura_que_o_vigia_ja_fez ... ok
+test servico_sobe_vigia_nativo_e_o_indice_se_atualiza_sozinho ... ok
+test vigia_para_quando_o_ultimo_arc_cai ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.61s
+
+     
+Running 
+unittests 
+src\lib.rs
+ (target\d
+ebug\deps\
+rex_sessio
+n-a8537e4f
+3386827e.e
+xe)
+
+running 16 tests
+test tests::clip_colapsa_espacos_e_corta_em_fronteira_de_char ... ok
+test tests::id_invalido_e_recusado ... ok
+test tests::diretorio_de_sessao_fica_sob_dot_rex ... ok
+test tests::cap_preserva_quebras_de_linha_e_corta_em_fronteira_de_char ... ok
+test tests::id_ordena_por_tempo_e_difere ... ok
+test tests::transcript_de_sessao_inexistente_e_vazio_sem_panico ... ok
+test tests::turn_de_arquivo_antigo_sem_at_ms_le_como_zero ... ok
+test tests::escrita_em_caminho_invalido_devolve_erro_sem_panico ... ok
+test tests::sessao_grava_header_turno_ferramenta_e_parada ... ok
+test tests::sessao_sem_turno_fechado_nao_gera_retomada ... ok
+test tests::transcript_reconstroi_turnos_com_pedido_ferramentas_e_parada ... ok
+test tests::jsonl_corrompido_nao_quebra_a_leitura ... ok
+test tests::reabrir_a_sessao_continua_a_numeracao_dos_turnos ... ok
+test tests::transcript_mantem_varios_turnos_e_marca_o_aberto ... ok
+test tests::list_ordena_do_mais_recente_e_resume_o_ultimo_pedido ... ok
+test tests::retomada_traz_so_turnos_fechados_e_respeita_o_limite ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+
+     
+Running 
+unittests 
+src\lib.rs
+ (target\d
+ebug\deps\
+rex_team-1
+bee047ce61
+b0489.exe)
+
+running 7 tests
+test team::tests::equipe_vazia_e_nome_duplicado_sao_recusados ... ok
+test team::tests::tarefa_vazia_e_recusada_e_prompt_do_canal_lista_os_colegas ... ok
+test team::tests::metricas_somam_toda_a_equipe ... ok
+test team::tests::dois_agentes_conversam_e_a_equipe_fecha_no_silencio ... ok
+test team::tests::estagnacao_fecha_equipe_que_so_troca_recados ... ok
+test team::tests::teto_de_rodadas_fecha_a_equipe_e_diz_por_que ... ok
+test team::tests::teto_de_seguranca_vale_quando_nao_ha_max_rounds ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+     
+Running 
+unittests 
+src\lib.rs
+ (target\d
+ebug\deps\
+rex_tools-
+2a3fad7491
+7325b9.exe
+)
+
+running 62 tests
+test bus::tests::destinatario_desconhecido_vira_texto_e_nao_panico ... ok
+test bus::tests::ler_entrega_o_que_chegou_e_depois_diz_que_nao_ha_nada ... ok
+test bus::tests::envia_para_um_e_para_todos ... ok
+test batch::tests::ondas_por_dependencia ... ok
+test bus::tests::fora_de_uma_equipe_as_ferramentas_respondem_indisponivel ... ok
+test bus::tests::mandar_mensagem_nao_conta_como_acao ... ok
+test bus::tests::mensagem_gigante_e_recusada_com_instrucao ... ok
+test bus::tests::mensagem_vazia_e_recusada ... ok
+test bus::tests::tipo_handoff_aparece_no_resultado ... ok
+test cache::tests::bloqueado_e_acao_nao_entram_no_cache ... ok
+test bus::tests::to_ausente_vale_para_todos_e_texto_com_virgula_e_aceito ... ok
+test cache::tests::busca_de_escopo_largo_cai_quando_o_arquivo_muda ... ok
+test cache::tests::acao_invalida_so_o_caminho_tocado ... ok
+test cache::tests::cache_cheio_evicta_o_menos_recente_e_preserva_o_resto ... ok
+test cache::tests::chave_distingue_argumento_e_ferramenta ... ok
+test cache::tests::chave_e_canonica_independente_da_ordem_dos_argumentos ... ok
+test cache::tests::escrita_fora_do_escopo_preserva_a_busca ... ok
+test cache::tests::comando_invalida_disco_e_preserva_web ... ok
+test cache::tests::hit_nao_e_novidade_e_vem_marcado ... ok
+test cache::tests::max_chars_do_web_fetch_entra_na_chave ... ok
+test cache::tests::normaliza_barras_do_windows ... ok
+test cache::tests::so_ferramentas_puras_sao_cacheaveis ... ok
+test cache::tests::versao_do_arquivo_decide_hit_ou_miss ... ok
+test diff::tests::linha_somada_e_removida_contam_certo ... ok
+test diff::tests::hunks_distantes_ficam_separados ... ok
+test diff::tests::uma_linha_trocada_aparece_como_menos_e_mais ... ok
+test diff::tests::sem_mudanca_nao_gera_diff ... ok
+test gate::tests::aprovador_permite_libera ... ok
+test gate::tests::aprovador_nega_impede_a_acao ... ok
+test batch::tests::batch_aninhado_e_recusado ... ok
+test gate::tests::modo_always_pede_ate_escrita_inocente ... ok
+test gate::tests::destructivo_sem_aprovador_nao_executa_e_explica ... ok
+test gate::tests::modo_off_nunca_pede ... ok
+test guard::tests::comando_comum_e_seguro ... ok
+test guard::tests::desligar_a_maquina_e_destrutivo ... ok
+test guard::tests::fork_bomb_e_reconhecida ... ok
+test guard::tests::segmento_depois_de_separador_conta ... ok
+test guard::tests::git_que_reescreve_pede_aprovacao ... ok
+test guard::tests::rm_recursivo_e_destrutivo ... ok
+test guard::tests::remove_no_windows_e_destrutivo ... ok
+test guard::tests::string_com_comando_perigoso_nao_conta ... ok
+test batch::tests::id_desconhecido_vira_erro_e_nao_executa ... ok
+test guard::tests::tokens_mantem_separadores_e_removem_aspas ... ok
+test batch::tests::batch_vazio_falha_com_texto ... ok
+test batch::tests::ciclo_e_detectado_sem_executar ... ok
+test diff::tests::preview_corta_em_chars_e_avisa ... ok
+test specs::tests::specs_e_names_cobrem_as_mesmas_ferramentas ... ok
+test specs::tests::toda_spec_tem_parameters_objeto_e_required_existente ... ok
+test specs::tests::web_fetch_ensina_a_nao_usar_shell ... ok
+test spill::tests::abaixo_do_limite_nao_grava_nada ... ok
+test batch::tests::escrita_na_mesma_onda_fica_sequencial ... ok
+test spill::tests::acima_do_limite_grava_e_devolve_cabeca_cauda ... ok
+test batch::tests::dependente_espera_e_ve_o_que_a_anterior_escreveu ... ok
+test pshell::tests::reaproveita_o_mesmo_processo_entre_comandos ... ok
+test pshell::tests::comando_inexistente_nao_derruba_a_sessao ... ok
+test pshell::tests::estado_do_interpretador_sobrevive_entre_comandos ... ok
+test pshell::tests::respeita_o_cwd_de_cada_comando ... ok
+test tests::default_shell_roda_comando_de_verdade ... ok
+test pshell::tests::devolve_o_codigo_de_saida_do_comando ... ok
+test tests::desligar_na_config_usa_shell_por_processo ... ok
+test batch::tests::independentes_rodam_na_mesma_onda_em_paralelo ... ok
+test pshell::tests::timeout_mata_o_processo_e_o_proximo_comando_funciona ... ok
+
+test result: ok. 62 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.34s
+
+     
+Running 
+unittests 
+src\lib.rs
+ (target\d
+ebug\deps\
+rex_web-5a
+bf1ecc5a6f
+ea9e.exe)
+
+running 27 tests
+test blocks::tests::focus_prioriza_blocos_com_o_termo ... ok
+test blocks::tests::orcamento_enorme_entrega_tudo_sem_truncar ... ok
+test blocks::tests::formatacao_avisa_quando_trunca ... ok
+test charset::tests::meta_charset_e_usado_sem_header ... ok
+test charset::tests::iso8859_1_decodifica_acentos ... ok
+test extract::tests::entidades_sao_decodificadas ... ok
+test charset::tests::le_charset_do_content_type ... ok
+test blocks::tests::sem_focus_mantem_ordem_e_respeita_orcamento ... ok
+test charset::tests::utf8_com_bom_e_respeitado ... ok
+test extract::tests::moldura_sai_mas_os_links_ficam ... ok
+test blocks::tests::paragrafos_viram_blocos_numerados ... ok
+test extract::tests::imagens_trazem_o_alt ... ok
+test extract::tests::resolve_url_relativo_e_protocolo ... ok
+test plan::tests::deduplica_urls_e_respeita_o_limite ... ok
+test extract::tests::pre_e_lista_viram_markdown ... ok
+test extract::tests::script_style_e_comentario_nao_saem ... ok
+test plan::tests::extrai_url_do_pedido_sem_pontuacao ... ok
+test extract::tests::titulo_e_texto_principal ... ok
+test plan::tests::falha_de_rede_vira_uma_linha ... ok
+test plan::tests::plano_traz_texto_limpo_e_grants ... ok
+test plan::tests::orcamento_limita_tamanho_do_plano ... ok
+test plan::tests::web_desligado_nao_baixa_nada ... ok
+test plan::tests::ssrf_bloqueia_localhost_no_plano ... ok
+test ssrf::tests::aceita_host_publico_e_normaliza ... ok
+test ssrf::tests::bloqueia_loopback_e_privados ... ok
+test ssrf::tests::recusa_esquema_que_nao_e_http ... ok
+test ssrf::tests::opt_in_libera_privado ... ok
+
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   
+Doc-tests 
+rex_agent
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   
+Doc-tests 
+rex_budget
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   
+Doc-tests 
+rex_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   
+Doc-tests 
+rex_index
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   
+Doc-tests 
+rex_llm
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   
+Doc-tests 
+rex_readst
+ate
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   
+Doc-tests 
+rex_servic
+e
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   
+Doc-tests 
+rex_sessio
+n
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   
+Doc-tests 
+rex_team
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   
+Doc-tests 
+rex_tools
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   
+Doc-tests 
+rex_web
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

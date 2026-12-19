@@ -25,6 +25,14 @@ pub const W_PUB: f32 = 15.0;
 pub const W_USED: f32 = 12.0;
 pub const W_USED_MAX: usize = 8;
 
+/// Teto de bytes que a busca lexical le do disco por chamada (F8.10, ADR-053).
+///
+/// Antes `search_lines` fazia `read_to_string` em cada arquivo candidato sem limite
+/// nenhum: um unico log de 50 MB no indice custava 50 MB de leitura por pedido, mesmo
+/// que as linhas pontuadas ja' estivessem nas primeiras. Agora a varredura para ao
+/// cruzar o teto — o ranking do que ja' foi lido continua valendo.
+pub const MAX_SCAN_BYTES: usize = 4 * 1024 * 1024;
+
 /// Peso do casamento do termo com o **nome** do simbolo.
 pub fn name_match(term: &str, name: &str) -> f32 {
     let t = term.to_lowercase();
@@ -171,6 +179,17 @@ pub fn search_lines(
     max: usize,
     max_files: usize,
 ) -> Vec<Hit> {
+    search_lines_capped(index, terms, max, max_files, MAX_SCAN_BYTES)
+}
+
+/// Igual a [`search_lines`], com o teto de bytes explicito (facilita o teste do corte).
+pub fn search_lines_capped(
+    index: &Index,
+    terms: &[String],
+    max: usize,
+    max_files: usize,
+    max_bytes: usize,
+) -> Vec<Hit> {
     if terms.is_empty() || max == 0 {
         return Vec::new();
     }
@@ -181,10 +200,15 @@ pub fn search_lines(
     // Arquivos-fonte primeiro: log/build nao interessam ao pedido de codigo.
     let mut files: Vec<&crate::index::IndexedFile> = index.files.iter().collect();
     files.sort_by(|a, b| b.symbols.len().cmp(&a.symbols.len()).then_with(|| a.path.cmp(&b.path)));
+    let mut bytes_lidos = 0usize;
     for file in files.into_iter().take(max_files) {
+        if bytes_lidos >= max_bytes {
+            break;
+        }
         let Ok(content) = std::fs::read_to_string(root.join(&file.path)) else {
             continue;
         };
+        bytes_lidos += content.len();
         for (i, line) in content.lines().enumerate() {
             let low = line.to_lowercase();
             let mut score = 0.0f32;
@@ -333,6 +357,36 @@ mod tests {
         let resto = rank_symbols(&idx, &g, &terms, &["alvo".to_string()], 5);
         assert_eq!(resto.len(), 1, "{resto:?}");
         assert_eq!(resto[0].name, "alvo_dois");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ADR-053 (F8.10): a varredura lexical para ao cruzar o teto de bytes. Sem isto
+    /// um arquivo gigante no indice custava leitura inteira por pedido — com o teto, o
+    /// ranking do que ja' foi lido continua valendo e o custo fica limitado.
+    #[test]
+    fn busca_lexical_para_no_teto_de_bytes() {
+        let dir = temp(
+            "teto",
+            &[
+                ("a_grande.rs", &format!("// alvo\n{}", "x".repeat(4_000))),
+                ("z_pequeno.rs", "// alvo\n"),
+            ],
+        );
+        let idx = Index::build(&dir).unwrap();
+        let terms = vec!["alvo".to_string()];
+
+        // Teto de 1 byte: o primeiro arquivo ainda e' lido (o corte e' checado antes de
+        // cada leitura, nao no meio dela) e a varredura para ali — o segundo nunca e'
+        // aberto. Antes do teto, os dois eram lidos sempre.
+        let cortado = search_lines_capped(&idx, &terms, 10, 10, 1);
+        assert!(
+            cortado.iter().all(|h| h.path == "a_grande.rs"),
+            "com teto 1 o segundo arquivo nao pode ser lido: {cortado:?}"
+        );
+
+        // Teto folgado: os dois arquivos entram.
+        let todos = search_lines_capped(&idx, &terms, 10, 10, 100_000);
+        assert_eq!(todos.len(), 2, "{todos:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

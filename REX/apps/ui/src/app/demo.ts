@@ -234,6 +234,7 @@ function metrics(n = 1): Metrics {
     compacted_args_chars: 30_000,
     pinned_results: 2,
     budget_freed_chars: 0,
+  context_chars_peak: 18_400,
     prompt_tokens: 1200,
     completion_tokens: 640,
     prompt_cache_hits: 900,
